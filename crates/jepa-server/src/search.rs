@@ -77,7 +77,10 @@ pub struct FoundRow {
     pub signals: Vec<Signal>,
 }
 
-const SIGNAL_COLUMNS: [(&str, fn(&Signal) -> f32); 4] = [
+/// O nome da coluna, e de onde ela vem.
+type SignalColumn = (&'static str, fn(&Signal) -> f32);
+
+const SIGNAL_COLUMNS: [SignalColumn; 4] = [
     ("surprise", |s| s.surprise),
     ("uncertainty", |s| s.uncertainty),
     ("gain", |s| s.gain),

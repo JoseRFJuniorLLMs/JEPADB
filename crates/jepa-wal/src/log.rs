@@ -341,10 +341,14 @@ impl Log {
                 }
             }
         }
-        // O que se leu pode estar só na memória do sistema: garante antes de dar
-        // qualquer coisa por confirmada.
-        file.sync()
-            .ctx(|| format!("sincronizar {}", open.path.display()))?;
+        // O que se leu pode estar só na memória do sistema. E sincronizar não basta:
+        // se um `fsync` falhou antes de o processo anterior morrer, o sistema dá
+        // aquelas páginas por gravadas, e o próximo responde que sim sem escrever
+        // nada. Reescrever os mesmos bytes as torna pendentes outra vez.
+        let garantido = confirmed.unwrap_or(0) as usize;
+        file.write_all_at(garantido as u64, &bytes[garantido..s.at])
+            .and_then(|()| file.sync())
+            .ctx(|| format!("garantir {} no disco", open.path.display()))?;
         mark.begin(
             Point {
                 segment: open.header.number,

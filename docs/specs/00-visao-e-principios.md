@@ -77,12 +77,50 @@ Por isso a retenção da mídia e a do latente se decidem juntas, e apagar a mí
 
 **O latente pode ser maior que o vídeo.** Com 256 *patches* de 1.024 dimensões em 2 bytes, a 10 passos por segundo, são 5,24 MB/s (41,9 Mbit/s) por fluxo. Por isso toda trajetória aponta para a mídia de origem quando ela existe, e o banco precisa saber descartar e recalcular.
 
+## Onde o JEPADB entra em um agente
+
+A figura segue os módulos da [arquitetura de agente autônomo de LeCun](../REFERENCIAS.md#arquitetura-de-agente-autônomo). Lá há uma memória **de curto prazo**, com estados e o custo de cada um. O JEPADB é **inspirado** nela e não é ela: guarda em disco, por muito tempo, para treinar e consultar depois.
+
+```mermaid
+flowchart TB
+    ENV(["Mundo: câmera, robô"]) -->|vídeo, sensores| PERC["Percepção<br/>encoder congelado"]
+    PERC -->|estado latente| WM["Modelo de mundo<br/>preditor"]
+    WM -->|estado previsto| COST["Custo e crítico"]
+    COST --> ACTOR["Ator: escolhe a ação"]
+    ACTOR -->|ação| ENV
+    CFG["Configurador"] -.-> PERC & WM & COST
+
+    subgraph DB["JEPADB: memória de longo prazo"]
+        LOG[("Blocos e log:<br/>estados e ações em sequência")]
+        SINAL["Anotações: surpresa,<br/>incerteza, custo"]
+        VIGIA["Vigia: marca o trecho suspeito,<br/>sem parar a gravação"]
+        SAIDA["Replay e busca exata"]
+        PREV["Previstos: codec, índice aproximado,<br/>rollouts, adaptador entre épocas"]
+        LOG --> VIGIA --> SAIDA
+        SINAL --> SAIDA
+        SAIDA -.-> PREV
+    end
+
+    PERC -->|estado, época, ponteiro do vídeo| LOG
+    ACTOR -->|ação executada| LOG
+    WM -->|surpresa, incerteza| SINAL
+    COST -->|custo| SINAL
+    SAIDA -->|janelas com peso| WM
+    SAIDA -->|trechos com custo| COST
+    PREV -.->|trechos parecidos| ACTOR
+
+    classDef previsto stroke-dasharray: 5 5
+    class PREV previsto
+```
+
+Quem calcula fica fora do banco: o modelo prevê, o crítico dá o custo, e os dois mandam o resultado. O que o banco liga é **sequência observada**, e não causa.
+
 ## Quem calcula o quê
 
 | Tarefa | Treinador | Banco |
 |---|---|---|
 | Rodar *encoder* e preditor | sim | **não**, no MVP |
-| Previsão, resíduo, incerteza | calcula e envia | guarda, confere forma e faixa |
+| Previsão, resíduo, incerteza, custo | calcula e envia | guarda, confere forma e faixa |
 | Saúde dos vetores (colapso) | — | sim |
 | Comprimir | — | sim, sem rede neural no MVP |
 | Índice, amostragem, peso de importância | — | sim |

@@ -34,6 +34,8 @@ Um pedestre entra na faixa, o preditor não esperava, a surpresa sobe. No dia se
 - **Não economiza disco por si.** Sem compressão, 16 × 16 vetores de 1.024 números a 10 passos por segundo são 5,24 MB/s, mais que um vídeo comprimido. Um codec que guarda só o que mudou está previsto, e depende de medir se compensa ([SPEC-004](docs/specs/04-codec-preditivo.md)).
 - **Não prova causa.** Guarda o que veio depois do quê.
 
+Num agente, ele fica entre quem percebe, quem prevê e quem age: [a figura](docs/specs/00-visao-e-principios.md#onde-o-jepadb-entra-em-um-agente) mostra o encaixe.
+
 É um produto próprio, em Rust, com o código escrito do zero, um único ponto de commit e sem PostgreSQL. O desenho aproveita a experiência do [HeraclitusDB](https://github.com/JoseRFJuniorLLMs/HeraclitusDB) ([o que veio de lá](docs/specs/11-reaproveitamento-heraclitusdb.md)).
 
 ## Como está

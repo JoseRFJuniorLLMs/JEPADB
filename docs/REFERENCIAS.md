@@ -25,6 +25,9 @@ Bardes, Ponce e LeCun, 2021. [arXiv:2105.04906](https://arxiv.org/abs/2105.04906
 ### RankMe
 Garrido e outros, 2023. [arXiv:2210.02885](https://arxiv.org/abs/2210.02885). Usamos: posto efetivo como exponencial da entropia dos valores singulares; cerca de 25.600 amostras; posto alto é necessário, **não suficiente**; comparar só entre execuções do mesmo método. A fórmula deles não centraliza; a nossa centraliza, e isso está dito na SPEC-006.
 
+### Arquitetura de agente autônomo
+Dawid e LeCun, 2023, notas de aula sobre *A Path Towards Autonomous Machine Intelligence*. [arXiv:2306.02572](https://arxiv.org/abs/2306.02572) (leitura parcial). Usamos: os seis módulos (configurador, percepção, modelo de mundo, custo, memória de curto prazo, ator), e que a memória guarda estados, atuais e previstos, com o custo de cada um. O artigo original de LeCun, de 2022, está no [OpenReview](https://openreview.net/forum?id=BZ5a1r-kVsf); **não conseguimos abri-lo** nesta rodada.
+
 ## Replay e prioridade
 
 ### PER

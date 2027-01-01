@@ -46,7 +46,7 @@ A versão anterior desta spec mandava depender de cinco crates de lá. As medida
 | Memória do índice perto de 1 GB por milhão de registros | O retrato guarda o endereço; o dado grande fica no log | `jepa-catalog`, medida de memória |
 | Restaurar cópia deixava a chave legível a outras contas | Arquivo `0600`, pasta `0700`, desde a criação | `jepa-types` |
 
-Uma lição nova já saiu daqui: a pasta recém-criada do log não era garantida no disco, e uma queda de energia levava tudo o que estava dentro. O simulador achou antes do primeiro uso.
+Três lições novas já saíram daqui, achadas pelo simulador antes do primeiro uso: a pasta recém-criada do log não era garantida no disco; um arquivo criado por um processo que morreu era usado sem garantir o nome; e reabrir depois de um `fsync` que falhou confirmava o que só estava na memória. Estão em [SPEC-008](08-durabilidade-e-recuperacao.md#ao-reabrir-ler-não-é-ter-no-disco).
 
 ## Limites medidos no HeraclitusDB
 

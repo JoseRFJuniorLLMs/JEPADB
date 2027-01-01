@@ -180,6 +180,11 @@ impl MemStore {
         bytes[at] ^= 0x10;
     }
 
+    pub fn open(&self, b: &BlockRef) -> Block {
+        let bytes = self.state.lock().unwrap().blocks[&b.addr.block].clone();
+        Block::open(bytes, None).unwrap()
+    }
+
     pub fn log_len(&self) -> usize {
         self.state.lock().unwrap().log.len()
     }

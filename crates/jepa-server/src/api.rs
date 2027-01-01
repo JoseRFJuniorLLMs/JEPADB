@@ -150,6 +150,9 @@ pub struct RegisterBundle {
     pub runtime_sha256: Option<Hash>,
     #[serde(default)]
     pub action_schema_sha256: Option<Hash>,
+    /// Quem calcula o custo de cada estado.
+    #[serde(default)]
+    pub critic_sha256: Option<Hash>,
     #[serde(default = "one")]
     pub max_horizon: u16,
 }
@@ -164,6 +167,7 @@ impl RegisterBundle {
             predictor_sha256: self.predictor_sha256.map(|h| h.0),
             runtime_sha256: self.runtime_sha256.map(|h| h.0),
             action_schema_sha256: self.action_schema_sha256.map(|h| h.0),
+            critic_sha256: self.critic_sha256.map(|h| h.0),
             max_horizon: self.max_horizon,
         }
     }

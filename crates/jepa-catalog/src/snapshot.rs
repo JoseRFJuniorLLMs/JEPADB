@@ -14,8 +14,8 @@ use crate::health::{Actor, Baseline, Decision, Health, StepRange};
 use crate::ids::{AdapterId, AnchorSetId, EventRef, SourceId, TrackKey};
 use jepa_types::limits::{BLOCK_ALIGN, MAX_STEPS_PER_BLOCK};
 use jepa_types::{
-    BlockRef, BundleId, BundleSpec, EpochId, EpochSpec, Error, Lsn, Result, Role, ShardId,
-    TrajectoryId,
+    BlockRef, BundleId, BundleSpec, EpochId, EpochSpec, Error, EventLog, Lsn, Result, Role,
+    ShardId, TrajectoryId,
 };
 use std::ops::Range;
 use std::sync::Arc;
@@ -1358,6 +1358,28 @@ impl Snapshot {
             index: 0,
         };
         self.deliveries.iter_from(&from).map(|(_, d)| &**d)
+    }
+
+    /// As entregas que usaram algum destes passos: é como se acham os lotes que já
+    /// saíram com um trecho que depois foi para a quarentena. Os trechos de cada
+    /// entrega são lidos do log.
+    pub fn deliveries_using(&self, log: &dyn EventLog, r: &StepRange) -> Result<Vec<DeliveryInfo>> {
+        // Ninguém entrega um passo antes de ele ser confirmado.
+        let from = self.segments_in(r.track, r.first..r.end);
+        let Some(from) = from.map(|g| g.segment.first_lsn).min() else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for info in self.deliveries(from) {
+            let Event::ReplayDelivered(d) = read_event(log, info.at)? else {
+                return Err(Error::Corrupt(format!("{:?} não é uma entrega", info.at)));
+            };
+            let uses = |x: &StepRange| x.track == r.track && x.first < r.end && r.first < x.end;
+            if d.ranges.iter().any(uses) {
+                out.push(info.clone());
+            }
+        }
+        Ok(out)
     }
 
     /// Os passos de `track` que ainda faltam na época nova. É por aqui que uma

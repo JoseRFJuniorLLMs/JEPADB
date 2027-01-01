@@ -251,6 +251,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "jepa-ingest"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "jepa-catalog",
+ "jepa-format",
+ "jepa-testkit",
+ "jepa-types",
+ "proptest",
+]
+
+[[package]]
 name = "jepa-replay"
 version = "0.1.0"
 dependencies = [

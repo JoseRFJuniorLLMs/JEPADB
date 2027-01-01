@@ -1,0 +1,22 @@
+[package]
+name = "jepa-ingest"
+description = "A entrada do JEPADB: validação, fila com teto, reenvio sem duplicar e o vigia de colapso"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+jepa-types.workspace = true
+jepa-catalog.workspace = true
+jepa-format.workspace = true
+blake3.workspace = true
+
+[dev-dependencies]
+jepa-testkit.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

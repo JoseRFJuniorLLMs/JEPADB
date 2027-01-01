@@ -399,3 +399,51 @@ fn arquivo_estranho_na_pasta_nao_e_tocado() {
         assert_eq!(std::fs::read(p.0.join(nome)).unwrap(), b"meu");
     }
 }
+
+/// Disco cheio no sistema de arquivos de verdade, e não no simulado. Como
+/// administrador, numa pasta vazia qualquer:
+///
+/// ```sh
+/// mount -t tmpfs -o size=300k nada /mnt/pequeno
+/// JEPA_DISCO_PEQUENO=/mnt/pequeno cargo test -p jepa-storage -- --ignored
+/// ```
+#[test]
+#[ignore = "precisa de um disco pequeno montado"]
+fn jepa_0008_r5_disco_cheio_de_verdade() {
+    let raiz = std::env::var_os("JEPA_DISCO_PEQUENO").expect("JEPA_DISCO_PEQUENO");
+    let p = Pasta(std::path::Path::new(&raiz).join("shards"));
+    let s = Storage::open(Env::os(), &p.0, opcoes()).unwrap();
+    let mut w = s.writer().unwrap();
+    let mut log: Vec<BlockRef> = Vec::new();
+    for _ in 0..3 {
+        // Grava até não caber, e insiste: um bloco menor ainda pode caber.
+        let mut recusas = 0;
+        for g in 0..20_000u32 {
+            match grupo(&mut w, g * 3..g * 3 + 3) {
+                Ok(r) => log.extend(r),
+                Err(e) => {
+                    assert_eq!(e.code(), "JEPA_E_DISK_FULL", "{e}");
+                    recusas += 1;
+                    w.rollback().unwrap();
+                }
+            }
+            if recusas == 20 {
+                break;
+            }
+        }
+        assert_eq!(recusas, 20, "o disco é grande demais para este teste");
+        assert_eq!(s.broken(), None);
+        confere(&s, &log).unwrap();
+        // Abre espaço: o shard mais antigo sai, com os blocos dele.
+        let ultimo = log.last().unwrap().addr.shard;
+        let sai = log[0].addr.shard;
+        assert_ne!(sai, ultimo);
+        std::fs::remove_file(p.0.join(format!("{sai}.jps"))).unwrap();
+        log.retain(|r| r.addr.shard != sai);
+    }
+    drop((w, s));
+    let s = Storage::open(Env::os(), &p.0, opcoes()).unwrap();
+    let r = s.recover(log.clone()).unwrap();
+    assert!(r.damaged.is_empty(), "{r:?}");
+    confere(&s, &log).unwrap();
+}

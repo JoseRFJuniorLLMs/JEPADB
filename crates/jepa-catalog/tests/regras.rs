@@ -1,0 +1,502 @@
+//! As regras do catálogo, uma a uma.
+
+mod comum;
+use comum::*;
+use jepa_catalog::*;
+use jepa_types::*;
+
+fn code<T: std::fmt::Debug>(r: Result<T>) -> &'static str {
+    r.unwrap_err().code()
+}
+
+#[test]
+fn jepa_0005_r1_r2_pesos_iguais_sao_a_mesma_epoca_e_diferentes_sao_outra() {
+    let mut w = World::default();
+    let a = w.update(|d| d.epoch("vit", &epoch(1, 8))).unwrap();
+    let again = w.update(|d| d.epoch("outro nome", &epoch(1, 8)));
+    assert_eq!(again.unwrap(), a);
+    assert_eq!(w.snap.lsn(), Lsn(1), "nada novo foi gravado");
+    let b = w.update(|d| d.epoch("vit", &epoch(2, 8))).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(w.snap.epoch_of(&epoch(2, 8)).unwrap().id, b);
+
+    // Os mesmos pesos com outra licença: alguém errou, e não se escolhe sozinho.
+    let mut other = epoch(1, 8);
+    other.context_encoder.license = "CC-BY-NC-4.0".into();
+    assert_eq!(code(w.update(|d| d.epoch("x", &other))), "JEPA_E_CONFLICT");
+}
+
+#[test]
+fn jepa_0006_r3_epoca_so_recebe_escrita_depois_da_referencia() {
+    let mut w = World::default();
+    let e = w.update(|d| d.epoch("vit", &epoch(1, 8))).unwrap();
+    let s = w.source("cam");
+    let t = w.trajectory(s, "a");
+    assert_eq!(code(w.commit(e, t, 0, 4)), "JEPA_E_INVALID");
+
+    w.apply(check(e, false)).unwrap();
+    assert_eq!(w.snap.epoch(e).unwrap().state, EpochState::Registered);
+    assert_eq!(code(w.commit(e, t, 0, 4)), "JEPA_E_INVALID");
+    assert!(w.snap.baseline(e, Role::Shared, None).is_none());
+
+    w.apply(check(e, true)).unwrap();
+    w.commit(e, t, 0, 4).unwrap();
+    assert!(w.snap.baseline(e, Role::Shared, None).is_some());
+    assert_eq!(w.snap.epoch(e).unwrap().checks.len(), 2);
+
+    let retire = Event::EpochRetired {
+        id: e,
+        actor: Actor::Person("ana".into()),
+        note: String::new(),
+    };
+    w.apply(retire).unwrap();
+    assert_eq!(code(w.commit(e, t, 4, 4)), "JEPA_E_INVALID");
+    assert!(
+        w.snap.block_at(track(e, t), 3).is_some(),
+        "continua legível"
+    );
+}
+
+#[test]
+fn com_dois_encoders_os_papeis_sao_contexto_e_alvo() {
+    let mut w = World::default();
+    let mut spec = epoch(1, 8);
+    spec.target_encoder = encoder(2);
+    let e = w.update(|d| d.epoch("ema", &spec)).unwrap();
+    assert_eq!(
+        code(w.apply(check(e, true))),
+        "JEPA_E_INVALID",
+        "não há shared"
+    );
+    let Event::EpochChecked(mut c) = check(e, true) else {
+        unreachable!()
+    };
+    c.references[0].0 = Role::Target;
+    w.apply(Event::EpochChecked(c)).unwrap();
+    assert!(w.snap.writable(e, Role::Target).is_ok());
+    assert_eq!(code(w.snap.writable(e, Role::Context)), "JEPA_E_INVALID");
+}
+
+#[test]
+fn jepa_0001_r6_so_o_ultimo_escritor_grava() {
+    let mut w = World::default();
+    let e = w.active_epoch(1, 8);
+    let s = w.source("cam");
+    let t = w.trajectory(s, "a");
+    w.commit(e, t, 0, 4).unwrap();
+    let old = w.snap.trajectory(t).unwrap().writer_token;
+    let new = w.update(|d| d.writer(t)).unwrap();
+    assert!(new > old);
+
+    let block = w.block(e, t, 4, 4);
+    let mut c = CommittedBlock {
+        block,
+        writer_token: old,
+        gaps: vec![],
+        non_finite: 0,
+    };
+    let late = w.apply(Event::Commit {
+        blocks: vec![c.clone()],
+    });
+    assert_eq!(
+        late.unwrap_err(),
+        Error::Fenced {
+            trajectory: t,
+            token: old,
+            current: new
+        }
+    );
+    c.writer_token = new;
+    w.apply(Event::Commit { blocks: vec![c] }).unwrap();
+}
+
+#[test]
+fn jepa_0001_r7_passo_continuo_e_buraco_declarado() {
+    let mut w = World::default();
+    let e = w.active_epoch(1, 8);
+    let s = w.source("cam");
+    let t = w.trajectory(s, "a");
+    assert_eq!(code(w.commit(e, t, 1, 4)), "JEPA_E_INVALID", "falta o 0");
+    w.commit(e, t, 0, 4).unwrap();
+    assert_eq!(code(w.commit(e, t, 5, 4)), "JEPA_E_INVALID", "falta o 4");
+    assert_eq!(code(w.commit(e, t, 3, 4)), "JEPA_E_CONFLICT", "já tem o 3");
+
+    let token = w.snap.trajectory(t).unwrap().writer_token;
+    let mut with_gap = |first, gap_steps, gaps: Vec<(u32, u32)>| {
+        let mut block = w.block(e, t, first, 4);
+        block.gap_steps = gap_steps;
+        w.apply(Event::Commit {
+            blocks: vec![CommittedBlock {
+                block,
+                writer_token: token,
+                gaps,
+                non_finite: 0,
+            }],
+        })
+    };
+    assert_eq!(code(with_gap(4, 2, vec![(4, 1)])), "JEPA_E_INVALID");
+    assert_eq!(code(with_gap(4, 2, vec![(7, 2)])), "JEPA_E_INVALID");
+    assert_eq!(code(with_gap(4, 2, vec![(6, 1), (5, 1)])), "JEPA_E_INVALID");
+    with_gap(4, 2, vec![(4, 1), (7, 1)]).unwrap();
+    with_gap(8, 1, vec![(8, 1)]).unwrap();
+    let k = track(e, t);
+    assert_eq!(w.snap.gaps_in(k, 0..12), [4..5, 7..9], "vizinhos viram um");
+    assert_eq!(format!("{:?}", w.snap.gaps_in(k, 8..12)), "[8..9]");
+    assert_eq!(w.snap.gaps_in(k, 5..7), []);
+}
+
+#[test]
+fn trajetoria_aberta_ja_se_le_e_fechada_nao_cresce() {
+    let mut w = World::default();
+    let (e1, e2) = (w.active_epoch(1, 8), w.active_epoch(2, 8));
+    let s = w.source("cam");
+    let t = w.trajectory(s, "a");
+    w.commit(e1, t, 0, 4).unwrap();
+    // Ainda aberta, e já aparece inteira para quem lê.
+    assert_eq!(w.snap.blocks_in(track(e1, t), 0..4).count(), 1);
+    // Troca de modelo no meio do fluxo ao vivo: a trilha nova continua a conta.
+    w.commit(e2, t, 4, 4).unwrap();
+    assert_eq!(
+        w.snap.track(&track(e2, t)),
+        Some(Track { first: 4, end: 8 })
+    );
+    w.apply(Event::TrajectoryClosed { trajectory: t }).unwrap();
+    assert_eq!(code(w.commit(e2, t, 8, 1)), "JEPA_E_INVALID");
+    // Recodificar o que já existe continua valendo.
+    w.commit(e1, t, 4, 4).unwrap();
+}
+
+#[test]
+fn jepa_0005_r9_recodificar_retoma_e_so_entao_tira_o_antigo() {
+    let mut w = World::default();
+    let (e1, e2) = (w.active_epoch(1, 8), w.active_epoch(2, 8));
+    let s = w.source("cam");
+    let t = w.trajectory(s, "a");
+    for i in 0..3 {
+        w.commit(e1, t, i * 4, 4).unwrap();
+    }
+    let (old, retire) = (
+        track(e1, t),
+        Event::TrackRetired {
+            track: track(e1, t),
+            covered_by: (e2, Role::Shared),
+        },
+    );
+    assert_eq!(w.snap.missing_in(old, e2, Role::Shared).unwrap(), 0..12);
+    w.commit(e2, t, 0, 8).unwrap();
+    // Queda aqui: reabrindo do log, os antigos estão todos lá e sabe-se o que falta.
+    let (again, _) = Snapshot::open(None, &w.log).unwrap();
+    assert_eq!(again.missing_in(old, e2, Role::Shared).unwrap(), 8..12);
+    assert_eq!(again.blocks_in(old, 0..12).count(), 3);
+    assert_eq!(code(w.apply(retire.clone())), "JEPA_E_INVALID");
+
+    w.commit(e2, t, 8, 4).unwrap();
+    w.apply(retire).unwrap();
+    assert!(w.snap.track(&old).is_none());
+    assert_eq!(w.snap.blocks().count(), 2);
+    assert!(w.snap.shard(shard(e1)).is_none(), "arquivo sem dono");
+    for step in 0..12 {
+        assert!(w.snap.block_at(track(e2, t), step).is_some());
+    }
+}
+
+#[test]
+fn a_troca_de_blocos_mantem_os_passos_e_o_retrato_antigo() {
+    let mut w = World::default();
+    let e = w.active_epoch(1, 8);
+    let s = w.source("cam");
+    let t = w.trajectory(s, "a");
+    let first_commit = w.commit(e, t, 0, 4).unwrap();
+    w.commit(e, t, 4, 4).unwrap();
+    w.commit(e, t, 8, 4).unwrap();
+    let k = track(e, t);
+    let before = w.snap.clone();
+
+    let swap = |w: &mut World, remove: Vec<u32>, first, n| {
+        let b = w.block(e, t, first, n);
+        w.apply(Event::BlocksReplaced {
+            track: k,
+            remove,
+            add: vec![b],
+        })
+    };
+    assert_eq!(code(swap(&mut w, vec![0, 4], 0, 7)), "JEPA_E_INVALID");
+    assert_eq!(code(swap(&mut w, vec![0, 8], 0, 12)), "JEPA_E_INVALID");
+    assert_eq!(code(swap(&mut w, vec![0, 5], 0, 8)), "JEPA_E_CONFLICT");
+    swap(&mut w, vec![0, 4], 0, 8).unwrap();
+
+    let steps = |s: &Snapshot| -> Vec<_> { s.blocks().map(|b| b.block.steps()).collect() };
+    assert_eq!(steps(&w.snap), [0..8, 8..12]);
+    assert_eq!(steps(&before), [0..4, 4..8, 8..12], "quem já lia continua");
+    assert_eq!(w.snap.block_at(k, 5).unwrap().first_lsn, first_commit.lsn);
+    assert_eq!(w.snap.track(&k), before.track(&k));
+    let seg = w.snap.segments(e, Role::Shared).next().unwrap();
+    assert_eq!(seg.segment.first_lsn, first_commit.lsn);
+}
+
+#[test]
+fn jepa_0006_r4_r7_a_decisao_parte_o_segmento_e_o_historico_fica() {
+    let mut w = World::default();
+    let e = w.active_epoch(1, 8);
+    let s = w.source("cam");
+    let t = w.trajectory(s, "a");
+    for i in 0..5 {
+        w.commit(e, t, i * 4, 4).unwrap();
+    }
+    let k = track(e, t);
+    let map = |w: &World| -> Vec<_> {
+        w.snap
+            .segments(e, Role::Shared)
+            .map(|g| (g.segment.first, g.segment.end, g.segment.health.name()))
+            .collect()
+    };
+    assert_eq!(map(&w), [(0, 20, "unknown")]);
+    w.apply(decision(Health::Healthy, watchdog(), k, 0..8))
+        .unwrap();
+    assert_eq!(map(&w), [(0, 8, "healthy"), (8, 20, "unknown")]);
+    // O que chega depois não herda a avaliação de ninguém.
+    w.commit(e, t, 20, 4).unwrap();
+    assert_eq!(map(&w), [(0, 8, "healthy"), (8, 24, "unknown")]);
+
+    let q = w
+        .apply(decision(Health::Quarantined, watchdog(), k, 4..12))
+        .unwrap();
+    assert_eq!(
+        map(&w),
+        [
+            (0, 4, "healthy"),
+            (4, 8, "quarantined"),
+            (8, 12, "quarantined"),
+            (12, 24, "unknown")
+        ]
+    );
+    // O vigia não tira da quarentena direto, mas a tentativa fica registrada.
+    let try_ = w
+        .apply(decision(Health::Healthy, watchdog(), k, 4..8))
+        .unwrap();
+    let seg = w.snap.segments_in(k, 5..6).next().unwrap();
+    assert_eq!(seg.segment.health, Health::Quarantined);
+    assert_eq!(seg.segment.decisions.len(), 3);
+    assert_eq!(seg.segment.decisions[1..], [q, try_]);
+    assert!(!seg.is_eligible());
+
+    // Uma pessoa também não, e ela fica sabendo.
+    let ana = || Actor::Person("ana".into());
+    let direct = w.apply(decision(Health::Healthy, ana(), k, 4..8));
+    assert_eq!(code(direct), "JEPA_E_INVALID");
+    w.apply(decision(Health::Recovering, ana(), k, 4..8))
+        .unwrap();
+    let ok = w.apply(decision(Health::Healthy, ana(), k, 4..8)).unwrap();
+    let seg = w.snap.segments_in(k, 5..6).next().unwrap();
+    assert!(seg.is_eligible());
+    assert_eq!(seg.segment.decisions.len(), 5, "nenhuma se apaga");
+    assert_eq!(w.snap.decision(ok).unwrap().actor, ana());
+}
+
+#[test]
+fn jepa_0003_r8_imaginada_fica_fora_do_replay() {
+    let mut w = World::default();
+    let e = w.active_epoch(1, 8);
+    let s = w.source("modelo");
+    let real = w.trajectory(s, "real");
+    w.commit(e, real, 0, 4).unwrap();
+    let mut spec = trajectory(s, "sonho");
+    spec.origin = Origin::Imagined {
+        from: Some((real, 9)),
+    };
+    assert_eq!(code(w.update(|d| d.trajectory(&spec))), "JEPA_E_INVALID");
+    spec.origin = Origin::Imagined {
+        from: Some((real, 3)),
+    };
+    let t = w.update(|d| d.trajectory(&spec)).unwrap();
+    w.update(|d| d.writer(t)).unwrap();
+    w.commit(e, t, 0, 4).unwrap();
+    for id in [real, t] {
+        w.apply(decision(Health::Healthy, watchdog(), track(e, id), 0..4))
+            .unwrap();
+    }
+    let ok: Vec<_> = w
+        .snap
+        .segments(e, Role::Shared)
+        .filter(SegmentView::is_eligible)
+        .map(|g| g.track.trajectory)
+        .collect();
+    assert_eq!(ok, [real]);
+}
+
+#[test]
+fn abrir_de_novo_devolve_o_mesmo_e_diferente_e_conflito() {
+    let mut w = World::default();
+    let s = w.source("cam");
+    let t = w.update(|d| d.trajectory(&trajectory(s, "a"))).unwrap();
+    let at = w.snap.lsn();
+    assert_eq!(w.update(|d| d.trajectory(&trajectory(s, "a"))).unwrap(), t);
+    assert_eq!(w.source("cam"), s);
+    assert_eq!(w.snap.lsn(), at);
+    let mut other = trajectory(s, "a");
+    other.origin = Origin::Simulated;
+    assert_eq!(code(w.update(|d| d.trajectory(&other))), "JEPA_E_CONFLICT");
+    let mut people = source("cam");
+    people.without_people = false;
+    assert_eq!(code(w.update(|d| d.source(&people))), "JEPA_E_CONFLICT");
+    // Dois pedidos ao mesmo tempo planejam sobre o mesmo retrato: o segundo não
+    // se aplica mais.
+    let late = Event::TrajectoryOpened {
+        id: t,
+        spec: trajectory(s, "b"),
+    };
+    assert_eq!(code(w.apply(late)), "JEPA_E_CONFLICT");
+}
+
+#[test]
+fn apagar_uma_trajetoria_leva_tudo_dela() {
+    let mut w = World::default();
+    let e = w.active_epoch(1, 8);
+    let s = w.source("cam");
+    let (a, b) = (w.trajectory(s, "a"), w.trajectory(s, "b"));
+    w.commit(e, a, 0, 4).unwrap();
+    w.commit(e, b, 0, 4).unwrap();
+    w.apply(Event::TrajectoryErased { trajectory: a }).unwrap();
+    assert!(w.snap.blocks().all(|x| x.block.trajectory == b));
+    assert_eq!(w.snap.segments(e, Role::Shared).count(), 1);
+    assert_eq!(w.snap.trajectory(a).unwrap().spec.key, "");
+    assert_eq!(code(w.commit(e, a, 4, 4)), "JEPA_E_SHREDDED");
+    // O nome volta a ficar livre, com outro número.
+    assert!(w.trajectory(s, "a") > b);
+}
+
+#[test]
+fn anotacao_nova_cobre_a_velha_da_mesma_chave() {
+    let mut w = World::default();
+    let e = w.active_epoch(1, 8);
+    let s = w.source("cam");
+    let t = w.trajectory(s, "a");
+    w.commit(e, t, 0, 16).unwrap();
+    let spec = BundleSpec {
+        predictor_sha256: Some([1; 32]),
+        runtime_sha256: None,
+        action_schema_sha256: None,
+        max_horizon: 4,
+    };
+    let bundle = w.update(|d| d.bundle(e, &spec)).unwrap();
+    assert_eq!(w.update(|d| d.bundle(e, &spec)).unwrap(), bundle);
+    let note = |horizon, first_step, n: usize, surprise| {
+        Event::Annotated(Annotation {
+            track: track(e, t),
+            key: SignalKey {
+                bundle,
+                horizon,
+                mask_policy: "nenhuma".into(),
+            },
+            first_step,
+            signals: vec![
+                Signal {
+                    surprise,
+                    ..Signal::NONE
+                };
+                n
+            ],
+        })
+    };
+    w.apply(note(1, 0, 8, 0.5)).unwrap();
+    w.apply(note(2, 0, 8, 0.5)).unwrap();
+    let last = w.apply(note(1, 0, 16, 0.25)).unwrap();
+    let seen: Vec<_> = w.snap.annotations(track(e, t)).collect();
+    assert_eq!(seen.len(), 2, "a de horizonte 1 foi trocada");
+    let Event::Annotated(a) = read_event(&w.log, last).unwrap() else {
+        panic!()
+    };
+    assert_eq!(a.signals.len(), 16);
+    assert_eq!(a.signals[3].surprise, 0.25);
+
+    // O custo do próprio passo, dado por um crítico, mora ao lado e não troca a
+    // surpresa de ninguém.
+    let Event::Annotated(mut cost) = note(0, 0, 16, f32::NAN) else {
+        unreachable!()
+    };
+    cost.signals.iter_mut().for_each(|s| s.cost = -1.5);
+    w.apply(Event::Annotated(cost)).unwrap();
+    assert_eq!(w.snap.annotations(track(e, t)).count(), 3);
+
+    assert_eq!(code(w.apply(note(5, 0, 8, 0.5))), "JEPA_E_INVALID");
+    assert_eq!(code(w.apply(note(1, 10, 8, 0.5))), "JEPA_E_INVALID");
+    assert_eq!(code(w.apply(note(1, 0, 8, -0.5))), "JEPA_E_INVALID");
+    assert_eq!(
+        code(read_event(
+            &w.log,
+            EventRef {
+                lsn: Lsn(999),
+                index: 0
+            }
+        )),
+        "JEPA_E_NOT_FOUND"
+    );
+}
+
+#[test]
+fn jepa_0005_r7_ancora_guarda_midia_e_cobre_cada_assunto() {
+    let mut w = World::default();
+    let id = w.snap.next_anchor_set();
+    let anchor = |i: u8, domain, split| Anchor {
+        media: Media {
+            uri: format!("m/{i}"),
+            sha256: Some([i; 32]),
+        },
+        domain,
+        split,
+    };
+    let full: Vec<_> = (0..2)
+        .flat_map(|d| Split::ALL.map(|s| anchor(d as u8 * 3 + s as u8, d, s)))
+        .collect();
+    let set = |version, anchors: Vec<Anchor>| {
+        Event::AnchorSetPublished(AnchorSet {
+            id,
+            version,
+            name: "base".into(),
+            domains: vec!["rua".into(), "casa".into()],
+            anchors,
+        })
+    };
+    let mut without = full.clone();
+    without[0].media.uri.clear();
+    assert_eq!(code(w.apply(set(1, without))), "JEPA_E_INVALID");
+    let mut without = full.clone();
+    without[0].media.sha256 = None;
+    assert_eq!(code(w.apply(set(1, without))), "JEPA_E_INVALID");
+    let partial = full[..5].to_vec();
+    assert_eq!(
+        code(w.apply(set(1, partial))),
+        "JEPA_E_INVALID",
+        "falta teste"
+    );
+    w.apply(set(1, full.clone())).unwrap();
+    assert_eq!(code(w.apply(set(3, full.clone()))), "JEPA_E_CONFLICT");
+    let lsn = w.apply(set(2, full)).unwrap();
+    assert_eq!(w.snap.anchor_set(id).unwrap().version, 2);
+    assert_eq!(w.snap.anchor_set(id).unwrap().counts, [[1; 3]; 2]);
+    assert!(matches!(
+        read_event(&w.log, lsn).unwrap(),
+        Event::AnchorSetPublished(a) if a.anchors.len() == 6
+    ));
+}
+
+#[test]
+fn jepa_0005_r8_a_licenca_sai_junto() {
+    let mut w = World::default();
+    let mut spec = epoch(1, 8);
+    spec.target_encoder = encoder(2);
+    spec.target_encoder.license = "CC-BY-NC-4.0".into();
+    let a = w.update(|d| d.epoch("ema", &spec)).unwrap();
+    let b = w.update(|d| d.epoch("um só", &epoch(3, 8))).unwrap();
+    let l = w.snap.licenses([a, b]).unwrap();
+    let seen: Vec<_> = l.iter().map(|x| (x.epoch, x.role, &*x.license)).collect();
+    assert_eq!(
+        seen,
+        [
+            (a, Role::Context, "MIT"),
+            (a, Role::Target, "CC-BY-NC-4.0"),
+            (b, Role::Shared, "MIT")
+        ]
+    );
+    assert_eq!(code(w.snap.licenses([EpochId(9)])), "JEPA_E_NOT_FOUND");
+}

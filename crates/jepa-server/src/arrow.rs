@@ -306,7 +306,7 @@ impl<'a> ListColumn<'a> {
                 .inner(),
             _ => return None,
         };
-        let from = self.array.value_offset(row) as usize * size;
+        let from = self.array.value_offset_at(row) as usize * size;
         all.get(from..from + per_row * size)
     }
 

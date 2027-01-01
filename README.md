@@ -143,9 +143,15 @@ Point to the requirement ID, for example `JEPA-0001-R1`, and say what fails and 
 
 ## Contributing
 
-Open an issue with the requirement ID, or a pull request that touches one spec at a time. A new number needs a source or a calculation that anyone can run. The license has not been chosen yet: see [D1](docs/DECISOES.md#d1-licença).
+Open an issue with the requirement ID, or a pull request that touches one spec at a time. A new number needs a source or a calculation that anyone can run.
 
 ```bash
 python3 docs/specs/contas/dimensionamento.py   # standard Python only
 python3 docs/specs/contas/simulacoes.py        # needs numpy
 ```
+
+## License
+
+The database is [GPL-2.0-only](LICENSE), with an [exception](GPL-EXCEPTION.md) that lets you link and distribute it with Apache 2.0 libraries such as Arrow. Whoever distributes the database, modified or not, has to make its source code available under the same license. The Python client, in `python/`, is Apache 2.0, so training code can import it freely. The reasons are in [D1](docs/DECISOES.md#d1-licença).
+
+Copyright (C) 2027 Jose R F Junior

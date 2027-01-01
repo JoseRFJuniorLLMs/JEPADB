@@ -1,0 +1,17 @@
+Medida do jepa-index-vector 0.1.0. Vetores sintéticos de 1024 números, cosseno, k = 10.
+Máquina: Intel(R) Xeon(R) Processor @ 2.80GHz, 4 núcleos, virtual. Uma execução, 31 buscas por linha.
+
+== B1. Tempo de uma busca exata, em ms
+                                            p50      a pior
+   bf16, 1000000 vetores, 4 linhas        160.4       211.2
+      1.91 GiB de vetores; 177 mil inserções por segundo, com o dado
+   f16, 1000000 vetores, 4 linhas         251.0       388.5
+      1.91 GiB de vetores; 64 mil inserções por segundo, com o dado
+   f32, 1000000 vetores, 4 linhas         227.9       251.9
+      3.81 GiB de vetores; 121 mil inserções por segundo, com o dado
+   bf16, 10000 vetores, 4 linhas            4.8        19.7
+   bf16, 100000 vetores, 4 linhas          19.5        23.7
+   bf16, 100000 vetores, 1 linha           75.6       132.6
+
+== B2. Acerto, contra a varredura direta em f64 (20 mil vetores sorteados, f32)
+   recall@10: 1.0000 em 50 buscas

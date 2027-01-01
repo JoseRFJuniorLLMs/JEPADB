@@ -1,0 +1,21 @@
+# Mede crates do HeraclitusDB 6.0.0. Nao faz parte do JEPADB.
+# cargo run --release -- <pasta vazia para trabalhar>   (usa ~1,5 GB de disco)
+[package]
+name = "medida-heraclitus"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+heraclitus-log = { git = "https://github.com/JoseRFJuniorLLMs/HeraclitusDB", tag = "v6.0.0" }
+heraclitus-core = { git = "https://github.com/JoseRFJuniorLLMs/HeraclitusDB", tag = "v6.0.0" }
+heraclitus-crypto = { git = "https://github.com/JoseRFJuniorLLMs/HeraclitusDB", tag = "v6.0.0" }
+heraclitus-index-vector = { git = "https://github.com/JoseRFJuniorLLMs/HeraclitusDB", tag = "v6.0.0" }
+heraclitus-index-graph = { git = "https://github.com/JoseRFJuniorLLMs/HeraclitusDB", tag = "v6.0.0" }
+heraclitus-manifold = { git = "https://github.com/JoseRFJuniorLLMs/HeraclitusDB", tag = "v6.0.0" }
+heraclitus-views = { git = "https://github.com/JoseRFJuniorLLMs/HeraclitusDB", tag = "v6.0.0" }
+blake3 = "1"
+serde_json = "1"
+rand = "0.8"
+
+[workspace]

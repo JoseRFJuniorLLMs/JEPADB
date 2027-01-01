@@ -1,0 +1,21 @@
+# Saida de medida-heraclitus, 2027-01-01. HeraclitusDB 6.0.0 (commit 8ec526b3).
+# Maquina virtual: 2 nucleos Xeon 2,10 GHz, 7 GB de RAM, disco virtual ext4. Uma execucao so.
+# O fsync de disco virtual pode ser otimista. Vale a RAZAO entre linhas, nao o valor absoluto.
+A. passo no evento, lote de 16, seg 8 MiB: 132 MB/s
+   leitura pontual de 1 passo (cache quente): 1.39 ms
+A. passo no evento, lote de 16, seg 256 MiB: 111 MB/s
+   leitura pontual de 1 passo (cache quente): 1.19 ms
+A. passo no evento, lote de 16, seg 256 MiB, cifrado: 101 MB/s
+   leitura pontual de 1 passo (cache quente): 1.58 ms
+B. bloco em ficheiro + evento de referencia por GOP: 1074 MB/s
+C. so escrever e sincronizar por GOP: 1249 MB/s
+D. eventos de 400 B, 1 escritores, ACK duravel: 7576/s
+D. eventos de 400 B, 16 escritores, ACK duravel: 28383/s
+D. eventos de 400 B, 64 escritores, ACK duravel: 41269/s
+E. hash do conteudo como JSON (como em hash_do_pedido): 16.4 ms por passo, 1872098 bytes de JSON
+   blake3 direto: 0.14 ms por passo
+F. HNSW d=1024: 459 insercoes/s, 4569 bytes residentes por vetor
+   busca HNSW 0.83 ms, exata 10.83 ms, recall@10 0.920 (dado sintetico)
+   consulta NEAREST (vetor lido como hiperbolico) sobre vetores euclidianos: distancias [inf, inf, inf]
+G. grafo: 366 bytes residentes por passo com 1 pai
+   16 saltos para a frente: 4.6 us

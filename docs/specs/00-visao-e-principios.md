@@ -1,6 +1,6 @@
 # SPEC-000 — Visão, escopo e princípios
 
-**Estado:** proposta normativa inicial | **Implementação:** Rust, workspace independente.
+**Estado:** rascunho; nada implementado | **Implementação:** Rust, produto e repositório próprios, reaproveitando crates do HeraclitusDB ([SPEC-011](11-reaproveitamento-heraclitusdb.md)).
 
 ## Missão
 Construir um banco de dados nativo para dados produzidos por JEPA e world models. Preservar estrutura espaço-temporal, relação contexto/alvo/ação/previsão, erro de previsão, incerteza e linhagem de cada amostra usada em treinamento ou avaliação.
@@ -36,3 +36,76 @@ Não treina encoder/predictor, não substitui PyTorch/JAX/CUDA e não infere cau
 
 ## Gate do MVP
 Recuperar após crash; detectar truncamento/corrupção; reconstruir patches dentro da tolerância; impedir comparação silenciosa entre epochs; excluir shards quarantined do replay padrão; retornar janelas temporais verificáveis; passar property/fault tests; publicar benchmarks reproduzíveis.
+
+---
+
+# Detalhamento
+
+## Para que serve, e para que não serve
+
+Esta é a condição mais importante do projeto. No pré-treino do *encoder*, os pesos mudam a cada passo, e no [I-JEPA](../REFERENCIAS.md#i-jepa) e no [V-JEPA](../REFERENCIAS.md#v-jepa) o alvo sai de uma média móvel (EMA) que também muda. Um latente gravado há mil passos já não é o que o modelo atual produziria. **Guardar latentes não acelera esse laço.**
+
+| Uso | *Encoder* | O que o JEPADB entrega |
+|---|---|---|
+| **U1** Treinar preditor ou modelo de mundo | congelado | Latentes, ações e pesos de amostragem. O *encoder* roda uma vez por dado |
+| **U2** Planejar e recuperar trajetórias | congelado | Trechos reais parecidos com o estado atual |
+| **U3** Vigiar produção | congelado | Surpresa, mudança de domínio, colapso |
+| **U4** Pré-treinar o *encoder* | muda sempre | **Referência à mídia bruta**, escolhida por prioridade. Nunca latente velho |
+
+O [V-JEPA 2-AC](../REFERENCIAS.md#v-jepa-2) é exemplo público de U1. O primeiro alvo do JEPADB é U1, em uma máquina.
+
+**O latente pode ser maior que o vídeo.** Com 256 *patches* de 1.024 dimensões em 2 bytes, a 10 passos por segundo, são 5,24 MB/s (41,9 Mbit/s) por fluxo. Por isso toda trajetória aponta para a mídia de origem quando ela existe, e o banco precisa saber descartar e recalcular.
+
+## Quem calcula o quê
+
+| Tarefa | Treinador | Banco |
+|---|---|---|
+| Rodar *encoder* e preditor | sim | **não**, no MVP |
+| Previsão, resíduo, incerteza | calcula e envia | guarda, confere forma e faixa |
+| Saúde dos vetores (colapso) | — | sim |
+| Comprimir | — | sim, sem rede neural no MVP |
+| Índice, amostragem, peso de importância | — | sim |
+| Erro novo depois de treinar | envia como anotação | usa na próxima tabela de prioridades |
+
+## Glossário
+
+| Termo | Significado |
+|---|---|
+| **Patch / tubo** | Pedaço quadrado do quadro; em vídeo, pega alguns quadros seguidos. Vira um vetor |
+| **Passo** | Estado latente completo de um instante (`LatentStep`) |
+| **Trajetória** | Passos seguidos de uma fonte: real, simulada ou imaginada |
+| **Época** (`space_epoch`) | Versão do espaço latente. Só se comparam vetores da mesma |
+| **Papel** | `context`, `target` ou `shared`: qual *encoder* produziu o vetor |
+| **Resíduo do modelo** | Alvo menos previsão do modelo. Dá a **surpresa** |
+| **Resíduo do codec** | Alvo menos a referência usada para comprimir. Não é surpresa |
+| **Bloco** | Passos seguidos de uma trajetória gravados juntos. Unidade de commit, leitura e cifra |
+| **Shard** | Arquivo com muitos blocos da mesma época e papel |
+| **Segmento** | Trecho contínuo de uma trajetória dentro de um shard |
+| **Keyframe** | Passo guardado inteiro, sem depender de outro |
+| **Log** | Registro só de acréscimo; único ponto de commit |
+| **LSN** | Posição no log. A versão do catálogo é um LSN |
+| **Rollout** | Sequência de estados a partir de um ponto, gravada ou imaginada |
+
+## Requisitos
+
+- **JEPA-0000-R1** O JEPADB DEVE ter um único ponto de commit, e nenhum serviço externo PODE ser necessário para decidir se um dado existe.
+- **JEPA-0000-R2** Todo vetor DEVE carregar época e papel. Comparar espaços diferentes sem adaptador aprovado DEVE dar erro.
+- **JEPA-0000-R3** Toda resposta com aproximação, adaptador ou perda de compressão DEVE dizer isso.
+- **JEPA-0000-R4** O MVP DEVE funcionar em uma máquina, sem GPU e sem rede externa.
+- **JEPA-0000-R5** Todo limiar DEVE ser parâmetro com nome, valor inicial e medição que o ajuste.
+- **JEPA-0000-R6** No uso U4, o JEPADB DEVE devolver referência à mídia, e DEVE recusar latente de época antiga como alvo.
+- **JEPA-0000-R7** No MVP, o banco NÃO DEVE executar rede neural.
+
+**DEVE** é obrigação, **PODE** é opção, **NÃO DEVE** é proibição.
+
+## Critérios de aceitação
+
+- Gravar, derrubar o processo e reler, sem GPU e sem rede (cobre JEPA-0000-R1, JEPA-0000-R4 e JEPA-0000-R7).
+- Comparar épocas ou papéis diferentes devolve `JEPA_E_SPACE_MISMATCH` (cobre JEPA-0000-R2).
+- Toda resposta aproximada traz a marca e o erro conhecido (cobre JEPA-0000-R3).
+- Pedir lote no modo de pré-treino devolve só referências à mídia (cobre JEPA-0000-R6).
+- Todo parâmetro citado nas specs está na tabela da [SPEC-010](10-testes-e-roadmap.md) ou na spec que o define, com valor inicial (cobre JEPA-0000-R5).
+
+## Questões em aberto
+
+- **Q1. Limite por máquina.** Recomendação: prometer até 20 fluxos de referência até medir no equipamento real.

@@ -53,3 +53,79 @@ Todo registro tem LSN, event_id, trajectory_id, step_index, space_epoch_id, mode
 
 ## Backpressure
 Buffer limitado por bytes/tempo. Sob saturação, aplicar backpressure ou erro explícito; nunca descartar silenciosamente. Expor tamanho de fila, atraso e watermark.
+
+---
+
+# Detalhamento
+
+> **Proposta P1 e P2** ([DECISOES](../DECISOES.md#divergências-registradas)). O desenho acima mostra MemTable, WAL, log imutável e manifesto como peças separadas. Abaixo há **um log só**, e o tensor grande fica em arquivo próprio, nomeado pelo log.
+
+```mermaid
+flowchart TB
+    C["Cliente: treinador, robô, câmera"] -->|latentes, ações, resíduos| I[jepa-ingest]
+    subgraph P[Um processo]
+        I -->|1. grava e sincroniza| F[("Shards: blocos latentes")]
+        I -->|2. um evento de commit| L[("Log, com heraclitus-log: único ponto de commit")]
+        L --> K["jepa-catalog: retrato em RAM"]
+        K --> X[Índices e transições]
+        K --> W["Fundo: vigia, compactação, índices"]
+        W -->|arquivo novo, depois evento| L
+        X --> Q[Consulta e replay]
+        F --> Q
+    end
+    Q -->|Arrow Flight| T[PyTorch, JAX, planejador]
+```
+
+**Primeiro o arquivo, depois o evento.** Uma queda entre os dois deixa um pedaço de arquivo que ninguém enxerga, e a coleta apaga. Não existe "o catálogo diz que há, mas o dado não está lá".
+
+## Ordem exata da escrita
+
+1. Validar forma, tipo, época, máscaras e números não finitos.
+2. Acrescentar os blocos ao shard aberto da época e papel, com checksum.
+3. Sincronizar os arquivos tocados, um `fsync` por arquivo e por grupo.
+4. Gravar **um** evento `JepaCommit` com os endereços e *hashes* de todos os blocos do grupo.
+5. Esperar o log confirmar em disco.
+6. Publicar o novo retrato do catálogo.
+7. Responder ao cliente.
+
+O LSN nasce no passo 4, e não antes: o log é quem o dá.
+
+## Requisitos
+
+- **JEPA-0001-R1** A resposta de sucesso DEVE vir depois dos passos 3 e 5, com a política de escrita `local_sync` ou `group_sync`.
+- **JEPA-0001-R2** O catálogo em RAM DEVE ser função só do log: mesma sequência de eventos, mesmo catálogo, *hash* igual.
+- **JEPA-0001-R3** O leitor DEVE usar um retrato imutável do começo ao fim. Troca de retrato NÃO DEVE bloquear leitura.
+- **JEPA-0001-R4** Índice atrasado DEVE declarar seu LSN, e a consulta DEVE completar com os passos mais novos ou avisar que faltam.
+- **JEPA-0001-R5** Com a fila cheia, a ingestão DEVE responder `JEPA_E_BUSY` com tempo sugerido. NÃO DEVE descartar em silêncio.
+- **JEPA-0001-R6** Uma trajetória DEVE ter um só escritor por vez. Escritor substituído DEVE ser recusado por cerca (`writer_token`).
+- **JEPA-0001-R7** `step_index` DEVE ser contínuo na trajetória. Buraco de captura é gravado como passo com todos os *patches* ausentes.
+
+## Parâmetros
+
+| Nome | Inicial | Para quê |
+|---|---|---|
+| `ingest.commit_interval_ms` | 50 | Espera máxima para juntar blocos em um commit |
+| `ingest.max_block_delay_ms` | 200 | Espera máxima de um passo dentro do bloco |
+| `ingest.queue_max_bytes` | 256 MiB | Teto da fila; cerca de 50 s de um fluxo de referência |
+| `ingest.inline_max_bytes` | 1 MiB | Acima disso, bloco em arquivo |
+
+A confirmação demora até `max_block_delay_ms` + `commit_interval_ms` + os dois `fsync`. É a janela de perda numa queda, e só atinge passos **não confirmados**.
+
+## Invariantes
+
+- **I1.** Evento confirmado sem bloco legível é corrupção, e é reportado.
+- **I2.** Bloco sem evento não aparece em nenhuma leitura.
+- **I3.** Para cada época, papel, trajetória e passo há no máximo um bloco visível em cada versão do catálogo.
+
+## Critérios de aceitação
+
+- Derrubar o processo em cada uma das 7 etapas, 1.000 vezes: todo passo confirmado volta, nenhum não confirmado aparece pela metade (cobre JEPA-0001-R1).
+- Reaplicar o log do zero dá o mesmo *hash* de catálogo que o *checkpoint* (cobre JEPA-0001-R2).
+- Leitura longa durante 100 compactações devolve os mesmos bytes (cobre JEPA-0001-R3).
+- Consulta feita logo após a confirmação encontra o passo novo, com o índice parado (cobre JEPA-0001-R4).
+- Com disco lento simulado, a RAM não passa do teto e o cliente recebe `JEPA_E_BUSY` (cobre JEPA-0001-R5).
+- Dois escritores na mesma trajetória: só o do último `writer_token` grava (cobre JEPA-0001-R6 e JEPA-0001-R7).
+
+## Questões em aberto
+
+- **Q1. Confirmar por passo ou por bloco?** Recomendação: por bloco, com 200 ms. Quem precisar de menos reduz o parâmetro e paga em `fsync`.

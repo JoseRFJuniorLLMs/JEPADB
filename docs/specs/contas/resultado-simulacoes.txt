@@ -1,0 +1,40 @@
+
+== S1. Codec: malha aberta x malha fechada (modo copia, d=1024, sem keyframe)
+  aberta (preve do estado verdadeiro): pior erro relativo  t=1 0.049 | t=16 0.682 | t=64 1.355 | niveis 00/01/10 = [3621, 475, 0]
+  fechada (preve do reconstruido): pior erro relativo  t=1 0.049 | t=16 0.046 | t=64 0.050 | niveis 00/01/10 = [2728, 1368, 0]
+  limite eps_lo declarado: 0.05
+
+== S2. Limite de erro do SQ4 e precisao BF16 x binary16
+  SQ4: erro relativo medio 0.108; erro/limite max 0.598 (tem de ser <= 1)
+  valores N(0,1): erro relativo BF16 1.66e-03 | binary16 2.08e-04
+
+== S3. Vigia: o que cada medida ve (d=1024, 8.192 amostras)
+  caso                                   p5 desvio   rho 512 rho todos   RankMe  RankMe r=32
+  saudavel isotropico                        0.986    0.0001    0.0001   1008.0         31.9
+  posto 12 girado                            0.643    0.0817    0.0826     12.0         11.3
+  posto 128 girado                           0.905    0.0068    0.0070    127.9         30.9
+  posto 300 girado                           0.946    0.0024    0.0025    299.0         31.6
+  espectro em lei de potencia (1/k)          0.578    0.0233    0.0227    790.4         30.0
+  cena parada, encoder isotropico            0.050    0.0001    0.0001   1008.0         31.9
+  ruido puro sem informacao                  0.987    0.0001    0.0001   1008.0         31.9
+  colapso a constante + ruido unitario       0.988    0.0001    0.0001   1008.0         31.9
+  mesma nuvem em duas bases (d=32): rho eixos 0.0001 | girada 0.2149 | RankMe 11.75 e 11.75
+  rho com 512 pares, 20 sorteios (posto 128): media 0.0069 desvio 0.0005
+  64 dimensoes identicas: rho todos 0.0040; com 512 pares varia de 0.0001 a 0.0118; RankMe 937.3
+
+== S4. Peso de importancia: mistura 50/30/20 (alvo = media uniforme)
+  valor verdadeiro: 1.9895
+  peso com a probabilidade da mistura    media 1.9914 +- 0.0020  vies +0.1 %
+  peso so com p_i (documento 2)          media 1.9088 +- 0.0006  vies -4.1 %
+  sem peso                               media 2.3743 +- 0.0030  vies +19.3 %
+
+== S5. Prioridade do documento 2 na TV ruidosa (alpha=beta=1, omega=1, eps=0,01)
+  ruido puro   ||r||=10.0 sigma_ep=0.0: soma  10.01 | produto (proposto) 0.01
+  aprendivel   ||r||= 1.0 sigma_ep=1.0: soma   2.01 | produto (proposto) 0.11
+
+== S6. Adaptador entre epocas: cosseno p05 em ancoras x recall@10
+  mudanca do encoder       Procrustes p50     p05  recall@10  ridge p05  recall@10
+  rotacao pura                      1.000   1.000      1.000      1.000      1.000
+  rotacao + ruido 0,3               0.958   0.949      0.349      0.969      0.332
+  linear nao ortogonal              0.963   0.946      0.468      1.000      0.546
+  nao linear                        0.952   0.935      0.440      0.988      0.546

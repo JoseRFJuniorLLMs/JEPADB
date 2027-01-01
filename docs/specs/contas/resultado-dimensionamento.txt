@@ -1,0 +1,99 @@
+
+== A. Carga de referencia (256 patches, d=1024, 2 bytes/dim, 10 Hz)
+  bytes por patch                                                          2048
+  bytes por passo                                                        524288  = 512 KiB = 524,3 kB
+  MB/s por fluxo                                                          5.243  documento 2 diz 5,12
+  GB por hora, 1 fluxo                                                    18.87  = 17.58 GiB
+  TB por dia, 1 fluxo                                                     0.453
+  GB/s, 1.000 fluxos                                                      5.243  documento 2 diz 5,12
+  TB por dia, 1.000 fluxos                                                453.0  documento 2 diz 442
+  TB por dia se 512 KB = 512.000 bytes                                    442.4  origem do 442: KB decimal no lugar de KiB
+  TB por bilhao de patches (bruto)                                        2.048
+  horas de 1 fluxo para 1 bilhao de patches                               108.5
+  Mbit/s de latente por fluxo                                              41.9  comparar com o bitrate do video de origem
+
+== B. Formas tiradas dos artigos (ver REFERENCIAS.md)
+  V-JEPA, clipe 16x224, tubo 2x16x16: tokens                               1568  conta nossa
+    bytes por clipe com d=1024, 2 bytes                                 3211264  d=1024 e hipotese
+  V-JEPA 2-AC, mapa 16x16x1408, 2 bytes: bytes/passo                     720896
+    MB/s a 4 passos/s                                                     2.884
+    GB por hora                                                           10.38
+    GB para 62 h                                                          643.6
+
+== C. Indice ingenuo por patch (1 h, 1.000 fluxos)
+  patches                                                             9.216e+09
+  limite de um id de 4 bytes                                          4.295e+09  4 bytes NAO enderecam 9,2e9 nos
+  M=32, 32 arestas, id 4 B (conta do documento)                        20.05 TB
+  M=32, 64 arestas na camada 0, id 4 B                                 21.23 TB
+  M=32, 64 arestas na camada 0, id 8 B                                 23.59 TB
+
+== D. Indice de cena (1 vetor de 2.048 bytes por item)
+  bytes por no em disco (vetor+grau+64 ids de 4 B)                         2308  so cabe 1 no por setor de 4 KiB
+  1 fluxo, 1 dia, todo passo: 864,000 itens | varredura exata 1.8 GB | disco 3.5 GB | RAM dos codigos de 32 B 0.03 GB
+  1 fluxo, 1 dia, so keyframes (K=16): 54,000 itens | varredura exata 0.1 GB | disco 0.2 GB | RAM dos codigos de 32 B 0.00 GB
+  1.000 fluxos, 1 dia, todo passo: 864,000,000 itens | varredura exata 1,769.5 GB | disco 3,538.9 GB | RAM dos codigos de 32 B 27.65 GB
+  1.000 fluxos, 1 dia, so keyframes: 54,000,000 itens | varredura exata 110.6 GB | disco 221.2 GB | RAM dos codigos de 32 B 1.73 GB
+  1 bilhao de itens: 1,000,000,000 itens | varredura exata 2,048.0 GB | disco 4,096.0 GB | RAM dos codigos de 32 B 32.00 GB
+  insercoes/s, 1.000 fluxos, todo passo                                   10000  FreshDiskANN relata ~1.800/s sustentados
+  insercoes/s, 1.000 fluxos, so keyframes                                   625
+
+== E. Codec de residuo
+  SQ4: so escala de 2 B (simetrico)                                         544  fecha os 544 do documento 2
+  SQ4: escala 2 B + zero_point 1 B                                          560
+  SQ4: escala 4 B (f32)                                                     576
+  bytes por passo P (50/30/20)                                           146637  = 143.2 KiB
+  media com keyframe a cada 16                                           170240  = 166.2 KiB = 170.2 kB
+  com colunas fixas do passo                                             172508  = 168.5 KiB = 172.5 kB
+  razao de compressao                                                      3.05  documento 2: ~175 KB e ~3x
+  compressao maxima com keyframe a cada 16 (tudo nivel 00)                 15.0
+  TB/dia, 1.000 fluxos, com codec                                         149.0
+
+== F. Custo de acesso aleatorio a UM passo
+  bytes lidos, camada sem cadeia                                         524288
+  bytes lidos em media, com cadeia K=16                                 1624064  = 3.10x o bruto
+  bytes lidos, pior caso                                                2723840  = 5.20x
+  janela de 16 passos: lido com codec / bruto                              0.50
+  janela de 32 passos: lido com codec / bruto                              0.41
+  janela de 64 passos: lido com codec / bruto                              0.37
+
+== G. Consulta de rollouts: 32 rollouts de H=16
+  bytes com patches absolutos                                          268.4 MB
+  bytes so com cena + acao                                              1.06 MB
+  tempo minimo de leitura dos patches a 1 GB/s                           268 ms  banda e hipotese
+  tempo minimo de leitura dos patches a 3 GB/s                            89 ms  banda e hipotese
+  tempo minimo de leitura dos patches a 6 GB/s                            45 ms  banda e hipotese
+
+== H. Shard, WAL e colunas de apoio
+  passos por shard de 256 MiB, absoluto                                     509  = 51 s de 1 fluxo
+  passos por shard de 256 MiB, com codec                                   1556  = 156 s de 1 fluxo
+  passos por shard de 1024 MiB, absoluto                                   2039  = 204 s de 1 fluxo
+  passos por shard de 1024 MiB, com codec                                  6224  = 622 s de 1 fluxo
+  escrita fisica por fluxo (WAL + shard)                             10.49 MB/s
+  fluxos que 1 GB/s de escrita sustentada comporta                           95  sem folga; a banda e hipotese
+  matriz de adaptador d x d em f32                                        4 MiB
+  tabela de prioridade, 12 B por passo, 1 bilhao                          12 GB
+  arestas explicitas CSR, 24 B, 1 bilhao                                  24 GB
+
+== I. Custo do vigia
+  produto externo d x d por patch (multiplicacoes)                    1,048,576
+  covariancia exata de 8.192 amostras (G mult-soma)                         8.6  uma vez por shard
+  pares distintos de dimensoes                                          523,776
+  fracao coberta por 512 pares                                          0.098 %
+
+== J. Sobre o HeraclitusDB 6.0.0 (numeros medidos em resultado-medida-heraclitus.txt)
+  fluxos de referencia com o passo dentro do evento                          25  132 MB/s medidos
+  fluxos de referencia com bloco por referencia                             205  1.074 MB/s medidos
+  maquinas iguais a medida para 1.000 fluxos, inline                         40  sem folga
+  maquinas iguais a medida para 1.000 fluxos, referencia                    4.9  sem folga
+  expansao do corpo em JSON (hash do pedido)                              3.57x
+  fluxos por nucleo so com esse hash (16,4 ms/passo)                          6
+  RAM/dia de grafo+atributos: 1 fluxo, 1 evento por passo               0.85 GB  864,000 eventos
+  RAM/dia de grafo+atributos: 1 fluxo, 1 evento por 16 passos            0.05 GB  54,000 eventos
+  RAM/dia de grafo+atributos: 1.000 fluxos, 1 evento por passo          854.50 GB  864,000,000 eventos
+  RAM/dia de grafo+atributos: qualquer no., 1 commit a cada 200 ms            0.43 GB  432,000 eventos
+  RAM do HNSW para 1 milhao de cenas d=1024                             4.57 GB
+  cenas d=1024 que cabem em 32 GiB                                    7,520,187
+    em dias de 1 fluxo, so keyframes                                        139
+    em dias de 1 fluxo, todo passo                                          8.7
+  fluxos que 459 insercoes/s sustentam, todo passo                           46
+  fluxos que 459 insercoes/s sustentam, so keyframes                        734

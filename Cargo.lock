@@ -849,8 +849,11 @@ dependencies = [
  "blake3",
  "half",
  "jepa-catalog",
+ "jepa-engine",
+ "jepa-format",
  "jepa-testkit",
  "jepa-types",
+ "tempfile",
 ]
 
 [[package]]

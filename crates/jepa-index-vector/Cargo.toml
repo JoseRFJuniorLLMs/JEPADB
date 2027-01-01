@@ -15,7 +15,10 @@ jepa-types.workspace = true
 
 [dev-dependencies]
 blake3.workspace = true
+jepa-engine.workspace = true
+jepa-format.workspace = true
 jepa-testkit.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

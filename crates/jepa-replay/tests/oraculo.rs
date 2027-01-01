@@ -34,7 +34,7 @@ fn random_case(g: &mut Rng) -> Case {
     let mut signals = Vec::new();
     let mut anchors = Vec::new();
     for t in 0..g.range(1, 7) {
-        let source = SourceId(g.range(0, 3));
+        let source = SourceId(g.range(0, 3) as u32);
         let imagined = g.chance(0.1);
         let mut step = g.range(0, 5) as u32;
         let first = step;
@@ -283,7 +283,7 @@ fn build(c: &Case) -> Result<ReplayTable> {
         })
         .collect();
     let signals = Signals {
-        key: KEY,
+        key: &KEY,
         blocks: &blocks,
     };
     ReplayTable::build(

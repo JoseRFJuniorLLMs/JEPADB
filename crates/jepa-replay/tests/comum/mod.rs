@@ -12,7 +12,7 @@ pub const SPACE: SpaceKey = SpaceKey {
 pub const KEY: SignalKey = SignalKey {
     bundle: BundleId(1),
     horizon: 1,
-    mask_policy: 0,
+    mask_policy: String::new(),
 };
 
 /// Gerador pequeno (SplitMix64), para o teste não depender do que ele confere.
@@ -58,7 +58,7 @@ pub fn segment(
     SegmentInput {
         space: SPACE,
         trajectory: TrajectoryId(trajectory),
-        source: SourceId(source),
+        source: SourceId(source as u32),
         first_step,
         step_count,
         born_lsn: Lsn(lsn),

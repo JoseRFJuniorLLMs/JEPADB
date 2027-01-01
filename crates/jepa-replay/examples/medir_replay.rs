@@ -17,7 +17,7 @@ const SPACE: SpaceKey = SpaceKey {
 const KEY: SignalKey = SignalKey {
     bundle: BundleId(1),
     horizon: 1,
-    mask_policy: 0,
+    mask_policy: String::new(),
 };
 
 /// SplitMix64: o dado não usa o gerador que está sendo medido.
@@ -40,7 +40,7 @@ fn segment(trajectory: u64, source: u64, steps: u32) -> SegmentInput {
     SegmentInput {
         space: SPACE,
         trajectory: TrajectoryId(trajectory),
-        source: SourceId(source),
+        source: SourceId(source as u32),
         first_step: 0,
         step_count: steps,
         born_lsn: Lsn(trajectory + 1),
@@ -74,7 +74,7 @@ fn table(
         })
         .collect();
     let signals = Signals {
-        key: KEY,
+        key: &KEY,
         blocks: &blocks,
     };
     ReplayTable::build(

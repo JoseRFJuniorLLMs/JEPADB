@@ -1,11 +1,8 @@
 //! O que o sorteio recebe do catálogo. Nada aqui lê arquivo nem fala com rede.
 
-use jepa_types::{BundleId, EpochId, Lsn, Role, TrajectoryId};
+use jepa_catalog::SourceId;
+use jepa_types::{EpochId, Lsn, Role, TrajectoryId};
 use std::fmt;
-
-/// Fonte que gerou a trajetória: câmera, robô, simulador.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SourceId(pub u64);
 
 /// Espaço latente: só se misturam vetores do mesmo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -41,19 +38,10 @@ pub struct SegmentInput {
     pub missing_steps: Vec<u32>,
 }
 
-/// Sinais só são comparáveis dentro da mesma chave.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SignalKey {
-    pub bundle: BundleId,
-    pub horizon: u16,
-    /// Identidade da política de máscara usada na previsão.
-    pub mask_policy: u32,
-}
-
 /// Anotações de passos seguidos de uma trajetória.
 ///
-/// Passo sem valor conhecido fica fora do bloco. Se dois blocos cobrem o mesmo passo, vale o último da lista: passe-os
-/// em ordem de revisão.
+/// Passo sem valor conhecido fica fora do bloco. Se dois blocos cobrem o mesmo
+/// passo, vale o último da lista: passe-os em ordem de revisão.
 #[derive(Clone, Copy, Debug)]
 pub struct SignalBlock<'a> {
     pub trajectory: TrajectoryId,

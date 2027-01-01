@@ -483,7 +483,7 @@ def relatar(caminhos):
         g = sorted((l for l in ls if l["cenario"] == nome), key=lambda l: l["semente"])
         print(f"\n### {nome}: {len(g)} sementes\n")
         print(f"Treino: {np.mean([l['treino'] for l in g]):.0f} transições, contato em "
-              f"{100 * np.mean([l['contato_treino'] for l in g]):.1f} %, {g[0]['passos']} lotes de {LOTE}.\n")
+              f"{100 * np.mean([l['contato_treino'] for l in g]):.1f} %, {np.mean([l['passos'] for l in g]):.0f} lotes de {LOTE}.\n")
         med = {b: float(np.mean([principal(l, b) for l in g])) for b in BRACOS}
         melhor = min("AB", key=med.get)
         print("| Braço | 1 passo | 4 passos | 8 passos | Média | Ganho na principal | Ganho nas difíceis | Ganho sem ruído | Ganho nos contatos |")

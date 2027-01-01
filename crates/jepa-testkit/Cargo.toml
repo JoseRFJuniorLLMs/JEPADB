@@ -12,5 +12,11 @@ publish.workspace = true
 half.workspace = true
 jepa-types.workspace = true
 
+[dev-dependencies]
+jepa-catalog.workspace = true
+jepa-engine.workspace = true
+jepa-format.workspace = true
+jepa-wal.workspace = true
+
 [lints]
 workspace = true

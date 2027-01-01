@@ -11,8 +11,8 @@ use jepa_types::{BlockRef, Env, ShardId, StepInput, Want};
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 
 /// Uma pasta de verdade, que some no fim.
 struct Pasta(PathBuf);
@@ -398,6 +398,71 @@ fn arquivo_estranho_na_pasta_nao_e_tocado() {
     ] {
         assert_eq!(std::fs::read(p.0.join(nome)).unwrap(), b"meu");
     }
+}
+
+/// Três leitores, cada um com o retrato que pegou, enquanto um escritor grava,
+/// compacta e coleta sem parar. Nenhum retrato em uso perde um bloco.
+#[test]
+fn jepa_0003_r11_ler_enquanto_grava_compacta_e_coleta() {
+    type Retrato = Arc<Vec<BlockRef>>;
+    let p = Pasta::nova("juntos");
+    let opts = Options {
+        // Sem carência: aqui quem protege é só o retrato em uso.
+        gc_grace_s: 0,
+        ..opcoes()
+    };
+    let s = Storage::open(Env::os(), &p.0, opts).unwrap();
+    // O último é o atual; os outros ficam enquanto alguém os segura.
+    let retratos: Mutex<Vec<Retrato>> = Mutex::new(vec![Arc::default()]);
+    let acabou = AtomicBool::new(false);
+    let lidos = AtomicU64::new(0);
+    std::thread::scope(|t| {
+        for _ in 0..3 {
+            t.spawn(|| {
+                while !acabou.load(SeqCst) {
+                    let r = retratos.lock().unwrap().last().unwrap().clone();
+                    confere(&s, &r).unwrap();
+                    lidos.fetch_add(r.len() as u64, SeqCst);
+                }
+            });
+        }
+        // Se o escritor falhar, os leitores param em vez de esperar para sempre.
+        let feito = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut w = s.writer().unwrap();
+            let mut apagados = 0;
+            for g in 0..60u32 {
+                let mut log = retratos.lock().unwrap().last().unwrap().to_vec();
+                log.extend(grupo(&mut w, g * 4..g * 4 + 4).unwrap());
+                if g % 4 == 3 {
+                    log.iter().for_each(|r| w.copy(r).unwrap());
+                    for (r, a) in log.iter_mut().zip(w.sync().unwrap()) {
+                        r.addr = a;
+                    }
+                    // O que é velho demais deixa de valer.
+                    log.drain(..log.len().saturating_sub(24));
+                }
+                retratos.lock().unwrap().push(Arc::new(log));
+                let c = s.collect(|| {
+                    let mut rs = retratos.lock().unwrap();
+                    let atual = rs.len() - 1;
+                    let mut i = 0;
+                    rs.retain(|r| {
+                        i += 1;
+                        i > atual || Arc::strong_count(r) > 1
+                    });
+                    rs.iter()
+                        .flat_map(|r| r.iter())
+                        .map(|b| b.addr.shard)
+                        .collect()
+                });
+                apagados += c.unwrap().removed.len();
+            }
+            apagados
+        }));
+        acabou.store(true, SeqCst);
+        assert!(feito.unwrap() > 10, "a coleta quase não trabalhou");
+    });
+    assert!(lidos.load(SeqCst) > 100);
 }
 
 /// Disco cheio no sistema de arquivos de verdade, e não no simulado. Como

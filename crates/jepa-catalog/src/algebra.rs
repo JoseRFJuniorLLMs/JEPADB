@@ -99,11 +99,19 @@ impl Mat {
     pub fn gram_of_rows(&self) -> Mat {
         let n = self.rows;
         let mut g = Mat::zeros(n, n);
+        // Aos pedaços, para duas linhas caberem juntas no cache mais rápido.
+        for from in (0..self.cols).step_by(1024) {
+            let to = (from + 1024).min(self.cols);
+            for i in 0..n {
+                let ri = &self.row(i)[from..to];
+                for j in 0..=i {
+                    g.data[i * n + j] += dot(ri, &self.row(j)[from..to]);
+                }
+            }
+        }
         for i in 0..n {
-            for j in 0..=i {
-                let v = dot(self.row(i), self.row(j));
-                g.data[i * n + j] = v;
-                g.data[j * n + i] = v;
+            for j in 0..i {
+                g.data[j * n + i] = g.data[i * n + j];
             }
         }
         g

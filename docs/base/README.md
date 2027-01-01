@@ -6,7 +6,7 @@ As especificações normativas atuais estão em [docs/specs/](../specs/) e preva
 
 Mudanças fundamentais desde os documentos originais:
 - JEPADB é projeto independente, com repositório, binário, formato e API próprios.
-- O JEPADB reaproveita o que já está pronto no HeraclitusDB onde servir, sem ser um módulo dele.
+- O JEPADB aproveita o desenho e as lições do HeraclitusDB, com o código escrito do zero.
 - Não há PostgreSQL.
 - Todos os formatos, APIs, crates e contratos JEPADB serão próprios.
 - Números e limiares antigos são hipóteses não validadas.

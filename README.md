@@ -78,8 +78,8 @@ flowchart TB
     ACTOR -->|"a*"| ENV
 ```
 
-- **Já tem código e testes**: o log, o vigia (Collapse Watchdog), as épocas (`space_epoch`) com o ajuste de Procrustes, e o sorteio do Active Replay.
-- **Em andamento:** a entrada de dados, a busca exata e o servidor.
+- **Já tem código e testes**: o log, o vigia (Collapse Watchdog), as épocas (`space_epoch`) com o ajuste de Procrustes, o sorteio do Active Replay e a busca exata.
+- **Em andamento:** a entrada de dados e o servidor.
 - **Previsto:** o codec de 3 níveis, HNSW/DiskANN, CSR, Arrow Flight e os rollouts.
 
 O que cada seta leva, e o que fica fora do banco, está na [SPEC-000](docs/specs/00-visao-e-principios.md#onde-o-jepadb-entra-em-um-agente).
@@ -95,8 +95,7 @@ O que cada seta leva, e o que fica fora do banco, está na [SPEC-000](docs/specs
 | Arquivos de blocos | `jepa-storage` | escrita; testada com queda em cada operação de disco |
 | Motor: junta tudo em um só ponto de commit, e confere tudo | `jepa-engine` | escrito; testado com queda em cada operação de disco e com `kill -9` |
 | Vigia de colapso | `jepa-ingest` | escrito e testado; a entrada de dados está em andamento |
-| Sorteio de janelas de treino (Active Replay) | `jepa-replay` | escrito e testado |
-| Busca exata | `jepa-index-vector` | em andamento |
+| Busca exata e replay | `jepa-index-vector`, `jepa-replay` | escritos e testados; falta ligar ao motor |
 | Servidor e cliente Python | `jepa-server` | em andamento |
 | Máquina simulada, que falha de propósito | `jepa-testkit` | escrita, e usada pelos testes das outras |
 | Codec, índice aproximado, *rollouts* | — | esperam o [experimento de valor](docs/specs/10-testes-e-roadmap.md#experimento-de-valor-a-pergunta-que-decide-o-projeto) |
@@ -119,12 +118,12 @@ python3 -I scripts/regras.py      # dependências, licenças e requisitos sem te
 | [04](docs/specs/04-codec-preditivo.md) | Codec e keyframes | pronta |
 | [05](docs/specs/05-space-epoch.md) | Épocas e adaptadores | pronta |
 | [06](docs/specs/06-collapse-watchdog.md) | Vigia de colapso | pronta |
-| [07](docs/specs/07-active-replay-e-consultas.md) | Replay, transições e consultas | inicial |
+| [07](docs/specs/07-active-replay-e-consultas.md) | Replay, transições e consultas | pronta |
 | [08](docs/specs/08-durabilidade-e-recuperacao.md) | Durabilidade, catálogo, recuperação | pronta |
 | [09](docs/specs/09-api-e-integracao-ml.md) | API, Flight, PyTorch e JAX | inicial |
 | [10](docs/specs/10-testes-e-roadmap.md) | Experimento de valor, testes, plano | pronta |
 | [11](docs/specs/11-reaproveitamento-heraclitusdb.md) | O que vem do HeraclitusDB | pronta |
-| 12 | Índices vetorial e espaço-temporal | prevista |
+| [12](docs/specs/12-indices.md) | Índices vetorial e espaço-temporal | pronta |
 | 13 | Rollouts e pares divergentes | prevista |
 | 14 | Camadas, compactação, retenção, exclusão | prevista |
 | 15 | Segurança, cifra, auditoria, operação | prevista |

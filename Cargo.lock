@@ -239,6 +239,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "jepa-engine"
+version = "0.1.0"
+dependencies = [
+ "crc32c",
+ "jepa-catalog",
+ "jepa-format",
+ "jepa-storage",
+ "jepa-testkit",
+ "jepa-types",
+ "jepa-wal",
+ "tempfile",
+]
+
+[[package]]
 name = "jepa-format"
 version = "0.1.0"
 dependencies = [

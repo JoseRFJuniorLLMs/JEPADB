@@ -42,6 +42,11 @@ impl Draft {
         &self.snap
     }
 
+    /// O que já está no rascunho, na ordem em que entrou.
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
     /// Nada a gravar: tudo o que se pediu já existia. Quem pediu espera o disco
     /// do mesmo jeito, porque o que existe pode ainda não estar confirmado.
     pub fn is_empty(&self) -> bool {

@@ -465,6 +465,13 @@ impl Log {
             let seguinte = segments.get(i + 1);
             let len = seguinte.map_or(open_len, |n| n.header.prev_len);
             let bytes = load(&self.env, &s.path, Some(len))?;
+            // O cabeçalho que está no arquivo, e não o que se leu ao abrir.
+            if SegmentHeader::decode(&bytes, &s.path)? != s.header {
+                return Err(Error::Corrupt(format!(
+                    "{}: o cabeçalho mudou desde que o banco abriu",
+                    s.path.display()
+                )));
+            }
             let fim = scan(&bytes, &s.header, &s.path, |r, c| {
                 if r.lsn.0 >= from {
                     f(r, c)?;

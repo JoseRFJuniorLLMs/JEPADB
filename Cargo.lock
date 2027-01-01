@@ -902,7 +902,11 @@ name = "jepa-testkit"
 version = "0.1.0"
 dependencies = [
  "half",
+ "jepa-catalog",
+ "jepa-engine",
+ "jepa-format",
  "jepa-types",
+ "jepa-wal",
 ]
 
 [[package]]

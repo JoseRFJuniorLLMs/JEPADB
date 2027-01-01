@@ -68,7 +68,7 @@ pub fn epoch(db: &Database, weights: &str, dtype: &str) -> Result<u32> {
 pub fn trajectory(db: &Database, k: usize) -> Result<(u64, u64)> {
     let o: OpenTrajectory = order(json!({
         "source": format!("camera-{}", k % 2),
-        "without_people": k % 2 == 0,
+        "without_people": k.is_multiple_of(2),
         "key": format!("t{k}"),
         "media": format!("t{k}.mp4"),
     }));

@@ -846,7 +846,9 @@ dependencies = [
 name = "jepa-index-vector"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "half",
+ "jepa-catalog",
  "jepa-testkit",
  "jepa-types",
 ]

@@ -1,6 +1,6 @@
 # SPEC-000 — Visão, escopo e princípios
 
-**Estado:** rascunho; nada implementado | **Implementação:** Rust, produto e repositório próprios, reaproveitando crates do HeraclitusDB ([SPEC-011](11-reaproveitamento-heraclitusdb.md)).
+**Estado:** em implementação | **Implementação:** Rust, produto e repositório próprios, código do zero, com o desenho e as lições do HeraclitusDB ([SPEC-011](11-reaproveitamento-heraclitusdb.md)).
 
 ## Missão
 Construir um banco de dados nativo para dados produzidos por JEPA e world models. Preservar estrutura espaço-temporal, relação contexto/alvo/ação/previsão, erro de previsão, incerteza e linhagem de cada amostra usada em treinamento ou avaliação.
@@ -51,8 +51,29 @@ Esta é a condição mais importante do projeto. No pré-treino do *encoder*, os
 | **U2** Planejar e recuperar trajetórias | congelado | Trechos reais parecidos com o estado atual |
 | **U3** Vigiar produção | congelado | Surpresa, mudança de domínio, colapso |
 | **U4** Pré-treinar o *encoder* | muda sempre | **Referência à mídia bruta**, escolhida por prioridade. Nunca latente velho |
+| **U5** Dado ao vivo: robôs, agentes e câmeras em campo | congelado | Gravar enquanto acontece, com versão e proveniência, e consultar o que acabou de entrar |
 
 O [V-JEPA 2-AC](../REFERENCIAS.md#v-jepa-2) é exemplo público de U1. O primeiro alvo do JEPADB é U1, em uma máquina.
+
+**O *encoder* que muda de vez em quando** (às vezes dito "semicongelado") cabe na mesma regra: ele fica parado entre dois *checkpoints*, e cada *checkpoint* novo abre outra época.
+
+### A camada que falta entre o vídeo e o treino
+
+O JEPADB **não substitui o arquivo de vídeo**. É a camada viva de memória latente e trajetórias, ao lado dele.
+
+| Como se guarda hoje | Serve bem para | O que fica por conta de *script* |
+|---|---|---|
+| Vídeo (`.mp4`) mais Parquet | Arquivo original, ver e refazer | Decodificar de novo a cada época de treino, alinhar ação e quadro pelo relógio |
+| WebDataset (`.tar`) | Ler em sequência um conjunto fechado | Acrescentar, corrigir, escolher por conteúdo |
+| HDF5 | Matriz grande com acesso por faixa | Escrita ao vivo com leitura ao mesmo tempo, versão, linhagem |
+
+O que nenhum deles traz pronto: saber qual *encoder* gerou cada número e recusar a mistura, sortear pelo erro do preditor com o peso que corrige o viés, e tirar do treino o trecho suspeito sem apagá-lo. Não comparamos velocidade: isso espera medida ([SPEC-010](10-testes-e-roadmap.md)).
+
+### Apagar o vídeo prende o trecho à época
+
+Exemplo: uma fábrica grava a esteira 24 horas por dia e apaga o vídeo depois de 30 dias. Os latentes daqueles dias continuam servindo **enquanto o *encoder* for o mesmo**. Quando ele mudar, aquele trecho não pode ser refeito: fica na época antiga, e só se compara com a nova por adaptador, com perda.
+
+Por isso a retenção da mídia e a do latente se decidem juntas, e apagar a mídia é avisado (JEPA-0000-R8).
 
 **O latente pode ser maior que o vídeo.** Com 256 *patches* de 1.024 dimensões em 2 bytes, a 10 passos por segundo, são 5,24 MB/s (41,9 Mbit/s) por fluxo. Por isso toda trajetória aponta para a mídia de origem quando ela existe, e o banco precisa saber descartar e recalcular.
 
@@ -80,7 +101,7 @@ O [V-JEPA 2-AC](../REFERENCIAS.md#v-jepa-2) é exemplo público de U1. O primeir
 | **Resíduo do codec** | Alvo menos a referência usada para comprimir. Não é surpresa |
 | **Bloco** | Passos seguidos de uma trajetória gravados juntos. Unidade de commit, leitura e cifra |
 | **Shard** | Arquivo com muitos blocos da mesma época e papel |
-| **Segmento** | Trecho contínuo de uma trajetória dentro de um shard |
+| **Segmento** | Trecho contínuo de passos de uma trajetória, em uma época e papel, com um só estado de saúde |
 | **Keyframe** | Passo guardado inteiro, sem depender de outro |
 | **Log** | Registro só de acréscimo; único ponto de commit |
 | **LSN** | Posição no log. A versão do catálogo é um LSN |
@@ -95,6 +116,7 @@ O [V-JEPA 2-AC](../REFERENCIAS.md#v-jepa-2) é exemplo público de U1. O primeir
 - **JEPA-0000-R5** Todo limiar DEVE ser parâmetro com nome, valor inicial e medição que o ajuste.
 - **JEPA-0000-R6** No uso U4, o JEPADB DEVE devolver referência à mídia, e DEVE recusar latente de época antiga como alvo.
 - **JEPA-0000-R7** No MVP, o banco NÃO DEVE executar rede neural.
+- **JEPA-0000-R8** Quando a mídia de origem for dada como apagada, o banco DEVE dizer quantos passos ficam presos à época em que foram gerados (fase 5).
 
 **DEVE** é obrigação, **PODE** é opção, **NÃO DEVE** é proibição.
 

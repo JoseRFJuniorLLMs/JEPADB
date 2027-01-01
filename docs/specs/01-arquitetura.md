@@ -65,7 +65,7 @@ flowchart TB
     C["Cliente: treinador, robô, câmera"] -->|latentes, ações, resíduos| I[jepa-ingest]
     subgraph P[Um processo]
         I -->|1. grava e sincroniza| F[("Shards: blocos latentes")]
-        I -->|2. um evento de commit| L[("Log, com heraclitus-log: único ponto de commit")]
+        I -->|2. um evento de commit| L[("Log: único ponto de commit")]
         L --> K["jepa-catalog: retrato em RAM"]
         K --> X[Índices e transições]
         K --> W["Fundo: vigia, compactação, índices"]
@@ -90,14 +90,18 @@ flowchart TB
 
 O LSN nasce no passo 4, e não antes: o log é quem o dá.
 
+Antes do passo 2, cada bloco do grupo é aplicado a uma **cópia** do retrato. O que o catálogo recusaria é recusado ali, sozinho, sem levar os outros do grupo. Assim o log nunca tem um evento que o catálogo não consegue aplicar, e a reaplicação não pode falhar por isso.
+
+Reenviar depois de uma queda é seguro: se o passo já existe com o mesmo conteúdo, a resposta é sucesso; com outro, é `JEPA_E_CONFLICT`.
+
 ## Requisitos
 
-- **JEPA-0001-R1** A resposta de sucesso DEVE vir depois dos passos 3 e 5, com a política de escrita `local_sync` ou `group_sync`.
+- **JEPA-0001-R1** A resposta de sucesso DEVE vir depois dos passos 3 e 5.
 - **JEPA-0001-R2** O catálogo em RAM DEVE ser função só do log: mesma sequência de eventos, mesmo catálogo, *hash* igual.
 - **JEPA-0001-R3** O leitor DEVE usar um retrato imutável do começo ao fim. Troca de retrato NÃO DEVE bloquear leitura.
 - **JEPA-0001-R4** Índice atrasado DEVE declarar seu LSN, e a consulta DEVE completar com os passos mais novos ou avisar que faltam.
 - **JEPA-0001-R5** Com a fila cheia, a ingestão DEVE responder `JEPA_E_BUSY` com tempo sugerido. NÃO DEVE descartar em silêncio.
-- **JEPA-0001-R6** Uma trajetória DEVE ter um só escritor por vez. Escritor substituído DEVE ser recusado por cerca (`writer_token`).
+- **JEPA-0001-R6** Uma trajetória DEVE ter um só escritor por vez. Escritor substituído DEVE ser recusado por cerca: `writer_token` é um contador por trajetória, que sobe a cada troca.
 - **JEPA-0001-R7** `step_index` DEVE ser contínuo na trajetória. Buraco de captura é gravado como passo com todos os *patches* ausentes.
 
 ## Parâmetros
@@ -107,7 +111,6 @@ O LSN nasce no passo 4, e não antes: o log é quem o dá.
 | `ingest.commit_interval_ms` | 50 | Espera máxima para juntar blocos em um commit |
 | `ingest.max_block_delay_ms` | 200 | Espera máxima de um passo dentro do bloco |
 | `ingest.queue_max_bytes` | 256 MiB | Teto da fila; cerca de 50 s de um fluxo de referência |
-| `ingest.inline_max_bytes` | 1 MiB | Acima disso, bloco em arquivo |
 
 A confirmação demora até `max_block_delay_ms` + `commit_interval_ms` + os dois `fsync`. É a janela de perda numa queda, e só atinge passos **não confirmados**.
 

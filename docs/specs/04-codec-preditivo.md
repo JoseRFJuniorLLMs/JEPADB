@@ -31,7 +31,7 @@ Comparar BF16, zstd/lz4, SQ4 residual, PQ residual e predição+resíduo/keyfram
 
 # Detalhamento
 
-**Estado:** rascunho; nada implementado. Formato em [SPEC-003](03-modelo-de-dados-e-formato.md).
+**Estado:** só `ABS` implementado, em `jepa-format`. `DELTA_COPY`, `DELTA_PRED` e SQ4 **não começaram**, e não começam sem a decisão do experimento de valor (JEPA-0010-R1). Formato em [SPEC-003](03-modelo-de-dados-e-formato.md).
 
 ## O que entra em cada fase
 
@@ -102,9 +102,9 @@ Se for adotado: preditor e ambiente de execução presos por *hash* (`codec_bund
 ## Requisitos
 
 - **JEPA-0004-R1** O codificador DEVE prever só a partir do estado reconstruído.
-- **JEPA-0004-R2** O erro por *patch* DEVE respeitar o limite acima. O maior erro medido do passo DEVE ser gravado em `err_rel_max`.
+- **JEPA-0004-R2** O erro por *patch* DEVE respeitar o limite acima. O maior erro medido do passo DEVE ser gravado em `err_rel_max`. Em `ABS` ele é zero: o erro se mede contra o `dtype` da época, e não contra o `f32` que o cliente tinha.
 - **JEPA-0004-R3** O modo da referência (cópia ou previsão) DEVE ser marcado por *patch*.
-- **JEPA-0004-R4** O decodificador DEVE conferir `recon_digest` e recusar o passo se divergir.
+- **JEPA-0004-R4** O decodificador DEVE conferir `recon_digest` e recusar o passo se divergir. Vale também para `ABS`.
 - **JEPA-0004-R5** A cadeia NÃO DEVE atravessar blocos, nem buraco de captura, nem mudança de época.
 - **JEPA-0004-R6** O compactador DEVE decodificar o bloco novo e comparar com o antigo antes de publicar.
 - **JEPA-0004-R7** Recomprimir um bloco que já tem perda DEVE usar como alvo o reconstruído, e DEVE somar os erros declarados, `e_total = e_antigo + e_novo + e_antigo·e_novo`. O padrão é não recomprimir.

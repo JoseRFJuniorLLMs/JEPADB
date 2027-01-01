@@ -104,10 +104,12 @@ pub enum Reason {
     ConstantOutput = 7,
     /// Alguém mudou o estado à mão.
     Manual = 8,
+    /// Um bloco do trecho não passou na conferência de leitura.
+    Unreadable = 9,
 }
 
 impl Reason {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Passed,
         Self::NonFinite,
         Self::LowRank,
@@ -117,6 +119,7 @@ impl Reason {
         Self::FewDistinct,
         Self::ConstantOutput,
         Self::Manual,
+        Self::Unreadable,
     ];
 
     pub fn name(self) -> &'static str {
@@ -130,6 +133,7 @@ impl Reason {
             Self::FewDistinct => "few_distinct",
             Self::ConstantOutput => "constant_output",
             Self::Manual => "manual",
+            Self::Unreadable => "unreadable",
         }
     }
 }

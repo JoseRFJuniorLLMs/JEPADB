@@ -392,6 +392,9 @@ impl Snapshot {
             Ok((x.at, Arc::new(x)))
         })?;
 
+        for (k, _) in s.segments.iter().filter(|(_, g)| g.is_waiting()) {
+            s.waiting.insert(*k, ());
+        }
         for e in s.epochs.values() {
             s.epoch_by_print.insert(e.spec.fingerprint(), e.id);
         }

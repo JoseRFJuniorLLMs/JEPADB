@@ -2,9 +2,10 @@
 //! passar calado.
 
 use jepa_catalog::{Media, Origin, SignalKey};
+use jepa_replay::{Delivery, ReplayPolicy};
 use jepa_types::{
-    BundleId, BundleSpec, Dtype, EncoderId, EpochId, EpochSpec, Error, Metric, NonFinite,
-    Normalization, Result, Role, TrajectoryId,
+    BundleId, BundleSpec, Dtype, EncoderId, EpochSpec, Error, Metric, NonFinite, Normalization,
+    Result, Role, TrajectoryId,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -235,43 +236,90 @@ impl OpenTrajectory {
     }
 }
 
-/// Um espaço: época e papel. Sem papel, vale o único que a época tiver.
+/// O papel pedido, ou o único que a época tem.
+pub fn role(asked: Option<&str>, epoch: u32, possible: &[Role]) -> Result<Role> {
+    match asked {
+        Some(r) => Role::from_name(r),
+        None if possible.len() == 1 => Ok(possible[0]),
+        None => Err(Error::Invalid(format!(
+            "a época {epoch} tem mais de um papel; diga qual: {}",
+            possible
+                .iter()
+                .map(|r| r.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// Lê o nome da ordem e devolve os bytes da ordem sem ele. É como o `DoGet` e o
+/// `DoPut` dizem o que querem; no `DoAction` o nome vem no tipo da ação.
+pub fn operation(bytes: &[u8]) -> Result<(String, Vec<u8>)> {
+    let bad = |e: serde_json::Error| Error::Invalid(format!("ordem em JSON: {e}"));
+    let mut v: Value = serde_json::from_slice(bytes).map_err(bad)?;
+    let op = v
+        .as_object_mut()
+        .and_then(|m| m.remove("op"))
+        .and_then(|o| o.as_str().map(str::to_owned))
+        .ok_or_else(|| Error::Invalid("falta \"op\", o nome da ordem".into()))?;
+    Ok((op, serde_json::to_vec(&v).map_err(bad)?))
+}
+
+/// Confere uma época com o que o *encoder* deu para o conjunto de referência. Os
+/// passos vêm no lote Arrow. Só depois de aprovada ela recebe dados.
 #[derive(Debug, Clone, Deserialize)]
-pub struct Space {
+#[serde(deny_unknown_fields)]
+pub struct CheckEpoch {
     pub epoch: u32,
     #[serde(default)]
     pub role: Option<String>,
 }
 
-impl Space {
-    pub fn epoch(&self) -> EpochId {
-        EpochId(self.epoch)
-    }
-
-    pub fn role(&self, possible: &[Role]) -> Result<Role> {
-        match &self.role {
-            Some(r) => Role::from_name(r),
-            None if possible.len() == 1 => Ok(possible[0]),
-            None => Err(Error::Invalid(format!(
-                "a época {} tem mais de um papel; diga qual: {}",
-                self.epoch,
-                possible
-                    .iter()
-                    .map(|r| r.name())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))),
-        }
-    }
+/// Uma pessoa responde pela época, sem conjunto de referência. Fica registrado.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveEpoch {
+    pub epoch: u32,
+    pub person: String,
+    pub why: String,
 }
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseTrajectory {
+    pub trajectory: u64,
+    pub writer_token: u64,
+}
+
+/// Muda a saúde de um trecho à mão. Fica registrado quem foi e por quê.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetHealth {
+    pub epoch: u32,
+    #[serde(default)]
+    pub role: Option<String>,
+    pub trajectory: u64,
+    pub from: u32,
+    pub to: u32,
+    pub health: String,
+    pub person: String,
+    pub why: String,
+}
+
+/// Ordem sem nenhum campo.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Empty {}
 
 /// Abre o envio de passos.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Append {
     pub trajectory: u64,
     pub writer_token: u64,
-    #[serde(flatten)]
-    pub space: Space,
+    pub epoch: u32,
+    #[serde(default)]
+    pub role: Option<String>,
     #[serde(default)]
     pub bundle: u32,
     #[serde(default)]
@@ -295,9 +343,11 @@ impl Append {
 /// Abre o envio de medidas por passo. As colunas do lote dizem a trajetória, o
 /// passo e cada medida.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Annotate {
-    #[serde(flatten)]
-    pub space: Space,
+    pub epoch: u32,
+    #[serde(default)]
+    pub role: Option<String>,
     pub bundle: u32,
     #[serde(default = "one")]
     pub horizon: u16,
@@ -352,10 +402,12 @@ impl Precision {
 
 /// Lê passos seguidos de uma trajetória.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Read {
     pub trajectory: u64,
-    #[serde(flatten)]
-    pub space: Space,
+    pub epoch: u32,
+    #[serde(default)]
+    pub role: Option<String>,
     pub from: u32,
     /// Ausente: até o último confirmado.
     #[serde(default)]
@@ -368,6 +420,130 @@ pub struct Read {
 
 fn yes() -> bool {
     true
+}
+
+/// Como escolher as janelas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyName {
+    /// Toda janela com a mesma chance. É o padrão porque, até aqui, nenhuma outra
+    /// treinou melhor (`experimentos/valor/RESULTADO.md`).
+    #[default]
+    Uniform,
+    UniformByTrajectory,
+    /// A mistura do JEPADB: prioridade, recentes e âncoras.
+    Jepadb,
+    SurpriseOnly,
+}
+
+/// De que medidas vem a prioridade.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signals {
+    pub bundle: u32,
+    #[serde(default = "one")]
+    pub horizon: u16,
+    #[serde(default = "no_mask")]
+    pub mask_policy: String,
+}
+
+/// Pede lotes de janelas para treinar.
+///
+/// A mesma semente, no mesmo `lsn`, dá os mesmos lotes. Para repartir entre
+/// processos, cada um começa em um `first_batch` e anda de `stride` em `stride`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Replay {
+    pub epoch: u32,
+    #[serde(default)]
+    pub role: Option<String>,
+    /// Passos por janela.
+    pub window: u32,
+    /// Passos iniciais que são só contexto.
+    pub context: u32,
+    pub batch_size: u32,
+    pub seed: u64,
+    #[serde(default)]
+    pub first_batch: u64,
+    #[serde(default = "stride")]
+    pub stride: u64,
+    /// Ausente: até o cliente parar de ler.
+    #[serde(default)]
+    pub batches: Option<u64>,
+    /// O retrato do catálogo. Ausente: o de agora, que vem dito na resposta.
+    #[serde(default)]
+    pub lsn: Option<u64>,
+    #[serde(default)]
+    pub policy: PolicyName,
+    /// Expoente da prioridade.
+    #[serde(default)]
+    pub omega: Option<f64>,
+    /// Quanto do viés o peso corrige, de 0 a 1.
+    #[serde(default)]
+    pub beta: Option<f64>,
+    #[serde(default)]
+    pub signals: Option<Signals>,
+    #[serde(default)]
+    pub include_imagined: bool,
+    /// Só a referência à mídia, sem latente: para treinar o *encoder*.
+    #[serde(default)]
+    pub media_only: bool,
+    /// Com `false`, vêm só resumo, ação e estado do corpo.
+    #[serde(default = "yes")]
+    pub patches: bool,
+    #[serde(default)]
+    pub precision: Precision,
+    /// Número desta rodada de treino, em 32 letras hexadecimais. Ausente: o
+    /// servidor sorteia um e o devolve.
+    #[serde(default)]
+    pub run: Option<String>,
+}
+
+fn stride() -> u64 {
+    1
+}
+
+impl Replay {
+    pub fn policy(&self) -> Result<ReplayPolicy> {
+        let (w, c) = (self.window, self.context);
+        let mut p = match self.policy {
+            PolicyName::Uniform => ReplayPolicy::uniform(w, c),
+            PolicyName::UniformByTrajectory => ReplayPolicy::uniform_by_trajectory(w, c),
+            PolicyName::Jepadb => ReplayPolicy::jepadb(w, c),
+            PolicyName::SurpriseOnly => ReplayPolicy::surprise_only(w, c),
+        };
+        p.omega = self.omega.unwrap_or(p.omega);
+        p.beta = self.beta.unwrap_or(p.beta);
+        p.include_imagined = self.include_imagined;
+        if self.media_only {
+            p.delivery = Delivery::MediaOnly;
+        }
+        p.validate()?;
+        Ok(p)
+    }
+
+    pub fn run(&self) -> Result<Option<[u8; 16]>> {
+        let wrong = || Error::Invalid("run: esperava 32 letras e números em hexadecimal".into());
+        let Some(s) = &self.run else { return Ok(None) };
+        if s.len() != 32 || !s.is_ascii() {
+            return Err(wrong());
+        }
+        let mut out = [0; 16];
+        for (o, i) in out.iter_mut().zip((0..32).step_by(2)) {
+            *o = u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| wrong())?;
+        }
+        Ok(Some(out))
+    }
+}
+
+impl From<&Signals> for SignalKey {
+    fn from(s: &Signals) -> Self {
+        Self {
+            bundle: BundleId(s.bundle),
+            horizon: s.horizon,
+            mask_policy: s.mask_policy.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -436,11 +612,32 @@ mod tests {
 
     #[test]
     fn papel_so_e_adivinhado_quando_ha_um() {
-        let s = Space {
-            epoch: 1,
-            role: None,
-        };
-        assert_eq!(s.role(&[Role::Shared]).unwrap(), Role::Shared);
-        assert!(s.role(&[Role::Context, Role::Target]).is_err());
+        let two = [Role::Context, Role::Target];
+        assert_eq!(role(None, 1, &[Role::Shared]).unwrap(), Role::Shared);
+        assert_eq!(role(Some("target"), 1, &two).unwrap(), Role::Target);
+        assert!(role(None, 1, &two).is_err());
+    }
+
+    /// Um nome digitado errado não pode passar calado: quem escreve `batchs` tem de
+    /// saber, e não receber lotes sem fim.
+    #[test]
+    fn campo_desconhecido_e_erro_em_toda_ordem() {
+        let code = |r: Result<()>| r.unwrap_err().code();
+        let (op, rest) = operation(
+            br#"{"v":1,"op":"replay","epoch":1,"window":4,"context":2,"batch_size":8,"seed":1,"batchs":3}"#,
+        )
+        .unwrap();
+        assert_eq!(op, "replay");
+        assert_eq!(code(parse::<Replay>(&rest).map(drop)), "JEPA_E_INVALID");
+        let right = String::from_utf8(rest)
+            .unwrap()
+            .replace("batchs", "batches");
+        let r: Replay = parse(right.as_bytes()).unwrap();
+        assert_eq!(
+            (r.batches, r.stride, r.policy),
+            (Some(3), 1, PolicyName::Uniform)
+        );
+        assert_eq!(r.policy().unwrap().window_len, 4);
+        assert_eq!(code(operation(br#"{"v":1}"#).map(drop)), "JEPA_E_INVALID");
     }
 }

@@ -18,6 +18,21 @@ use std::sync::Arc;
 /// Nome da extensão Arrow de um número BF16.
 pub const BF16_EXTENSION: &str = "jepadb.bf16";
 
+/// O maior erro relativo de reconstrução da linha. Só vem na leitura.
+pub const ERROR_COLUMN: &str = "err_rel_max";
+
+/// As colunas que um lote de passos pode ter.
+const STEP_COLUMNS: [&str; 8] = [
+    "step_index",
+    "ts_capture_us",
+    "patches",
+    "absent",
+    "summary",
+    "action_in",
+    "proprio",
+    ERROR_COLUMN,
+];
+
 /// A forma de um passo: o que é preciso para montar e conferir as colunas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
@@ -42,11 +57,11 @@ impl Shape {
         }
     }
 
-    fn step_numbers(&self) -> usize {
+    pub(crate) fn step_numbers(&self) -> usize {
         self.patches * self.dim
     }
 
-    fn scene_numbers(&self) -> usize {
+    pub(crate) fn scene_numbers(&self) -> usize {
         self.scenes * self.dim
     }
 
@@ -59,7 +74,7 @@ impl Shape {
 }
 
 /// Um número da época, como campo de uma lista.
-fn item(dtype: Dtype) -> Arc<Field> {
+pub(crate) fn item(dtype: Dtype) -> Arc<Field> {
     Arc::new(match dtype {
         Dtype::F16 => Field::new("item", DataType::Float16, false),
         Dtype::F32 => Field::new("item", DataType::Float32, false),
@@ -72,20 +87,29 @@ fn item(dtype: Dtype) -> Arc<Field> {
     })
 }
 
-fn list(item: Arc<Field>, n: usize) -> DataType {
+pub(crate) fn list(item: Arc<Field>, n: usize) -> DataType {
     DataType::FixedSizeList(item, n as i32)
 }
 
-fn float_item() -> Arc<Field> {
+pub(crate) fn float_item() -> Arc<Field> {
     Arc::new(Field::new("item", DataType::Float32, false))
 }
 
-fn flag_item() -> Arc<Field> {
+pub(crate) fn flag_item() -> Arc<Field> {
     Arc::new(Field::new("item", DataType::Boolean, false))
 }
 
 /// O esquema de passos desta forma. Ação e corpo só aparecem quando existem.
 pub fn step_schema(shape: &Shape, metadata: HashMap<String, String>) -> SchemaRef {
+    step_schema_with(shape, true, metadata)
+}
+
+/// O mesmo, com ou sem os *patches*.
+pub fn step_schema_with(
+    shape: &Shape,
+    patches: bool,
+    metadata: HashMap<String, String>,
+) -> SchemaRef {
     let mut f = vec![
         Field::new("step_index", DataType::UInt32, false),
         Field::new("ts_capture_us", DataType::Int64, false),
@@ -115,6 +139,8 @@ pub fn step_schema(shape: &Shape, metadata: HashMap<String, String>) -> SchemaRe
             true,
         ));
     }
+    f.push(Field::new(ERROR_COLUMN, DataType::Float32, false));
+    f.retain(|f| patches || f.name() != "patches");
     Arc::new(Schema::new_with_metadata(f, metadata))
 }
 
@@ -195,24 +221,47 @@ fn flags<'a>(rows: impl ExactSizeIterator<Item = &'a [bool]>, per_row: usize) ->
     )
 }
 
-fn fixed(item: Arc<Field>, per_row: usize, values: ArrayRef, valid: Vec<bool>) -> Result<ArrayRef> {
+pub(crate) fn fixed(
+    item: Arc<Field>,
+    per_row: usize,
+    values: ArrayRef,
+    valid: Vec<bool>,
+) -> Result<ArrayRef> {
     let nulls = valid.contains(&false).then(|| NullBuffer::from(valid));
     Ok(Arc::new(
         FixedSizeListArray::try_new(item, per_row as i32, values, nulls).map_err(arrow_error)?,
     ))
 }
 
-fn arrow_error(e: arrow_schema::ArrowError) -> Error {
+pub(crate) fn arrow_error(e: arrow_schema::ArrowError) -> Error {
     Error::Invalid(format!("Arrow: {e}"))
 }
 
-/// Passos lidos do banco, prontos para enviar. `repeat` passos formam uma linha:
-/// 1 para leitura comum.
+/// O tamanho de uma lista fixa do lote, ou zero se a coluna não veio.
+pub fn list_len(schema: &Schema, column: &str) -> Result<usize> {
+    match schema.field_with_name(column).map(Field::data_type) {
+        Err(_) => Ok(0),
+        Ok(DataType::FixedSizeList(_, n)) => Ok(*n as usize),
+        Ok(t) => Err(Error::Invalid(format!(
+            "coluna {column}: esperava lista fixa, veio {t}"
+        ))),
+    }
+}
+
+/// Passos lidos do banco, prontos para enviar, um por linha.
 pub fn steps_to_batch(
     shape: &Shape,
     schema: &SchemaRef,
     steps: &[StepData],
 ) -> Result<RecordBatch> {
+    // Buraco de captura vai nulo, e não como zeros que alguém possa treinar.
+    fn present<'a>(s: &StepData, v: &'a [u8]) -> &'a [u8] {
+        if s.is_gap() {
+            &[]
+        } else {
+            v
+        }
+    }
     let mut cols: Vec<ArrayRef> = vec![
         Arc::new(UInt32Array::from_iter_values(
             steps.iter().map(|s| s.step_index),
@@ -220,18 +269,23 @@ pub fn steps_to_batch(
         Arc::new(Int64Array::from_iter_values(
             steps.iter().map(|s| s.ts_capture_us),
         )),
-        numbers(
-            steps.iter().map(|s| s.patches.as_slice()),
+    ];
+    if schema.field_with_name("patches").is_ok() {
+        cols.push(numbers(
+            steps.iter().map(|s| present(s, &s.patches)),
             shape.step_numbers(),
             shape.dtype,
-        )?,
-        flags(steps.iter().map(|s| s.absent.as_slice()), shape.patches)?,
-        numbers(
-            steps.iter().map(|s| s.summary.as_slice()),
-            shape.scene_numbers(),
-            shape.dtype,
-        )?,
-    ];
+        )?);
+    }
+    cols.push(flags(
+        steps.iter().map(|s| s.absent.as_slice()),
+        shape.patches,
+    )?);
+    cols.push(numbers(
+        steps.iter().map(|s| present(s, &s.summary)),
+        shape.scene_numbers(),
+        shape.dtype,
+    )?);
     if shape.action > 0 {
         cols.push(floats(
             steps.iter().map(|s| s.action_in.as_deref()),
@@ -244,6 +298,9 @@ pub fn steps_to_batch(
             shape.proprio,
         )?);
     }
+    cols.push(Arc::new(Float32Array::from_iter_values(
+        steps.iter().map(|s| s.err_rel_max),
+    )));
     RecordBatch::try_new(schema.clone(), cols).map_err(arrow_error)
 }
 
@@ -330,6 +387,15 @@ impl<'a> ListColumn<'a> {
 /// Devolve cada um com o seu número.
 pub fn batch_to_steps(shape: &Shape, batch: &RecordBatch) -> Result<Vec<(u32, StepInput)>> {
     let missing = |n: &str| Error::Invalid(format!("falta a coluna {n}"));
+    for f in batch.schema_ref().fields() {
+        if !STEP_COLUMNS.contains(&f.name().as_str()) {
+            return Err(Error::Invalid(format!(
+                "coluna desconhecida: {}; as que existem são {}",
+                f.name(),
+                STEP_COLUMNS[..7].join(", ")
+            )));
+        }
+    }
     let index = batch
         .column_by_name("step_index")
         .and_then(|c| c.as_primitive_opt::<UInt32Type>())

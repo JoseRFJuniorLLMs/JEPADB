@@ -38,13 +38,40 @@ O servidor é um processo só, com uma porta [Arrow Flight](../REFERENCIAS.md#ar
 |---|---|
 | `DoAction` | Ordens curtas: registrar época e modelo, abrir e fechar trajetória, situação, conferir, mudar saúde |
 | `DoPut` | Gravar passos; gravar anotações |
-| `DoGet` | Ler passos, receber lotes de replay, buscar |
+| `DoGet` | Ler passos e receber lotes de replay. A busca entra depois |
 
 O primeiro campo de toda ordem é `"v": 1`, a versão da API. Ela não tem relação com a versão do formato em disco.
 
+### As ordens
+
+No `DoAction`, o nome da ordem é o tipo da ação, e o corpo é o JSON. No `DoPut` (no `cmd` do descritor) e no `DoGet` (no *ticket*), o nome vai no campo `"op"`. Campo desconhecido é erro: um nome digitado errado não passa calado. A senha vai em toda chamada, no cabeçalho `authorization: Bearer <senha>`.
+
+| `DoAction` | Campos, além de `v` | Devolve |
+|---|---|---|
+| `register_epoch` | `name`, `context_encoder {weights_sha256, license, ema_of?}`, `target_encoder?`, `preprocess_sha256`, `dim`, `grid [linhas, colunas]`, `dtype` (`f16`, `bf16`, `f32`), `normalization?`, `tubelet?`, `metric?`, `lossy?` | `epoch`, `state`, `roles` |
+| `approve_epoch` | `epoch`, `person`, `why` | A época. Uma pessoa responde por ela, sem conjunto de referência |
+| `register_bundle` | `epoch`, `predictor_sha256?`, `critic_sha256?`, `action_schema_sha256?`, `runtime_sha256?`, `max_horizon?` | `bundle` |
+| `open_trajectory` | `source`, `key`, `domain?`, `without_people?`, `origin?`, `imagined_from?`, `media?`, `media_sha256?` | `trajectory`, `writer_token`, `next_step`, `tracks` |
+| `close_trajectory` | `trajectory`, `writer_token` | |
+| `set_health` | `epoch`, `role?`, `trajectory`, `from`, `to`, `health`, `person`, `why` | |
+| `status`, `verify` | | Situação, e conferência completa |
+
+| `DoPut`, `op` | Campos | Colunas do lote | Resposta (`app_metadata`) |
+|---|---|---|---|
+| `check_epoch` | `epoch`, `role?` | As de um passo, sem ação | A época, e `check {passed, reasons, note}` |
+| `append` | `trajectory`, `writer_token`, `epoch`, `role?`, `bundle?`, `mark_non_finite_absent?` | As de um passo | `next_step`, `lsn`, a cada lote |
+| `annotate` | `epoch`, `role?`, `bundle`, `horizon?`, `mask_policy?` | `trajectory` `UInt64`, `step_index` `UInt32`, e `surprise`, `uncertainty`, `gain`, `cost` em `Float32`. Nulo: não medido | `steps`, `lsn` |
+
+| `DoGet`, `op` | Campos |
+|---|---|
+| `read` | `trajectory`, `epoch`, `role?`, `from`, `to?`, `patches?`, `precision?` |
+| `replay` | `epoch`, `role?`, `window`, `context`, `batch_size`, `seed`, `first_batch?`, `stride?`, `batches?`, `lsn?`, `policy?`, `omega?`, `beta?`, `signals? {bundle, horizon?, mask_policy?}`, `include_imagined?`, `media_only?`, `patches?`, `precision?`, `run?` |
+
+`role` só é obrigatório em época com codificadores de contexto e alvo diferentes. Uma época nova só recebe passos depois de `check_epoch` ou `approve_epoch`.
+
 ### Gravar
 
-O `DoPut` de passos abre com a trajetória e o número do escritor. Cada lote Arrow traz um ou mais passos seguidos:
+Cada lote Arrow do `append` traz um ou mais passos seguidos:
 
 | Coluna | Tipo Arrow | Nota |
 |---|---|---|
@@ -58,23 +85,50 @@ O `DoPut` de passos abre com a trajetória e o número do escritor. Cada lote Ar
 
 A resposta diz até que passo está **confirmado no disco**. Quem perder a conexão pergunta até onde foi e reenvia o resto: reenviar um passo igual é aceito, e um diferente dá `JEPA_E_CONFLICT`.
 
+Cada lote recebido vira um commit, em blocos de até 16 passos. Quem manda um passo por lote paga dois `fsync` por passo: junte os passos no cliente. Quando a fila do `jepa-ingest` entrar, o servidor junta sozinho.
+
 ### Ler e receber lotes
 
-Toda resposta traz, nos metadados do esquema, a época, o papel, o LSN do retrato e o maior erro de reconstrução. Um lote de replay traz uma linha por janela: os passos, as ações, a trajetória, o primeiro passo, a chance de sorteio (`probability`) e o peso (`weight`).
+O esquema de toda resposta traz estes metadados: `jepadb.api`, `jepadb.epoch`, `jepadb.role`, `jepadb.lsn` (o retrato), `jepadb.dtype`, `jepadb.dim`, `jepadb.grid`, `jepadb.action_dim`, `jepadb.proprio_dim`. O replay acrescenta `jepadb.table`, `jepadb.policy`, `jepadb.run`, `jepadb.windows`, `jepadb.window`, `jepadb.context` e `jepadb.batch_size`. O erro de reconstrução vem **por linha**, na coluna `err_rel_max`: o maior da leitura só se sabe no fim.
+
+O `read` devolve as colunas do `append`, uma linha por passo. O buraco de captura vem nulo.
+
+O `replay` devolve uma linha por janela:
+
+| Coluna | Tipo Arrow |
+|---|---|
+| `batch` | `UInt64`. Um lote maior que uma mensagem chega em pedaços; junte as linhas do mesmo número até completar `batch_size` |
+| `trajectory`, `first_step` | `UInt64`, `UInt32` |
+| `probability`, `weight` | `Float64` |
+| `ts_capture_us` | lista fixa de `janela` `Int64` |
+| `patches` | lista fixa de `janela × num_patches × latent_dim`; vira `(linhas, janela, linhas da grade, colunas da grade, latent_dim)` sem copiar |
+| `absent` | lista fixa de `janela × num_patches` `Boolean` |
+| `summary` | lista fixa de `janela × latent_dim` |
+| `action_in`, `has_action` | lista fixa de `janela × ação` `Float32`, e de `janela` `Boolean`. Só se houver ação |
+| `proprio`, `has_proprio` | O mesmo para o estado do corpo |
+| `err_rel_max` | `Float32` |
+
+Com `media_only`, no lugar dos tensores vêm `media` e `media_sha256`, e nenhum latente.
+
+**Repetir um treino:** guarde `jepadb.lsn` da primeira resposta e mande-o em `lsn`. A mesma semente dá os mesmos lotes, também depois de gravar mais dados e de reiniciar o servidor. Para repartir entre `n` processos, o de número `k` pede `first_batch: k, stride: n`. Os lotes são anotados no log **antes** de sair: se um trecho for para a quarentena, dá para saber que rodada treinou com ele.
+
+**A política padrão é `uniform`**, porque nenhuma outra treinou melhor no [experimento de valor](../../experimentos/valor/RESULTADO.md). As outras são `uniform_by_trajectory`, `jepadb` e `surprise_only`.
+
+Passo novo só entra no replay depois que o vigia o avalia. Uma fonte parada é avaliada com o que tem depois de 5 s.
 
 Precisão pedida:
 
 | Pedido | Se o dado tem perda |
 |---|---|
-| `exact` (padrão) | Recusa com `JEPA_E_RECON_MISMATCH` |
-| `within: 0.05` | Entrega se o erro gravado couber; senão recusa |
-| `any` | Entrega, e diz o erro |
+| `"exact"` (padrão) | Recusa com `JEPA_E_RECON_MISMATCH` |
+| `{"within": 0.05}` | Entrega se o erro gravado couber; senão recusa |
+| `"any"` | Entrega, e diz o erro |
 
 No MVP todo bloco é `ABS`, e o erro é zero em relação ao `dtype` da época.
 
 ### Erros
 
-O texto do erro começa pelo código, como `JEPA_E_BUSY: fila cheia, tente de novo em 50 ms`. O cliente compara o código, nunca o texto.
+O texto do erro começa pelo código, como `JEPA_E_BUSY: fila cheia, tente de novo em 50 ms`. O cliente compara o código, nunca o texto. Senha errada é `JEPA_E_AUTH`.
 
 ## Cliente Python
 
@@ -113,7 +167,7 @@ O simples funciona sozinho, e o perigoso não abre sem querer.
 - **JEPA-0009-R2** A resposta de gravação DEVE vir depois de o dado estar no disco, e DEVE dizer até que passo.
 - **JEPA-0009-R3** Reenviar um passo confirmado DEVE ser aceito se for igual, e recusado com `JEPA_E_CONFLICT` se for diferente.
 - **JEPA-0009-R4** Com a fila cheia, o servidor DEVE responder `JEPA_E_BUSY` com o tempo sugerido, e o cliente DEVE esperar e reenviar. Nenhum dos dois PODE descartar em silêncio.
-- **JEPA-0009-R5** Toda leitura DEVE trazer época, papel, LSN do retrato e erro de reconstrução, e DEVE recusar o que não couber na precisão pedida.
+- **JEPA-0009-R5** Toda leitura DEVE trazer época, papel, LSN do retrato e, por linha, o erro de reconstrução, e DEVE recusar o que não couber na precisão pedida.
 - **JEPA-0009-R6** Lote de replay DEVE trazer trajetória, primeiro passo, chance e peso de cada janela, e a identidade da política. A mesma semente, no mesmo LSN, DEVE dar os mesmos lotes.
 - **JEPA-0009-R7** No modo de só mídia, a resposta NÃO DEVE trazer latente.
 - **JEPA-0009-R8** Toda chamada DEVE apresentar a senha de acesso, também em `127.0.0.1`. Fora dele, o servidor NÃO DEVE subir sem TLS. A senha NÃO DEVE aparecer em registro nem em mensagem de erro.

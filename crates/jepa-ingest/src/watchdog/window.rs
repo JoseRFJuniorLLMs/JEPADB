@@ -89,6 +89,11 @@ impl Window {
         self.sample.len() / self.dim
     }
 
+    /// Quanto os *patches* de um passo diferem entre si, em relação à energia.
+    pub fn step_dispersion(&self) -> f64 {
+        ratio(self.inside, self.inside_energy)
+    }
+
     /// O próximo passo não é a continuação do anterior.
     pub fn cut(&mut self) {
         self.previous = None;
@@ -200,7 +205,6 @@ impl Window {
         deviation.sort_by(f64::total_cmp);
         let at = |p: f64| deviation[((self.dim - 1) as f64 * p).round() as usize];
         let (norm_mean, energy) = (self.norm / n, self.norm_squared / n);
-        let ratio = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
         Metrics {
             steps: self.steps,
             vectors: self.vectors,
@@ -211,7 +215,7 @@ impl Window {
             std_p5: at(0.05),
             std_p50: at(0.50),
             dispersion: ratio(variance, energy),
-            step_dispersion: ratio(self.inside, self.inside_energy),
+            step_dispersion: self.step_dispersion(),
             sampled: self.sampled() as u32,
             effective_rank: (self.sampled() >= min_samples.max(2))
                 .then(|| effective_rank(self.dim, &self.sample)),
@@ -223,6 +227,14 @@ impl Window {
         let (have, dim) = (self.sampled(), self.dim);
         let n = n.min(have);
         (0..n).map(move |k| &self.sample[k * have / n * dim..][..dim])
+    }
+}
+
+fn ratio(a: f64, b: f64) -> f64 {
+    if b > 0.0 {
+        a / b
+    } else {
+        0.0
     }
 }
 

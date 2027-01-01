@@ -1,43 +1,36 @@
-//! O que a ingestão e o vigia precisam do motor.
+//! O que a entrada e o vigia usam do banco.
 //!
-//! Quem implementa é o `jepa-engine`. Ficar atrás desta interface deixa a fila e o
-//! vigia serem testados sem disco nenhum.
+//! É o [`Engine`]. A interface existe para os testes poderem travar uma leitura ou
+//! falhar uma gravação na hora que interessa.
 
 use jepa_catalog::{Draft, Snapshot};
-use jepa_format::EncodedBlock;
-use jepa_types::{BlockCipher, BlockReader, BlockRef, Lsn, Result, TrajectoryId};
+use jepa_engine::Engine;
+pub use jepa_engine::{Committed, NewBlock};
+use jepa_types::{BlockCipher, BlockReader, Result, TrajectoryId};
 use std::sync::Arc;
 
-/// Um bloco pronto para gravar, e de quem ele é.
-#[derive(Debug, Clone)]
-pub struct NewBlock {
-    pub block: EncodedBlock,
-    pub writer_token: u64,
-}
-
-/// Um bloco confirmado no disco.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Committed {
-    pub lsn: Lsn,
-    pub block: BlockRef,
-}
-
-/// Uma mudança no catálogo. Pode ser chamada de novo sobre outro rascunho.
+/// Uma mudança no catálogo.
 pub type Change<'a> = &'a mut dyn FnMut(&mut Draft) -> Result<()>;
 
-/// O banco, visto de quem grava.
+/// O banco, visto de quem grava. Cada função é a de mesmo nome do [`Engine`].
 pub trait Store: BlockReader {
-    /// O catálogo mais novo que já está no disco.
     fn snapshot(&self) -> Arc<Snapshot>;
-
-    /// Muda o catálogo. Volta quando a mudança está no disco, ou quando se viu que
-    /// não havia o que mudar.
     fn update(&self, change: Change<'_>) -> Result<()>;
-
-    /// Grava blocos e os confirma em um evento só. Um resultado por bloco, na
-    /// ordem: um bloco recusado não leva os outros.
     fn commit(&self, blocks: Vec<NewBlock>) -> Vec<Result<Committed>>;
-
-    /// A cifra de uma trajetória; `None` se ela é gravada em claro.
     fn cipher(&self, trajectory: TrajectoryId) -> Result<Option<Arc<dyn BlockCipher>>>;
+}
+
+impl Store for Engine {
+    fn snapshot(&self) -> Arc<Snapshot> {
+        self.snapshot()
+    }
+    fn update(&self, change: Change<'_>) -> Result<()> {
+        self.update(|d| change(d))
+    }
+    fn commit(&self, blocks: Vec<NewBlock>) -> Vec<Result<Committed>> {
+        self.commit(blocks)
+    }
+    fn cipher(&self, trajectory: TrajectoryId) -> Result<Option<Arc<dyn BlockCipher>>> {
+        self.cipher(trajectory)
+    }
 }

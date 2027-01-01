@@ -112,6 +112,30 @@ struct Job {
     peers: usize,
 }
 
+/// Quando parar de juntar passos, além de quando a amostra enche.
+struct Limit {
+    /// Cena parada: passos demais sem novidade.
+    steps: u64,
+    /// Os *patches* de cada passo são quase iguais entre si: esperar novidade não
+    /// adianta, e é colapso que se quer ver logo.
+    flat_after: u64,
+    flat: f64,
+}
+
+impl Limit {
+    const NONE: Self = Self {
+        steps: u64::MAX,
+        flat_after: u64::MAX,
+        flat: 0.0,
+    };
+
+    fn reached(&self, w: &Window) -> bool {
+        w.is_full()
+            || w.steps() >= self.steps
+            || (w.steps() >= self.flat_after && w.step_dispersion() < self.flat)
+    }
+}
+
 struct Reading {
     window: Window,
     /// O que a janela usou.
@@ -227,7 +251,11 @@ impl Watchdog {
         };
         let min = self.config.min_samples(spec.latent_dim as usize);
         let fill = self.window(spec, 0).steps_to_fill();
-        let cap = fill * self.config.max_stretch;
+        let limit = Limit {
+            steps: fill * self.config.max_stretch,
+            flat_after: fill,
+            flat: self.config.constant * base.metrics.step_dispersion,
+        };
         let now = self.clock.mono_us();
         let mem = memory.sources.entry((job.space, job.source)).or_default();
         let pending = count(&job.queue);
@@ -245,16 +273,12 @@ impl Watchdog {
             return Ok(false);
         }
 
-        let read = self.read(store, snap, spec, job, &job.queue, cap)?;
-        let enough = |r: &Reading| {
-            r.window.is_full()
-                || r.window.steps() >= cap
-                || (idle && r.window.sampled() >= min)
-                || r.broken.is_some()
-        };
+        let read = self.read(store, snap, spec, job, &job.queue, &limit)?;
+        let mut measured = limit.reached(&read.window)
+            || (idle && read.window.sampled() >= min)
+            || read.broken.is_some();
         let mut metrics = read.window.metrics(min);
         let mut note = String::new();
-        let mut measured = enough(&read);
         if job.why == Why::New && idle && !measured {
             // Sobra pequena no fim de uma fonte: o que precisa de muitos vetores,
             // que é o posto e o desvio, mede-se junto com os passos de antes dela.
@@ -264,7 +288,7 @@ impl Watchdog {
             }
             let mut both = job.queue.clone();
             both.extend(&mem.last);
-            let more = self.read(store, snap, spec, job, &both, u64::MAX)?;
+            let more = self.read(store, snap, spec, job, &both, &Limit::NONE)?;
             if more.broken.is_none() && more.window.sampled() >= min {
                 let all = more.window.metrics(min);
                 metrics.effective_rank = all.effective_rank;
@@ -379,7 +403,7 @@ impl Watchdog {
         (sampled as f64 / self.config.window_for(spec.latent_dim as usize) as f64).min(1.0)
     }
 
-    /// Lê trechos até encher a janela, chegar a `cap` passos ou acabar.
+    /// Lê trechos até encher a janela, chegar ao limite ou acabar.
     fn read(
         &self,
         store: &dyn Store,
@@ -387,7 +411,7 @@ impl Watchdog {
         spec: &EpochSpec,
         job: &Job,
         ranges: &[StepRange],
-        cap: u64,
+        limit: &Limit,
     ) -> Result<Reading> {
         let mut out = Reading {
             window: self.window(spec, seed(job, &ranges[0])),
@@ -404,7 +428,7 @@ impl Watchdog {
                 let steps = b.block.steps();
                 let (from, to) = (steps.start.max(r.first), steps.end.min(r.end));
                 for at in (from..to).step_by(READ_STEPS as usize) {
-                    if out.window.is_full() || out.window.steps() >= cap {
+                    if limit.reached(&out.window) {
                         return Ok(out);
                     }
                     let piece = StepRange {

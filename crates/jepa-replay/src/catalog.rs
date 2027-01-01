@@ -67,6 +67,57 @@ impl ReplayTable {
         )
     }
 
+    /// Os passos desta tabela que o retrato já não deixa sortear: foram apagados, ou
+    /// foram para a quarentena, depois que ela foi montada (JEPA-0006-R9). Sem
+    /// nenhum, a tabela continua valendo; com algum, vale
+    /// [`without`](Self::without) deles.
+    ///
+    /// O que ficou bom depois da tabela não entra nela: isso é outra tabela.
+    pub fn revoked(&self, now: &Snapshot) -> Vec<(TrajectoryId, Range<u32>)> {
+        let mut good = now
+            .segments(self.space().epoch, self.space().role)
+            .filter(|v| v.segment.health.is_eligible())
+            .map(|v| (v.track.trajectory, v.segment.first..v.segment.end))
+            .peekable();
+        let mut out: Vec<(TrajectoryId, Range<u32>)> = Vec::new();
+        for (t, steps) in self.steps() {
+            let mut at = steps.start;
+            while at < steps.end {
+                while good.next_if(|(g, r)| (*g, r.end) <= (t, at)).is_some() {}
+                let (from, to) = match good.peek() {
+                    Some((g, r)) if *g == t => (r.start, r.end),
+                    _ => (steps.end, steps.end),
+                };
+                if from > at {
+                    out.push((t, at..from.min(steps.end)));
+                }
+                at = to;
+            }
+        }
+        out
+    }
+
+    /// Todas as janelas do lote ainda servem?
+    pub fn is_current(&self, now: &Snapshot, batch: &Batch) -> bool {
+        let SpaceKey { epoch, role } = self.space();
+        batch.draws.iter().all(|d| {
+            let (trajectory, first) = (d.window.trajectory, d.window.first_step);
+            let (mut at, end) = (first, first + batch.window_len);
+            let track = TrackKey {
+                epoch,
+                role,
+                trajectory,
+            };
+            for v in now.segments_in(track, first..end) {
+                if v.segment.first > at || !v.segment.health.is_eligible() {
+                    return false;
+                }
+                at = v.segment.end;
+            }
+            at >= end
+        })
+    }
+
     /// O registro destes lotes para o catálogo, que é por onde depois se acha quem
     /// treinou com um trecho posto em quarentena.
     ///

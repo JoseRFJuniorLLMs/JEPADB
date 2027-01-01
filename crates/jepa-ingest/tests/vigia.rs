@@ -433,6 +433,82 @@ fn bloco_ilegivel_vai_para_a_quarentena_e_nao_segura_os_outros() {
     assert_eq!(health, want);
 }
 
+/// A chave de uma trajetória se perdeu, e o disco falhou em outra: nenhuma das
+/// duas pode parar a avaliação das demais.
+#[test]
+fn uma_fonte_que_nao_se_le_nao_para_as_outras() {
+    let mut b = Bench::new(3, 151);
+    b.run(3 * WINDOW, |_, _, _, _| {});
+    let snap = b.store.snapshot();
+    let block = |c: usize| {
+        let track = b.cameras[c].0.track(b.epoch);
+        snap.block_at(track, 0).unwrap().block.addr.block
+    };
+    let (lost, failing) = (block(0), block(1));
+    let key = Error::KeyMissing(b.cameras[0].0.trajectory);
+    b.store.refuse_reads(lost, Some(key));
+    let io = Error::io("ler o shard", &std::io::Error::other("setor ruim"));
+    b.store.refuse_reads(failing, Some(io));
+
+    b.clock.advance_us(10_000_000);
+    for _ in 0..2 {
+        let e = b.watchdog.run_once(&*b.store).unwrap_err();
+        assert_eq!(e.code(), "JEPA_E_IO");
+        b.clock.advance_us(10_000_000);
+    }
+    let all = 3 * WINDOW as u32;
+    let want = [(Health::Healthy, all - 16), (Health::Quarantined, 16)];
+    assert_eq!(b.health(0, 0).0, want, "só o bloco sem chave fica de fora");
+    assert_eq!(b.health(1, 0).0, [(Health::Unknown, all)]);
+    assert_eq!(b.health(2, 0).0, [(Health::Healthy, all)]);
+
+    // O disco voltou: nada se perdeu, só atrasou.
+    b.store.refuse_reads(failing, None);
+    b.watch();
+    assert_eq!(b.health(1, 0).0, [(Health::Healthy, all)]);
+}
+
+/// A janela global guarda vetores de cada fonte por um tempo. Os de trajetória
+/// apagada saem na ronda seguinte.
+#[test]
+fn apagar_tira_os_vetores_da_memoria_do_vigia() {
+    const MARK: f32 = 12_345.678;
+    let mut b = Bench::new(2, 152);
+    b.run(2 * WINDOW, |c, _, _, z| {
+        if c == 0 {
+            z.chunks_exact_mut(DIM).for_each(|v| v[0] = MARK);
+        }
+    });
+    b.watch();
+    let memory = |b: &Bench| format!("{:?}", b.watchdog).contains(&format!("{MARK:?}"));
+    assert!(memory(&b), "o teste precisa achar a marca antes");
+    b.store.erase(b.cameras[0].0.trajectory);
+    b.watchdog.run_once(&*b.store).unwrap();
+    assert!(!memory(&b));
+}
+
+/// Apagada no meio de uma ronda, depois de o vigia já ter visto que havia o que
+/// avaliar: a ronda segue com as outras e nada é decidido sobre ela.
+#[test]
+fn apagar_no_meio_da_ronda() {
+    let mut b = Bench::new(2, 153);
+    b.run(3 * WINDOW, |_, _, _, _| {});
+    b.store.stick(true);
+    std::thread::scope(|s| {
+        let round = s.spawn(|| b.watchdog.run_once(&*b.store));
+        // A leitura do primeiro bloco está presa, e o retrato da ronda já foi tirado.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        b.store.erase(b.cameras[0].0.trajectory);
+        b.store.stick(false);
+        round.join().unwrap().unwrap();
+    });
+    b.watch();
+    let all = 3 * WINDOW as u32;
+    assert_eq!(b.health(1, 0).0, [(Health::Healthy, all)]);
+    assert_eq!(b.health(0, 0).0, []);
+    b.store.check_rebuild();
+}
+
 #[test]
 fn jepa_0006_r6_vigia_travado_nao_segura_a_gravacao() {
     let mut b = Bench::new(2, 160);

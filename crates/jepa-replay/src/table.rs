@@ -44,6 +44,28 @@ struct Run {
     weights: Weights,
 }
 
+impl Run {
+    /// As janelas `part` deste trecho, com a primeira no número `first_window`.
+    fn piece(&self, part: Range<u64>, first_window: u64) -> Self {
+        Self {
+            trajectory: self.trajectory,
+            source: self.source,
+            first_step: self.first_step + part.start as u32,
+            windows: part.end - part.start,
+            first_window,
+            recent_from: self.recent_from.clamp(part.start, part.end) - part.start,
+            first_recent: 0,
+            weight_before: 0,
+            weights: match &self.weights {
+                Weights::Flat(w) => Weights::Flat(*w),
+                Weights::Each { weight, .. } => {
+                    Weights::each(weight[part.start as usize..part.end as usize].to_vec())
+                }
+            },
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Weights {
     /// Nenhuma janela deste trecho tem sinal: todas com o mesmo peso.
@@ -208,14 +230,35 @@ impl ReplayTable {
         }
         report.windows = windows;
 
-        let recent = number_recent(&mut runs);
-        report.recent_windows = recent;
-        let groups = group_by_trajectory(&runs);
-        report.trajectories = groups.len() as u64;
+        report.recent_windows = number_recent(&mut runs);
+        report.trajectories = group_by_trajectory(&runs).len() as u64;
 
         let blocks = signals.map_or(&[][..], |s| s.blocks);
         set_weights(&mut runs, &policy, blocks, &mut report)?;
         cap_sources(&mut runs, policy.source_boost, windows, &mut report);
+        let anchors = place_anchors(&runs, policy.window_len, anchors);
+        report.anchor_windows = anchors
+            .last()
+            .map_or(0, |a| a.before + (a.windows.end - a.windows.start));
+        let signal_key = signals.map(|s| s.key.clone());
+        Ok(Self::assemble(
+            space, snapshot, signal_key, policy, runs, anchors, report,
+        ))
+    }
+
+    /// Com os trechos e os pesos prontos e as janelas numeradas, faz as somas.
+    fn assemble(
+        space: SpaceKey,
+        snapshot: Lsn,
+        signal_key: Option<SignalKey>,
+        policy: ReplayPolicy,
+        mut runs: Vec<Run>,
+        anchors: Vec<AnchorSpan>,
+        report: TableReport,
+    ) -> Self {
+        let windows = runs.last().map_or(0, |r| r.first_window + r.windows);
+        let recent = number_recent(&mut runs);
+        let groups = group_by_trajectory(&runs);
         let (mut weight_total, mut weight_min) = (0u64, u32::MAX);
         for r in &mut runs {
             r.weight_before = weight_total;
@@ -226,23 +269,25 @@ impl ReplayTable {
             });
         }
 
-        let anchors = place_anchors(&runs, policy.window_len, anchors);
         let anchor_windows = anchors
             .last()
             .map_or(0, |a| a.before + (a.windows.end - a.windows.start));
-        report.anchor_windows = anchor_windows;
-
         let mut shares = policy.mix.shares();
-        if anchor_windows == 0 {
-            // Sem âncoras indicadas, a fatia delas vira amostra de todo o histórico.
-            shares[Component::Uniform as usize] += shares[Component::Anchors as usize];
-            shares[Component::Anchors as usize] = 0;
+        for (c, n) in [
+            (Component::Anchors, anchor_windows),
+            (Component::Recent, recent),
+        ] {
+            if n == 0 {
+                // Sem nenhuma, a fatia delas vira amostra de todo o histórico.
+                shares[Component::Uniform as usize] += shares[c as usize];
+                shares[c as usize] = 0;
+            }
         }
 
         let mut table = Self {
             space,
             snapshot,
-            signal_key: signals.map(|s| s.key.clone()),
+            signal_key,
             policy,
             largest_group: groups.iter().map(|g| g.windows).max().unwrap_or(0),
             runs,
@@ -258,7 +303,78 @@ impl ReplayTable {
             id: [0; 32],
         };
         table.id = table.digest();
-        Ok(table)
+        table
+    }
+
+    /// A mesma tabela sem estes passos, que foram apagados ou deixaram de servir
+    /// depois que ela foi montada: ver [`Self::revoked`]. As prioridades das janelas
+    /// que ficam não mudam, e as chances passam a somar 1 só sobre elas.
+    ///
+    /// Depende só da tabela e dos passos. Quem retoma um treino chega à mesma.
+    /// O [`Self::report`] continua o da tabela de origem.
+    pub fn without(&self, gone: &[(TrajectoryId, Range<u32>)]) -> Result<Self> {
+        let len = self.policy.window_len;
+        let mut gone: Vec<_> = gone.iter().filter(|(_, g)| g.start < g.end).collect();
+        gone.sort_unstable_by_key(|(t, g)| (*t, g.start));
+        let mut runs: Vec<Run> = Vec::with_capacity(self.runs.len());
+        let mut anchors: Vec<Range<u64>> = Vec::new();
+        let mut n = 0;
+        for r in &self.runs {
+            let end = r.first_step + r.windows as u32;
+            // Janelas que tocam um passo que saiu, contadas do começo do trecho.
+            let here = gone.partition_point(|(t, _)| *t < r.trajectory);
+            let out = gone[here..]
+                .iter()
+                .take_while(|(t, _)| *t == r.trajectory)
+                .map(|(_, g)| {
+                    let from = (g.start + 1).saturating_sub(len).max(r.first_step);
+                    let to = g.end.min(end);
+                    u64::from(from - r.first_step)..u64::from(to.saturating_sub(r.first_step))
+                })
+                .filter(|o| o.start < o.end)
+                .chain([r.windows..r.windows]);
+            let mut from = 0;
+            for o in out {
+                if from < o.start {
+                    let old = r.first_window + from..r.first_window + o.start;
+                    let first = self.anchors.partition_point(|a| a.windows.end <= old.start);
+                    let here = self.anchors[first..]
+                        .iter()
+                        .map(|a| a.windows.start.max(old.start)..a.windows.end.min(old.end))
+                        .take_while(|a| a.start < a.end)
+                        .map(|a| n + a.start - old.start..n + a.end - old.start);
+                    anchors.extend(here);
+                    runs.push(r.piece(from..o.start, n));
+                    n += o.start - from;
+                }
+                from = from.max(o.end);
+            }
+        }
+        if n == 0 {
+            return Err(Error::NotFound(format!(
+                "nenhuma janela de {len} passos sobrou na {}: tudo o que havia foi apagado ou \
+                 saiu do replay",
+                self.space
+            )));
+        }
+        Ok(Self::assemble(
+            self.space,
+            self.snapshot,
+            self.signal_key.clone(),
+            self.policy,
+            runs,
+            join_spans(anchors),
+            self.report.clone(),
+        ))
+    }
+
+    /// Os passos que esta tabela usa, em ordem de trajetória e de passo.
+    pub(crate) fn steps(&self) -> impl Iterator<Item = (TrajectoryId, Range<u32>)> + '_ {
+        let more = self.policy.window_len - 1;
+        self.runs.iter().map(move |r| {
+            let end = r.first_step + r.windows as u32 + more;
+            (r.trajectory, r.first_step..end)
+        })
     }
 
     /// Identidade da tabela. Guardada com a semente e o número do lote, permite
@@ -892,6 +1008,11 @@ fn place_anchors(runs: &[Run], len: u32, anchors: &[AnchorRange]) -> Vec<AnchorS
             }
         }
     }
+    join_spans(found)
+}
+
+/// Faixas de janelas em ordem, com as que se tocam em uma só.
+fn join_spans(mut found: Vec<Range<u64>>) -> Vec<AnchorSpan> {
     found.sort_by_key(|r| r.start);
     let mut spans: Vec<AnchorSpan> = Vec::new();
     for r in found {

@@ -1,0 +1,72 @@
+# JEPADB for Python
+
+Record trajectories of latents, get training windows back, and tell the database what the training measured. Pure Python over `pyarrow` and `numpy`; PyTorch is optional. Licensed under [Apache 2.0](LICENSE).
+
+> **Under construction**, like the rest of [JEPADB](../README.md). Nothing is on PyPI, and the interface may still change.
+
+```bash
+cargo build --release -p jepa-server && export JEPADB_BIN=$PWD/target/release/jepadb
+pip install './python[torch]'          # or ./python, without PyTorch
+```
+
+## Record
+
+```python
+import jepadb
+
+db = jepadb.connect("data/")    # starts the server of that folder if it is not running
+
+ep = db.epoch("encoder.pt", license="MIT", grid=(16, 16), dim=1024, dtype="f16",
+              reference=encoder(varied_scenes))    # (scenes, 256, 1024)
+
+with db.record(ep, source="cam04", media="cam04.mp4") as t:
+    for z, a, ts in camera:     # z: (256, 1024)
+        t.append(z, action=a, ts=ts)
+# Out of the `with`, every step is on the server's disk.
+```
+
+- **The epoch is the content of the weights file**, never its name. New weights, new epoch, and the two never mix.
+- **A new epoch must be approved before it receives data.** `reference` holds the vectors the encoder gave for a fixed, varied set of scenes, and the database checks that it has not collapsed. Without one, a person vouches for it: `db.approve(ep, person=..., why=...)`.
+- **`action` is the one that led to this step.** Step 0 has none.
+- **Recording the same thing again is safe.** Equal steps are accepted, different ones raise `JEPA_E_CONFLICT`. `resume=True` continues after the last confirmed step.
+- **When the database is full, goes down or restarts, the client waits and sends again.** `t.waited` says for how long. It gives up with an error after `timeout` seconds without progress, and never drops a step silently. `t.confirmed` says up to where the steps are on disk, and `t.flush()` waits for all of them.
+- **Data is encrypted** unless you state `without_people=True`.
+
+## Train
+
+```python
+from jepadb.torch import Replay
+
+if __name__ == "__main__":      # needed with num_workers > 0
+    db.settle()                 # new steps only count after the collapse watchdog has seen them
+    data = Replay(db, ep, window=16, context=8, batch_size=32, batches=1000, seed=7)
+    for batch in data.loader(num_workers=2, pin_memory=True):
+        z, a = batch.patches.float(), batch.actions
+        error = per_window_error(model(z[:, :-1], a[:, 1:]), z[:, 1:])   # (32,)
+        (error * batch.weight).mean().backward()
+```
+
+- **The same seed gives the same batches** for the same `lsn`, the version of the data: with any number of workers, after recording more, and after a restart. Keep `data.lsn` to repeat a training run. `data.refresh()` moves to what is in the database now.
+- **The default sampling is uniform.** In our [value experiment](../experimentos/valor/RESULTADO.md), choosing by error did not train better.
+- Without PyTorch, `db.replay(ep, window=16, context=8, batch_size=32, seed=7)` yields the same batches in `numpy`. BF16 arrives as raw bits (`uint16`); `jepadb.from_bf16` converts it. In PyTorch it is already `bfloat16`.
+
+**Experimental:** the trainer can return what it measured, and the next batches favor the windows where the model was wrong and unsure. `weight` then corrects the sampling bias; leave it out, and the model learns that the world is made of whatever was sampled more.
+
+```python
+db.report(batch, surprise=error, uncertainty=spread)      # one per window, or one per step
+data.refresh(policy="jepadb")
+```
+
+## Read
+
+```python
+steps = db.read(t.trajectory, ep, 100, 200)   # steps.patches, steps.actions, steps.ts, ...
+```
+
+## Tests
+
+```bash
+pip install './python[test,torch]'
+cargo build -p jepa-server      # without it, only the tests against the stand-in server run
+python -m pytest python
+```

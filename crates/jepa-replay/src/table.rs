@@ -332,7 +332,7 @@ impl ReplayTable {
                     u64::from(from - r.first_step)..u64::from(to.saturating_sub(r.first_step))
                 })
                 .filter(|o| o.start < o.end)
-                .chain([r.windows..r.windows]);
+                .chain(std::iter::once(r.windows..r.windows));
             let mut from = 0;
             for o in out {
                 if from < o.start {

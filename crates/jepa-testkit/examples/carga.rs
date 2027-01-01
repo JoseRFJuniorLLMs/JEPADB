@@ -145,7 +145,7 @@ fn robot(
             let ticket = loop {
                 match out.submit(first as u32, &batch) {
                     Err(Error::Busy { retry_after_ms }) => {
-                        std::thread::sleep(Duration::from_millis(retry_after_ms.into()))
+                        std::thread::sleep(Duration::from_millis(retry_after_ms))
                     }
                     other => break other?,
                 }

@@ -101,7 +101,8 @@ pub struct CrashPlan {
     /// Chance de leitura e escrita parciais durante o trabalho todo.
     pub short_io: f64,
     /// Derruba outra vez durante a primeira conferência, que é quem reabre o
-    /// banco, e confere de novo.
+    /// banco, e confere de novo. Depois de uma queda só do processo, falta também
+    /// a energia, e confere uma terceira vez.
     pub crash_in_recovery: bool,
 }
 
@@ -226,7 +227,14 @@ pub fn crash_everywhere<T: Sync + Send>(
                 first.map_err(|e| fail(false, e))?;
             }
             m.disk.heal();
-            return check(&m, &out).map_err(|e| fail(true, e));
+            check(&m, &out).map_err(|e| fail(true, e))?;
+            if crash == Crash::Process {
+                // Nada do que ficou só na memória do sistema pode fazer falta.
+                m.disk.power_off();
+                m.disk.reboot(Crash::Power);
+                check(&m, &out).map_err(|e| fail(true, e))?;
+            }
+            return Ok(());
         }
         check(&m, &out).map_err(|e| fail(false, e))
     };

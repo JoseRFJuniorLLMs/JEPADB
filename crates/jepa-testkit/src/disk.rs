@@ -60,7 +60,8 @@ pub enum Fault {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Crash {
     /// Só o processo morreu: o que foi escrito continua na memória do sistema
-    /// operacional e chega ao disco.
+    /// operacional, e o processo seguinte o lê. Mas **não** está garantido: se
+    /// faltar energia depois, some.
     Process,
     /// Faltou energia: do que não estava garantido fica o que calhar.
     Power,
@@ -497,27 +498,25 @@ impl State {
 
     fn reboot(&mut self, how: Crash) {
         match how {
-            Crash::Process => {
-                let names = std::mem::take(&mut self.names);
-                self.save_names(names);
-                let all: Vec<u64> = self.nodes.keys().copied().collect();
-                all.into_iter().for_each(|n| self.sync(n));
-                // O que um `sync` falho esqueceu continua na memória do sistema, e
-                // é isso que o processo seguinte lê.
-            }
+            // A memória do sistema operacional não morre com o processo: o seguinte lê
+            // tudo o que foi escrito, inclusive o que um `sync` falho esqueceu. Nada
+            // disso está garantido, e uma queda de energia depois ainda o leva.
+            Crash::Process => {}
             Crash::Power => self.lose_power(),
         }
         self.locks.clear();
         self.planned.clear();
         self.boot += 1;
         self.down = false;
-        // Nó sem nome deixa de existir.
+        // Nó sem nome deixa de existir. Conta também o nome que só existe no disco:
+        // depois de uma queda do processo, ele ainda pode voltar.
         let mut alive = BTreeSet::new();
         let mut todo = vec![ROOT];
+        todo.extend(self.names.iter().flatten().filter_map(|(_, _, to)| *to));
         while let Some(n) = todo.pop() {
             if alive.insert(n) {
-                if let Some(Node::Dir { now, .. }) = self.nodes.get(&n) {
-                    todo.extend(now.values().copied());
+                if let Some(Node::Dir { now, safe }) = self.nodes.get(&n) {
+                    todo.extend(now.values().chain(safe.values()).copied());
                 }
             }
         }

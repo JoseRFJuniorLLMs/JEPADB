@@ -215,6 +215,17 @@ fn queda_do_processo_nao_perde_o_que_foi_escrito() {
     f.write_all_at(0, b"sem sync").unwrap();
     m.disk.reboot(Crash::Process);
     assert_eq!(m.disk.peek(&p("/a")).unwrap(), b"sem sync");
+    // Continua sem garantia: quem reabre e mostra isto sem sincronizar antes pode
+    // perdê-lo se faltar energia em seguida.
+    let gone = (0..100).filter(|seed| {
+        let m = Machine::new(*seed);
+        let f = m.disk.open(&p("/a"), OpenMode::Create).unwrap();
+        f.write_all_at(0, b"sem sync").unwrap();
+        m.disk.reboot(Crash::Process);
+        m.disk.reboot(Crash::Power);
+        m.disk.peek(&p("/a")).is_none_or(|d| d != b"sem sync")
+    });
+    assert!(gone.count() > 30);
 }
 
 /// Como no Linux: o `sync` que falhou esquece o que faltava, e o seguinte diz que
@@ -359,11 +370,14 @@ fn a_varredura_acha_quem_confirma_cedo_demais() {
     assert_eq!(r.crashes, 14 * 3 * 2 * 4);
 
     let e = crash_everywhere(&plan, |m| tiny_log(m, false), tiny_check).unwrap_err();
-    assert_eq!(
-        e.crash,
-        Crash::Power,
-        "a queda do processo não mostra este defeito: {e}"
-    );
+    assert!(e.message.contains("confirmou"), "{e}");
+    // Sem conferir de novo depois, a queda só do processo não mostra este defeito.
+    let only_process = CrashPlan {
+        crashes: vec![Crash::Process],
+        crash_in_recovery: false,
+        ..plan
+    };
+    crash_everywhere(&only_process, |m| tiny_log(m, false), tiny_check).unwrap();
 }
 
 #[test]

@@ -12,8 +12,6 @@ publish = false
 
 [workspace.dependencies]
 jepa-types = { path = "crates/jepa-types" }
-jepa-io = { path = "crates/jepa-io" }
-jepa-crypto = { path = "crates/jepa-crypto" }
 jepa-format = { path = "crates/jepa-format" }
 jepa-wal = { path = "crates/jepa-wal" }
 jepa-catalog = { path = "crates/jepa-catalog" }
@@ -42,3 +40,8 @@ debug = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# Contas do vigia, dos adaptadores e da busca: sem isto os testes levam dez vezes
+# mais, e o CI roda em `dev`.
+[profile.dev.package.jepa-catalog]
+opt-level = 2

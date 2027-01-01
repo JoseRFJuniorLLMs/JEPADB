@@ -882,6 +882,7 @@ pub(crate) mod tests {
                     predictor_sha256: Some([1; 32]),
                     runtime_sha256: None,
                     action_schema_sha256: None,
+                    critic_sha256: None,
                     max_horizon: 8,
                 },
             },

@@ -102,6 +102,9 @@ pub struct BundleSpec {
     pub predictor_sha256: Option<[u8; 32]>,
     pub runtime_sha256: Option<[u8; 32]>,
     pub action_schema_sha256: Option<[u8; 32]>,
+    /// Quem deu o custo de cada estado. Custos de críticos diferentes não se
+    /// comparam.
+    pub critic_sha256: Option<[u8; 32]>,
     pub max_horizon: u16,
 }
 
@@ -212,6 +215,7 @@ impl BundleSpec {
             self.predictor_sha256,
             self.runtime_sha256,
             self.action_schema_sha256,
+            self.critic_sha256,
         ] {
             e.opt(h, |e, h| {
                 e.raw(&h);
@@ -224,6 +228,7 @@ impl BundleSpec {
             predictor_sha256: d.opt(|d| d.array())?,
             runtime_sha256: d.opt(|d| d.array())?,
             action_schema_sha256: d.opt(|d| d.array())?,
+            critic_sha256: d.opt(|d| d.array())?,
             max_horizon: d.u16()?,
         })
     }

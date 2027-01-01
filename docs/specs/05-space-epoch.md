@@ -63,6 +63,7 @@ pub struct ModelBundle {
     pub predictor_sha256: Option<[u8; 32]>,
     pub runtime_sha256: Option<[u8; 32]>,
     pub action_schema_sha256: Option<[u8; 32]>,
+    pub critic_sha256: Option<[u8; 32]>,      // quem deu o custo
     pub max_horizon: u16,
 }
 pub enum Normalization { None, LayerNorm, L2 }

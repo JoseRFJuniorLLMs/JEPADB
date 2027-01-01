@@ -1,0 +1,22 @@
+Medida do jepa-replay 0.1.0. Dado sintético, sementes fixas no código.
+Máquina: Intel(R) Xeon(R) Processor @ 2.80GHz, 4 núcleos, virtual. Uma execução.
+
+== V1. Viés do estimador da média do acervo
+   10 mil janelas; o valor medido cresce com a prioridade, que é o pior caso
+                                             pela conta   em 20 mil lotes de 64
+   peso com a chance da mistura (o nosso)       +0.00 %         +0.06 % ± 0.08
+   peso só com a chance da prioridade           -5.56 %         -5.53 % ± 0.05
+   sem peso                                    +14.79 %        +14.85 % ± 0.13
+   maior peso possível: 3.70
+
+== V2. Quanto do lote vai para ruído puro
+   1 em 20 fontes é ruído: surpresa 10 vezes maior, incerteza 0
+   uniforme                                       5.0 %
+   só surpresa                                   34.2 %
+   só surpresa, com teto por fonte               20.0 %
+   padrão do JEPADB                               3.2 %
+
+== V3. Tempo e memória, uma linha de execução
+   montar a tabela: 1.38 s para 9.85 milhões de janelas de 16 passos, todas com sinal
+   memória da tabela: 41 MiB
+   sortear um lote de 256 janelas: p50 241 µs, p99 352 µs

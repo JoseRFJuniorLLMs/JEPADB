@@ -6,7 +6,7 @@
 
 **Joint-Embedding Predictive Database:** a memória viva do que um modelo JEPA entendeu, com o tempo, as ações e o que o surpreendeu.
 
-> **Estado: em construção.** O motor está sendo escrito; ainda não há versão para usar, nem benchmark. Todo número de desempenho aqui é conta, medida de outra peça ou hipótese, e está dito qual.
+> **Estado: em construção.** O código entra aqui no `main` à medida que compila e passa nos testes. Ainda não há versão para usar, nem benchmark. Todo número de desempenho aqui é conta, medida de outra peça ou hipótese, e está dito qual.
 
 ## Em 30 segundos
 
@@ -34,9 +34,55 @@ Um pedestre entra na faixa, o preditor não esperava, a surpresa sobe. No dia se
 - **Não economiza disco por si.** Sem compressão, 16 × 16 vetores de 1.024 números a 10 passos por segundo são 5,24 MB/s, mais que um vídeo comprimido. Um codec que guarda só o que mudou está previsto, e depende de medir se compensa ([SPEC-004](docs/specs/04-codec-preditivo.md)).
 - **Não prova causa.** Guarda o que veio depois do quê.
 
-Num agente, ele fica entre quem percebe, quem prevê e quem age: [a figura](docs/specs/00-visao-e-principios.md#onde-o-jepadb-entra-em-um-agente) mostra o encaixe.
-
 É um produto próprio, em Rust, com o código escrito do zero, um único ponto de commit e sem PostgreSQL. O desenho aproveita a experiência do [HeraclitusDB](https://github.com/JoseRFJuniorLLMs/HeraclitusDB) ([o que veio de lá](docs/specs/11-reaproveitamento-heraclitusdb.md)).
+
+## Onde o JEPADB entra
+
+O JEPADB é a memória de um agente que percebe, prevê e age, inspirado na arquitetura de agente autônomo de Yann LeCun ([notas de aula](https://arxiv.org/abs/2306.02572)).
+
+```mermaid
+flowchart TB
+    CFG["Configurator<br/>(Objetivos e Controle)"]
+
+    PERC["Perception<br/>(Encoder I-JEPA / V-JEPA)<br/>x_t → z_t"]
+    WM["World Model<br/>(Preditor g_phi)<br/>(z_t, a_t) → z_hat"]
+    COST["Cost / Critic<br/>(Intrinsic Cost + Trainable Critic)"]
+    ACTOR["Actor / MPC<br/>(Planejamento de Ações)"]
+    ENV(["Ambiente / Mundo Físico"])
+
+    subgraph JEPADB["JEPADB — Memória Episódica (código próprio em Rust)"]
+        direction TB
+        WD["Collapse Watchdog O(d)<br/>(Welford + Sketching)"]
+        CODEC["Codec Preditivo 3 Níveis<br/>(00 Elidido | 01 SQ-4bit | 10 BF16)"]
+        RIVER["O Rio — Log Imutável + ULID DAG<br/>(Trajetórias Causais)"]
+        IDX["Índices por space_epoch<br/>(HNSW/DiskANN + CSR + Procrustes)"]
+        WD --> CODEC --> RIVER --> IDX
+    end
+
+    CFG -.-> PERC
+    CFG -.-> WM
+    CFG -.-> COST
+
+    PERC -->|"z_t (patches)"| WM
+    WM -->|"z_hat (estado previsto)"| COST
+
+    PERC -->|"z_t, raw_ref, space_epoch"| WD
+    WM -->|"z_hat, resíduo r_t, incerteza"| CODEC
+    COST -->|"custo / sinal de surpresa"| RIVER
+
+    IDX -->|"Active Replay (Arrow Flight)"| WM
+    IDX -->|"Trajetórias históricas (Critique)"| COST
+    IDX -->|"Rollouts MPC (top-k)"| ACTOR
+    COST -->|"energia / custo previsto"| ACTOR
+    ACTOR -->|"ação executada a_t"| RIVER
+    ACTOR -->|"a*"| ENV
+```
+
+- **Já tem código e testes**: o log, as épocas (`space_epoch`) com o ajuste de Procrustes, e o sorteio do Active Replay.
+- **Em andamento:** o vigia (Collapse Watchdog) e a busca exata.
+- **Previsto:** o codec de 3 níveis, HNSW/DiskANN, CSR, Arrow Flight e os rollouts.
+
+O que cada seta leva, e o que fica fora do banco, está na [SPEC-000](docs/specs/00-visao-e-principios.md#onde-o-jepadb-entra-em-um-agente).
 
 ## Como está
 
@@ -45,10 +91,13 @@ Num agente, ele fica entre quem percebe, quem prevê e quem age: [a figura](docs
 | Tipos, erros, disco trocável | `jepa-types` | escrita e testada |
 | Log e chaves por trajetória | `jepa-wal` | escrita; testada com queda em cada operação de disco |
 | Bytes do bloco e do shard | `jepa-format` | escrita e testada |
-| Arquivos, catálogo, motor | `jepa-storage`, `jepa-catalog`, `jepa-engine` | em andamento |
+| Catálogo: épocas, saúde, adaptadores | `jepa-catalog` | escrito e testado |
+| Arquivos e motor | `jepa-storage`, `jepa-engine` | em andamento |
 | Entrada e vigia de colapso | `jepa-ingest` | em andamento |
-| Busca exata e replay | `jepa-index-vector`, `jepa-replay` | em andamento |
+| Sorteio de janelas de treino (Active Replay) | `jepa-replay` | escrito e testado |
+| Busca exata | `jepa-index-vector` | em andamento |
 | Servidor e cliente Python | `jepa-server` | em andamento |
+| Máquina simulada, que falha de propósito | `jepa-testkit` | escrita, e usada pelos testes das outras |
 | Codec, índice aproximado, *rollouts* | — | esperam o [experimento de valor](docs/specs/10-testes-e-roadmap.md#experimento-de-valor-a-pergunta-que-decide-o-projeto) |
 
 ```bash

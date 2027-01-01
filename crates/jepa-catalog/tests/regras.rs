@@ -376,6 +376,7 @@ fn anotacao_nova_cobre_a_velha_da_mesma_chave() {
         predictor_sha256: Some([1; 32]),
         runtime_sha256: None,
         action_schema_sha256: None,
+        critic_sha256: None,
         max_horizon: 4,
     };
     let bundle = w.update(|d| d.bundle(e, &spec)).unwrap();

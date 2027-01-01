@@ -92,7 +92,8 @@ O que cada seta leva, e o que fica fora do banco, está na [SPEC-000](docs/specs
 | Log e chaves por trajetória | `jepa-wal` | escrita; testada com queda em cada operação de disco |
 | Bytes do bloco e do shard | `jepa-format` | escrita e testada |
 | Catálogo: épocas, saúde, adaptadores | `jepa-catalog` | escrito e testado |
-| Arquivos e motor | `jepa-storage`, `jepa-engine` | em andamento |
+| Arquivos de blocos | `jepa-storage` | escrita; testada com queda em cada operação de disco |
+| Motor: junta tudo em um só ponto de commit | `jepa-engine` | em andamento |
 | Entrada e vigia de colapso | `jepa-ingest` | em andamento |
 | Sorteio de janelas de treino (Active Replay) | `jepa-replay` | escrito e testado |
 | Busca exata | `jepa-index-vector` | em andamento |

@@ -2,10 +2,13 @@
 //! como um cliente mandaria.
 #![allow(dead_code)]
 
-use jepa_server::api::{parse, Append, OpenTrajectory, Read, RegisterEpoch, Replay, SetHealth};
-use jepa_server::db::{Ack, Database, DbOptions};
+use jepa_ingest::IngestConfig;
+use jepa_server::api::{
+    parse, Append, Hash, OpenTrajectory, Read, RegisterEpoch, Replay, SetHealth,
+};
+use jepa_server::db::{Database, DbOptions};
 use jepa_testkit::{World, WorldSpec, ACTION_DIM};
-use jepa_types::{Dtype, Env, Result, StepInput};
+use jepa_types::{Dtype, Env, Lsn, Result, StepInput};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -30,10 +33,13 @@ pub fn open(env: Env, dir: &Path) -> Result<Database> {
         ..Default::default()
     };
     let options = DbOptions {
-        block_steps: 7,
+        ingest: IngestConfig {
+            max_block_steps: 7,
+            ..IngestConfig::default()
+        },
         read_threads: 2,
         deliveries_per_record: 3,
-        watchdog_pause: None,
+        background: false,
         ..DbOptions::default()
     };
     Ok(Database::open(env, dir, engine, options)?.0)
@@ -100,17 +106,48 @@ pub fn inputs(w: &World, k: usize, dtype: Dtype) -> Vec<(u32, StepInput)> {
         .collect()
 }
 
-pub fn append(
+/// Até onde a gravação foi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Done {
+    pub next_step: u32,
+    pub lsn: Lsn,
+}
+
+/// A ordem de gravar, com os pesos da época.
+pub fn append_order(
     db: &Database,
     epoch: u32,
     (trajectory, token): (u64, u64),
-    steps: &[(u32, StepInput)],
-) -> Result<Ack> {
-    let o: Append = order(json!({
+    more: Value,
+) -> Append {
+    let s = db.engine().snapshot();
+    let spec = &s.epoch(jepa_types::EpochId(epoch)).unwrap().spec;
+    let mut v = json!({
         "trajectory": trajectory, "writer_token": token, "epoch": epoch,
-    }));
-    let shape = db.shape(epoch, ACTION_DIM, 0)?;
-    db.append(&o, &shape, steps.to_vec())
+        "weights_sha256": Hash(spec.target_encoder.weights_sha256),
+    });
+    merge(&mut v, more);
+    order(v)
+}
+
+/// Grava e espera o disco.
+pub fn append_with(db: &Database, o: &Append, steps: &[(u32, StepInput)]) -> Result<Done> {
+    let shape = db.shape(o.epoch, ACTION_DIM, 0)?;
+    let track = db.open_track(o, &shape, steps[0].0)?;
+    let ack = db.wait(&db.submit(&track, steps.to_vec())?)?;
+    Ok(Done {
+        next_step: ack.steps.end,
+        lsn: ack.lsn,
+    })
+}
+
+pub fn append(
+    db: &Database,
+    epoch: u32,
+    who: (u64, u64),
+    steps: &[(u32, StepInput)],
+) -> Result<Done> {
+    append_with(db, &append_order(db, epoch, who, json!({})), steps)
 }
 
 pub fn healthy(db: &Database, epoch: u32, trajectory: u64, to: u32) -> Result<()> {

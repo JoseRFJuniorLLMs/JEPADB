@@ -59,7 +59,7 @@ No `DoAction`, o nome da ordem é o tipo da ação, e o corpo é o JSON. No `DoP
 | `DoPut`, `op` | Campos | Colunas do lote | Resposta (`app_metadata`) |
 |---|---|---|---|
 | `check_epoch` | `epoch`, `role?` | As de um passo, sem ação | A época, e `check {passed, reasons, note}` |
-| `append` | `trajectory`, `writer_token`, `epoch`, `role?`, `bundle?`, `mark_non_finite_absent?` | As de um passo | `next_step`, `lsn`, a cada lote |
+| `append` | `trajectory`, `writer_token`, `epoch`, `role?`, `weights_sha256`, `bundle?`, `mark_non_finite_absent?` | As de um passo | `next_step`, `lsn`, a cada lote |
 | `annotate` | `epoch`, `role?`, `bundle`, `horizon?`, `mask_policy?` | `trajectory` `UInt64`, `step_index` `UInt32`, e `surprise`, `uncertainty`, `gain`, `cost` em `Float32`. Nulo: não medido | `steps`, `lsn` |
 
 | `DoGet`, `op` | Campos |
@@ -85,7 +85,11 @@ Cada lote Arrow do `append` traz um ou mais passos seguidos:
 
 A resposta diz até que passo está **confirmado no disco**. Quem perder a conexão pergunta até onde foi e reenvia o resto: reenviar um passo igual é aceito, e um diferente dá `JEPA_E_CONFLICT`.
 
-Cada lote recebido vira um commit, em blocos de até 16 passos. Quem manda um passo por lote paga dois `fsync` por passo: junte os passos no cliente. Quando a fila do `jepa-ingest` entrar, o servidor junta sozinho.
+`weights_sha256` é o *hash* dos pesos em uso **agora**. Vetor do modelo errado tem a mesma forma, e só assim o banco percebe e recusa, com `JEPA_E_SPACE_MISMATCH`.
+
+O cliente pode mandar vários lotes sem esperar resposta: a [entrada](01-arquitetura.md) junta os passos em blocos e confirma muitos fluxos de uma vez. Com a fila cheia, o servidor segura a leitura do fluxo por `server.busy_wait_ms` e então responde `JEPA_E_BUSY`; o cliente espera o tempo sugerido e reenvia do último `next_step`.
+
+Depois de o servidor reiniciar, a trajetória precisa ser aberta de novo antes de gravar: a resposta é `JEPA_E_NOT_FOUND`, e diz isso.
 
 ### Ler e receber lotes
 
@@ -157,7 +161,7 @@ PyTorch: `jepadb.torch.Replay` é um `IterableDataset`, com um pedaço da sequê
 
 O simples funciona sozinho, e o perigoso não abre sem querer.
 
-- Ao criar o banco, o servidor sorteia uma senha de acesso e a grava em `dados/token`, que só o dono do processo lê. O cliente na mesma máquina a encontra pela pasta; ninguém digita nada.
+- Ao criar o banco, o servidor sorteia uma senha de acesso e a grava em `dados/token`, que só o dono do processo lê. Enquanto está no ar, grava também `dados/endpoint`, uma linha com o endereço (`grpc://127.0.0.1:7432`). O cliente na mesma máquina acha os dois pela pasta; ninguém digita nada.
 - O servidor só escuta em `127.0.0.1`. Para escutar fora, exige certificado TLS; sem ele, não sobe.
 - No MVP há **uma** senha, com acesso a tudo. Usuários e permissões ficam para a SPEC-015.
 
@@ -185,6 +189,7 @@ O simples funciona sozinho, e o perigoso não abre sem querer.
 | `server.max_message_bytes` | 64 MiB | Teto de uma mensagem; 128 passos de referência |
 | `server.max_read_steps` | 65.536 | Passos em um pedido de leitura |
 | `server.max_calls` | 64 | Chamadas ao mesmo tempo; acima disso, `JEPA_E_BUSY` |
+| `server.busy_wait_ms` | 1.000 | Com a fila cheia, quanto segurar quem grava antes de responder `JEPA_E_BUSY` |
 | `server.stream_buffer` | 2 lotes | Quanto o servidor prepara antes de o cliente ler |
 
 ## Falhas e recuperação

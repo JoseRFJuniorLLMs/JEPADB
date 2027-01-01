@@ -2,7 +2,7 @@
 //! traduz; o trabalho está em [`crate::db`].
 
 use crate::api::{self, parse};
-use crate::arrow::{batch_to_steps, list_len, step_schema_with, steps_to_batch};
+use crate::arrow::{batch_to_steps, list_len, step_schema_with, steps_to_batch, Shape};
 use crate::auth::Auth;
 use crate::db::{Database, Reading, Replaying};
 use arrow_array::cast::AsArray;
@@ -21,6 +21,7 @@ use arrow_schema::SchemaRef;
 use futures::stream::BoxStream;
 use futures::{StreamExt, TryStreamExt};
 use jepa_catalog::Signal;
+use jepa_ingest::{Ticket as Promise, TrackWriter};
 use jepa_types::{Error, Role, StepInput};
 use serde_json::{json, Value};
 use std::future::Future;
@@ -210,38 +211,8 @@ impl JepaFlight {
         let order = |e: Error| status(&e);
         match op {
             "append" => {
-                let o: Arc<api::Append> = Arc::new(parse(&body).map_err(order)?);
-                let mut last = None;
-                while let Some(b) = batches.try_next().await.map_err(incoming)? {
-                    let o = o.clone();
-                    let ack = self
-                        .run(move |db| {
-                            let schema = b.schema_ref();
-                            let shape = db.shape(
-                                o.epoch,
-                                list_len(schema, "action_in")?,
-                                list_len(schema, "proprio")?,
-                            )?;
-                            db.append(&o, &shape, batch_to_steps(&shape, &b)?)
-                        })
-                        .await?;
-                    let text = json!({"next_step": ack.next_step, "lsn": ack.lsn.0}).to_string();
-                    let reply = PutResult {
-                        app_metadata: text.into(),
-                    };
-                    // A confirmação diz até onde foi, então perder uma não faz
-                    // falta. Esperar por um cliente que só lê no fim travaria os
-                    // dois.
-                    last = match out.try_send(Ok(reply)) {
-                        Ok(()) => None,
-                        Err(mpsc::error::TrySendError::Full(r)) => Some(r),
-                        Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
-                    };
-                }
-                if let Some(r) = last {
-                    let _ = out.send(r).await;
-                }
-                Ok(())
+                self.append(parse(&body).map_err(order)?, batches, out)
+                    .await
             }
             "annotate" => {
                 let o: Arc<api::Annotate> = Arc::new(parse(&body).map_err(order)?);
@@ -284,6 +255,77 @@ impl JepaFlight {
                 "gravação {other}; as que existem são append, annotate, check_epoch"
             )))),
         }
+    }
+
+    /// Recebe passos enquanto confirma os anteriores. Cada resposta sai só com os
+    /// passos dela no disco.
+    async fn append(
+        &self,
+        o: api::Append,
+        mut batches: FlightRecordBatchStream,
+        out: &mpsc::Sender<Result<PutResult, Status>>,
+    ) -> Result<(), Status> {
+        let (accepted, mut waiting) = mpsc::channel::<Promise>(64);
+        let o = Arc::new(o);
+        let receive = async {
+            let accepted = accepted;
+            let mut track: Option<Arc<(TrackWriter, Shape)>> = None;
+            while let Some(b) = batches.try_next().await.map_err(incoming)? {
+                let (o, open) = (o.clone(), track.take());
+                let (t, ticket) = self
+                    .run(move |db| {
+                        let schema = b.schema_ref();
+                        let shape = db.shape(
+                            o.epoch,
+                            list_len(schema, "action_in")?,
+                            list_len(schema, "proprio")?,
+                        )?;
+                        let steps = batch_to_steps(&shape, &b)?;
+                        let first = steps.first().map_or(0, |s| s.0);
+                        let t = match open {
+                            Some(t) if t.1 == shape => t,
+                            _ => Arc::new((db.open_track(&o, &shape, first)?, shape)),
+                        };
+                        let ticket = db.submit(&t.0, steps)?;
+                        Ok((t, ticket))
+                    })
+                    .await?;
+                track = Some(t);
+                // Uma gravação falhou: não adianta receber mais.
+                if accepted.send(ticket).await.is_err() {
+                    break;
+                }
+            }
+            // Largar a trilha fecha o último bloco sem esperar o prazo dele.
+            Ok(())
+        };
+        let confirm = async {
+            let mut last = None;
+            while let Some(t) = waiting.recv().await {
+                let ack = match self.run(move |db| db.wait(&t)).await {
+                    Ok(ack) => ack,
+                    Err(e) => {
+                        waiting.close();
+                        return Err(e);
+                    }
+                };
+                let reply = put_result(&json!({"next_step": ack.steps.end, "lsn": ack.lsn.0}));
+                // A confirmação diz até onde foi, então perder uma não faz falta.
+                // Esperar por um cliente que só lê no fim travaria os dois.
+                last = match out.try_send(Ok(reply)) {
+                    Err(mpsc::error::TrySendError::Full(r)) => Some(r),
+                    _ => None,
+                };
+            }
+            if let Some(r) = last {
+                let _ = out.send(r).await;
+            }
+            Ok(())
+        };
+        // Um erro no que chegou só é dito depois de confirmar o que veio antes.
+        let (received, confirmed): (Result<(), Status>, Result<(), Status>) =
+            tokio::join!(receive, confirm);
+        confirmed.and(received)
     }
 
     /// Manda os lotes que `make` produz, um por um, numa linha própria. O canal é

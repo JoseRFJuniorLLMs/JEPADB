@@ -4,31 +4,33 @@ use crate::api::{self, Append, Hash, OpenTrajectory, RegisterBundle, RegisterEpo
 use crate::arrow::Shape;
 use crate::windows::{Content, WindowRow, WindowSchema};
 use jepa_catalog::{
-    Actor, Annotation, Draft, EpochCheck, EpochState, Event, Health, Metrics, Reason, Reasons,
-    Signal, SignalKey, Snapshot, SourceSpec, StepRange, TrackKey, TrajectorySpec,
+    Actor, Annotation, EpochCheck, EpochState, Event, Health, Metrics, Reason, Reasons, Signal,
+    SignalKey, Snapshot, SourceSpec, StepRange, TrackKey, TrajectorySpec,
 };
 use jepa_engine::{Engine, VerifyReport};
-use jepa_format::{Block, BlockBuilder, BlockSpec};
 use jepa_ingest::watchdog::{check_reference, set_health, WatchdogStatus, WatchdogWorker};
-use jepa_ingest::{Committed, NewBlock, Store, Watchdog, WatchdogConfig};
+use jepa_ingest::{
+    Ack, Ingest, IngestConfig, IngestWorker, Ticket, TrackSpec, TrackWriter, Watchdog,
+    WatchdogConfig, Writer,
+};
 use jepa_replay::{Batch, Delivery, ReplayPolicy, ReplayTable, Seed, SpaceKey, WindowRef};
-use jepa_types::limits::MAX_BLOCKS_PER_COMMIT;
 use jepa_types::{
-    BlockCipher, BlockReader, BlockRef, Env, EpochId, Error, EventLog, LogRecord, Lsn, Result,
-    Role, StepData, StepInput, TrajectoryId, Want,
+    BlockReader, Env, EpochId, Error, EventLog, LogRecord, Lsn, Result, Role, StepData, StepInput,
+    TrajectoryId, Want,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Parâmetros do banco servido.
 #[derive(Debug, Clone)]
 pub struct DbOptions {
-    /// Passos por bloco quando o cliente manda muitos de uma vez.
-    pub block_steps: usize,
+    pub ingest: IngestConfig,
+    /// Com a fila cheia, quanto segurar o cliente antes de lhe dizer que espere.
+    pub busy_wait: Duration,
     /// Passos em um pedido de leitura, e em um lote de treino.
     pub max_read_steps: u32,
     /// Lotes de treino anotados no log de uma vez.
@@ -38,70 +40,28 @@ pub struct DbOptions {
     /// Tabelas de sorteio guardadas entre um pedido e outro.
     pub tables_kept: usize,
     pub watchdog: WatchdogConfig,
-    /// Descanso do vigia entre duas rondas. `None`: ninguém o liga aqui.
-    pub watchdog_pause: Option<Duration>,
+    /// Descanso do vigia entre duas rondas.
+    pub watchdog_pause: Duration,
+    /// Entrada e vigia em linhas próprias. Sem isto, quem chama confirma a própria
+    /// gravação e faz as rondas: serve para os testes, que precisam da mesma ordem
+    /// de operações toda vez.
+    pub background: bool,
 }
 
 impl Default for DbOptions {
     fn default() -> Self {
         Self {
-            block_steps: 16,
+            ingest: IngestConfig::default(),
+            busy_wait: Duration::from_secs(1),
             max_read_steps: 65_536,
             deliveries_per_record: 64,
             read_threads: std::thread::available_parallelism().map_or(4, |n| n.get().min(16)),
             tables_kept: 4,
             watchdog: WatchdogConfig::default(),
-            watchdog_pause: Some(Duration::from_millis(500)),
+            watchdog_pause: Duration::from_millis(500),
+            background: true,
         }
     }
-}
-
-/// O motor, visto pelo vigia.
-#[derive(Debug)]
-struct Shared(Engine);
-
-impl BlockReader for Shared {
-    fn read_steps(&self, block: &BlockRef, steps: Range<u32>, want: Want) -> Result<Vec<StepData>> {
-        self.0.read_steps(block, steps, want)
-    }
-}
-
-impl Store for Shared {
-    fn snapshot(&self) -> Arc<Snapshot> {
-        self.0.snapshot()
-    }
-
-    fn update(&self, change: jepa_ingest::store::Change<'_>) -> Result<()> {
-        self.0.update(|d: &mut Draft| change(d))
-    }
-
-    fn commit(&self, blocks: Vec<NewBlock>) -> Vec<Result<Committed>> {
-        let blocks = blocks.into_iter().map(|b| jepa_engine::NewBlock {
-            block: b.block,
-            writer_token: b.writer_token,
-        });
-        let done = self.0.commit(blocks.collect());
-        done.into_iter()
-            .map(|r| {
-                r.map(|c| Committed {
-                    lsn: c.lsn,
-                    block: c.block,
-                })
-            })
-            .collect()
-    }
-
-    fn cipher(&self, t: TrajectoryId) -> Result<Option<Arc<dyn BlockCipher>>> {
-        self.0.cipher(t)
-    }
-}
-
-/// Até onde uma gravação está garantida no disco.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ack {
-    /// O primeiro passo que ainda não chegou.
-    pub next_step: u32,
-    pub lsn: Lsn,
 }
 
 /// O que identifica uma tabela de sorteio.
@@ -116,7 +76,11 @@ struct TableKey {
 /// O banco aberto, com o vigia ao lado.
 #[derive(Debug)]
 pub struct Database {
-    shared: Arc<Shared>,
+    engine: Arc<Engine>,
+    ingest: Arc<Ingest>,
+    ingest_worker: Option<IngestWorker>,
+    /// Quem grava cada trajetória agora.
+    writers: Mutex<BTreeMap<TrajectoryId, Writer>>,
     env: Env,
     watchdog: Arc<Watchdog>,
     worker: Option<WatchdogWorker>,
@@ -134,17 +98,23 @@ impl Database {
         options: DbOptions,
     ) -> Result<(Self, jepa_engine::OpenReport)> {
         let (engine, report) = Engine::open(env.clone(), dir, engine)?;
-        let shared = Arc::new(Shared(engine));
+        let engine = Arc::new(engine);
+        let ingest = Ingest::new(engine.clone(), env.clone(), options.ingest.clone())?;
         let watchdog = Arc::new(Watchdog::new(options.watchdog.clone(), env.clock.clone()));
-        let worker = match options.watchdog_pause {
-            None => None,
-            Some(pause) => Some(
-                WatchdogWorker::start(watchdog.clone(), shared.clone(), pause)
-                    .map_err(|e| Error::io("ligar o vigia", &e))?,
-            ),
-        };
+        let (mut worker, mut ingest_worker) = (None, None);
+        if options.background {
+            let started = |what: &str, e| Error::io(format!("ligar {what}"), &e);
+            let w = WatchdogWorker::start(watchdog.clone(), engine.clone(), options.watchdog_pause)
+                .map_err(|e| started("o vigia", e))?;
+            worker = Some(w);
+            let i = IngestWorker::start(ingest.clone()).map_err(|e| started("a entrada", e))?;
+            ingest_worker = Some(i);
+        }
         let db = Self {
-            shared,
+            engine,
+            ingest,
+            ingest_worker,
+            writers: Mutex::default(),
             env,
             watchdog,
             worker,
@@ -156,28 +126,40 @@ impl Database {
     }
 
     pub fn engine(&self) -> &Engine {
-        &self.shared.0
+        &self.engine
     }
 
     pub fn options(&self) -> &DbOptions {
         &self.options
     }
 
-    /// Para o vigia e fecha o banco. Se alguém ainda o usa, só grava o
-    /// *checkpoint*: sair sem fechar não perde nada.
+    /// Confirma o que está na fila, para o vigia e fecha o banco. Se alguém ainda o
+    /// usa, só grava o *checkpoint*: sair sem fechar não perde nada do que foi
+    /// confirmado.
     pub fn close(mut self) -> Result<()> {
+        match self.ingest_worker.take() {
+            Some(w) => w.close(),
+            None => self.ingest.close(),
+        }
         if let Some(w) = self.worker.take() {
             w.join();
         }
-        match Arc::try_unwrap(self.shared) {
-            Ok(s) => s.0.close(),
-            Err(s) => s.0.checkpoint(),
+        let Self {
+            engine,
+            ingest,
+            writers,
+            ..
+        } = self;
+        drop((writers, ingest));
+        match Arc::try_unwrap(engine) {
+            Ok(e) => e.close(),
+            Err(e) => e.checkpoint(),
         }
     }
 
     /// Uma ronda do vigia agora.
     pub fn patrol(&self) -> Result<jepa_ingest::WatchdogReport> {
-        self.watchdog.run_once(&*self.shared)
+        self.watchdog.run_once(&*self.engine)
     }
 
     fn space(&self, s: &Snapshot, epoch: u32, role: Option<&str>) -> Result<SpaceKey> {
@@ -252,20 +234,22 @@ impl Database {
     /// Abre a trajetória, ou acha a que já existe, e assume a escrita nela.
     pub fn open_trajectory(&self, o: &OpenTrajectory) -> Result<Value> {
         let (origin, media) = (o.origin()?, o.media()?);
-        let (id, token) = self.engine().update(|d| {
+        let id = self.engine().update(|d| {
             let source = d.source(&SourceSpec {
                 name: o.source.clone(),
                 domain: o.domain.clone(),
                 without_people: o.without_people,
             })?;
-            let t = d.trajectory(&TrajectorySpec {
+            d.trajectory(&TrajectorySpec {
                 source,
                 key: o.key.clone(),
                 origin,
                 media: media.clone(),
-            })?;
-            Ok((t, d.writer(t)?))
+            })
         })?;
+        let writer = self.ingest.writer(id)?;
+        let token = writer.token();
+        lock(&self.writers).insert(id, writer);
         let s = self.engine().snapshot();
         // Quem retoma precisa saber até onde foi, em cada espaço.
         let tracks: Vec<Value> = s
@@ -299,6 +283,7 @@ impl Database {
             }
             d.push(Event::TrajectoryClosed { trajectory: id })
         })?;
+        lock(&self.writers).remove(&id);
         Ok(json!({"trajectory": o.trajectory, "closed": true}))
     }
 
@@ -315,7 +300,7 @@ impl Database {
             end: o.to,
         };
         set_health(
-            &*self.shared,
+            &*self.engine,
             &*self.env.clock,
             vec![range],
             to,
@@ -337,17 +322,49 @@ impl Database {
         ))
     }
 
-    /// Grava passos seguidos. Volta quando estão no disco.
+    /// Abre uma trilha para gravar a partir do passo `first`.
+    pub fn open_track(&self, o: &Append, shape: &Shape, first: u32) -> Result<TrackWriter> {
+        let s = self.engine().snapshot();
+        let space = self.space(&s, o.epoch, o.role.as_deref())?;
+        let id = TrajectoryId(o.trajectory);
+        let current = s.trajectory_or(id)?.writer_token;
+        if current != o.writer_token {
+            return Err(Error::Fenced {
+                trajectory: id,
+                token: o.writer_token,
+                current,
+            });
+        }
+        let writer = lock(&self.writers).get(&id).cloned().ok_or_else(|| {
+            Error::NotFound(format!(
+                "a trajetória {id} não está aberta neste servidor, que reiniciou; abra-a de novo"
+            ))
+        })?;
+        let spec = TrackSpec {
+            bundle: jepa_types::BundleId(o.bundle),
+            action_dim: small("ação", shape.action)?,
+            proprio_dim: small("estado do corpo", shape.proprio)?,
+            non_finite: o.non_finite(),
+            start: Some(first),
+            ..TrackSpec::new(space.epoch, space.role, o.weights_sha256.0)
+        };
+        match writer.track(&spec) {
+            // A conexão anterior caiu e o que ela mandou ainda está na fila.
+            Err(Error::Conflict(_)) => {
+                self.ingest.flush();
+                writer.track(&spec)
+            }
+            r => r,
+        }
+    }
+
+    /// Põe passos seguidos na fila. Com ela cheia, espera um pouco e então diz que
+    /// o cliente espere: nada do pedido fica gravado pela metade.
     ///
     /// Passo que já existe com o mesmo conteúdo é aceito de novo; com outro, é
     /// `JEPA_E_CONFLICT`. É o que deixa o cliente reenviar sem medo depois de
     /// perder a conexão.
-    pub fn append(
-        &self,
-        o: &Append,
-        shape: &Shape,
-        mut steps: Vec<(u32, StepInput)>,
-    ) -> Result<Ack> {
+    pub fn submit(&self, track: &TrackWriter, steps: Vec<(u32, StepInput)>) -> Result<Ticket> {
         let Some(&(first, _)) = steps.first() else {
             return Err(Error::Invalid("gravação sem nenhum passo".into()));
         };
@@ -359,128 +376,28 @@ impl Database {
                 )));
             }
         }
-        let s = self.engine().snapshot();
-        let space = self.space(&s, o.epoch, o.role.as_deref())?;
-        let trajectory = TrajectoryId(o.trajectory);
-        let key = track(space, trajectory);
-        // Recusado aqui o que o catálogo recusaria, antes de gravar bloco à toa.
-        let t = s.trajectory_or(trajectory)?;
-        if t.writer_token != o.writer_token {
-            return Err(Error::Fenced {
-                trajectory,
-                token: o.writer_token,
-                current: t.writer_token,
-            });
-        }
-        let spec = &s.writable(space.epoch, space.role)?.spec;
-        let base = BlockSpec {
-            trajectory,
-            bundle: jepa_types::BundleId(o.bundle),
-            action_dim: small("ação", shape.action)?,
-            proprio_dim: small("estado do corpo", shape.proprio)?,
-            non_finite: o.non_finite(),
-            ..BlockSpec::new(space.epoch, spec, space.role)
-        };
-        let end = match s.track(&key) {
-            Some(t) if first < t.first => {
-                return Err(Error::Conflict(format!(
-                    "{key} começa no passo {}, e veio o {first}",
-                    t.first
-                )))
-            }
-            Some(t) => t.end,
-            None => first,
-        };
-        if first > end {
-            return Err(Error::Invalid(format!(
-                "falta do passo {end} ao {}",
-                first - 1
-            )));
-        }
-        let repeated = ((end - first) as usize).min(steps.len());
-        let fresh = steps.split_off(repeated);
-        self.same_as_stored(&s, key, &base, &steps)?;
-
-        let mut ack = Ack {
-            next_step: end,
-            lsn: s.lsn(),
-        };
-        if fresh.is_empty() {
-            return Ok(ack);
-        }
-        let cipher = self.engine().cipher(trajectory)?;
-        let mut gap_before = end > 0 && !s.gaps_in(key, end - 1..end).is_empty();
-        let mut blocks = Vec::new();
-        for chunk in fresh.chunks(self.options.block_steps.max(1)) {
-            let mut b = BlockBuilder::new(BlockSpec {
-                block: jepa_types::BlockId::new(
-                    self.env.clock.wall_us(),
-                    self.env
-                        .random()
-                        .map_err(|e| Error::io("sortear o número do bloco", &e))?,
-                ),
-                first_step: chunk[0].0,
-                gap_before,
-                ..base
-            })?;
-            for (_, step) in chunk {
-                b.push(step)?;
-            }
-            let block = match &cipher {
-                None => b.finish()?,
-                Some(c) => b.finish_sealed(&**c, &*self.env.entropy)?,
-            };
-            let last = block.header().end_step() as u32 - 1;
-            gap_before = block.gaps().last().is_some_and(|g| g.end == last + 1);
-            blocks.push(jepa_engine::NewBlock {
-                block,
-                writer_token: o.writer_token,
-            });
-        }
-        while !blocks.is_empty() {
-            let rest = blocks.split_off(blocks.len().min(MAX_BLOCKS_PER_COMMIT));
-            for done in self.engine().commit(std::mem::replace(&mut blocks, rest)) {
-                let done = done?;
-                ack = Ack {
-                    next_step: done.block.steps().end,
-                    lsn: done.lsn,
-                };
+        let steps: Vec<StepInput> = steps.into_iter().map(|(_, s)| s).collect();
+        let since = Instant::now();
+        loop {
+            match track.submit(first, &steps) {
+                Err(Error::Busy { retry_after_ms }) if since.elapsed() < self.options.busy_wait => {
+                    std::thread::sleep(Duration::from_millis(retry_after_ms.clamp(1, 50)));
+                }
+                r => return r,
             }
         }
-        Ok(ack)
     }
 
-    /// Compara o que foi reenviado com o que está gravado. O reenviado passa antes
-    /// pelo mesmo caminho de um bloco novo: o resumo calculado e o *patch* com NaN
-    /// que virou ausente ficam iguais dos dois lados.
-    fn same_as_stored(
-        &self,
-        s: &Snapshot,
-        key: TrackKey,
-        base: &BlockSpec,
-        steps: &[(u32, StepInput)],
-    ) -> Result<()> {
-        for chunk in steps.chunks(self.options.block_steps.max(1)) {
-            let first = chunk[0].0;
-            let mut b = BlockBuilder::new(BlockSpec {
-                first_step: first,
-                ..*base
-            })?;
-            for (_, step) in chunk {
-                b.push(step)?;
-            }
-            let sent = Block::open(b.finish()?.bytes().to_vec(), None)?;
-            let stored = self.steps(s, key, first..first + chunk.len() as u32, Want::ALL)?;
-            for (i, old) in stored.iter().enumerate() {
-                if sent.step_data(i, Want::ALL)? != *old {
-                    return Err(Error::Conflict(format!(
-                        "o passo {} de {key} já está gravado com outro conteúdo",
-                        old.step_index
-                    )));
-                }
+    /// Espera uma gravação chegar ao disco.
+    pub fn wait(&self, t: &Ticket) -> Result<Ack> {
+        if self.ingest_worker.is_none() {
+            self.ingest.flush();
+        }
+        loop {
+            if let Some(done) = t.wait(Duration::from_secs(1)) {
+                return done;
             }
         }
-        Ok(())
     }
 
     /// Medidas que o treinador ou o crítico mandou, por passo.
@@ -540,7 +457,7 @@ impl Database {
                 break;
             }
             at = part.end;
-            out.extend(self.shared.read_steps(&e.block, part, want)?);
+            out.extend(self.engine.read_steps(&e.block, part, want)?);
         }
         if at != steps.end {
             s.trajectory_or(key.trajectory)?;
@@ -615,7 +532,7 @@ impl Database {
         };
         let (mut action, mut proprio) = (0, 0);
         for e in s.blocks_in(key, 0..u32::MAX).take(LOOK) {
-            for d in self.shared.read_steps(&e.block, e.block.steps(), want)? {
+            for d in self.engine.read_steps(&e.block, e.block.steps(), want)? {
                 action = action.max(d.action_in.map_or(0, |a| a.len()));
                 proprio = proprio.max(d.proprio.map_or(0, |p| p.len()));
             }
@@ -913,6 +830,7 @@ impl Database {
                 }
             }
         }
+        let queue = self.ingest.status();
         let bytes: u64 = s.shards().map(|(_, x)| x.bytes).sum();
         let watchdog = self.worker.as_ref().map(|w| {
             let WatchdogStatus {
@@ -940,6 +858,12 @@ impl Database {
             "blocks": s.blocks().count(),
             "block_bytes": bytes,
             "watchdog": watchdog,
+            "queue": {
+                "bytes": queue.queued_bytes,
+                "max_bytes": queue.max_bytes,
+                "refused": queue.refused,
+                "failed_steps": queue.failed_steps,
+            },
         })
     }
 }

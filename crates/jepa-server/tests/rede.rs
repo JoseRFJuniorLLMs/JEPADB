@@ -11,6 +11,7 @@ use arrow_flight::error::FlightError;
 use arrow_flight::{Action, FlightClient, FlightDescriptor, Ticket};
 use comum::*;
 use futures::{StreamExt, TryStreamExt};
+use jepa_ingest::IngestConfig;
 use jepa_server::arrow::{step_schema, steps_to_batch, Shape};
 use jepa_server::auth::{Auth, TOKEN_FILE};
 use jepa_server::db::{Database, DbOptions};
@@ -34,10 +35,15 @@ struct Running {
 }
 
 async fn start(options: ServerOptions) -> Running {
+    start_with(options, IngestConfig::default()).await
+}
+
+async fn start_with(options: ServerOptions, ingest: IngestConfig) -> Running {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::os();
     let db = DbOptions {
-        watchdog_pause: None,
+        ingest,
+        busy_wait: Duration::from_millis(50),
         ..DbOptions::default()
     };
     let (db, _) = Database::open(env.clone(), dir.path(), Default::default(), db).unwrap();
@@ -185,6 +191,7 @@ async fn fill(c: &mut FlightClient, dtype: Dtype) -> (u64, u64) {
     let order = json!({
         "op": "append", "epoch": epoch,
         "trajectory": t["trajectory"], "writer_token": t["writer_token"],
+        "weights_sha256": "a".repeat(64),
     });
     let acks = put(c, order, parts).await.unwrap();
     assert_eq!(acks.last().unwrap()["next_step"], STEPS);
@@ -451,6 +458,52 @@ async fn medidas_conferencia_e_situacao_pela_rede() {
     assert_eq!(db.status()["steps"], STEPS);
 }
 
+/// Com a fila cheia o servidor diz que se espere, e o que não foi confirmado se
+/// manda de novo: todos os passos chegam, uma vez cada.
+#[tokio::test(flavor = "multi_thread")]
+async fn jepa_0009_r4_fila_cheia_avisa_e_nada_se_perde() {
+    // Cabem uns poucos passos, e cada grupo demora a sair.
+    let tiny = IngestConfig {
+        queue_max_bytes: 1500,
+        commit_interval_ms: 120,
+        ..IngestConfig::default()
+    };
+    let s = start_with(ServerOptions::default(), tiny).await;
+    let mut c = s.client().await;
+    let e = epoch(&s.db, "a", "f16").unwrap();
+    let t = json!({"source": "cam", "key": "t0", "without_people": true});
+    let t = action(&mut c, "open_trajectory", t).await.unwrap();
+    let order = json!({
+        "op": "append", "epoch": e, "trajectory": t["trajectory"],
+        "writer_token": t["writer_token"], "weights_sha256": "a".repeat(64),
+    });
+    let steps = inputs(&world(1), 0, Dtype::F16);
+    let (mut next, mut busy) = (0, 0);
+    while next < steps.len() {
+        let parts = steps[next..].chunks(3);
+        let parts = parts.map(|p| encode(&shape(Dtype::F16), p)).collect();
+        match put(&mut c, order.clone(), parts).await {
+            Ok(acks) => next = acks.last().unwrap()["next_step"].as_u64().unwrap() as usize,
+            Err(e) => {
+                let text = e.to_string();
+                assert_eq!(code(e), "JEPA_E_BUSY");
+                assert!(text.contains(" ms"), "{text}");
+                busy += 1;
+                // Quem perdeu as respostas pergunta até onde foi.
+                let st = s.db.engine().snapshot();
+                next = st.trajectories().next().unwrap().next_step as usize;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+    assert!(busy > 0, "a fila nunca encheu: o teste não exercitou nada");
+    let read = json!({"op": "read", "epoch": e, "trajectory": t["trajectory"], "from": 0});
+    let (_, all) = get(&mut c, read).await.unwrap();
+    let sent = encode(&shape(Dtype::F16), &steps);
+    assert_eq!(&all[0]["step_index"], &sent["step_index"]);
+    assert_eq!(&all[0]["action_in"], &sent["action_in"]);
+}
+
 /// A época passa pelo conjunto de referência mandado como lote Arrow: uma saída
 /// que varia é aprovada, e uma colapsada é reprovada e não recebe dado.
 #[tokio::test(flavor = "multi_thread")]
@@ -495,6 +548,7 @@ async fn epoca_conferida_pelo_conjunto_de_referencia() {
     let t = action(&mut c, "open_trajectory", t).await.unwrap();
     let order = json!({
         "op": "append", "epoch": 2, "trajectory": 1, "writer_token": t["writer_token"],
+        "weights_sha256": "b".repeat(64),
     });
     assert_eq!(
         code(put(&mut c, order, b).await.unwrap_err()),

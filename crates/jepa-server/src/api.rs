@@ -320,6 +320,9 @@ pub struct Append {
     pub epoch: u32,
     #[serde(default)]
     pub role: Option<String>,
+    /// O *hash* dos pesos em uso agora. Vetor do modelo errado tem a mesma forma,
+    /// e só assim se percebe.
+    pub weights_sha256: Hash,
     #[serde(default)]
     pub bundle: u32,
     #[serde(default)]
@@ -327,10 +330,6 @@ pub struct Append {
 }
 
 impl Append {
-    pub fn bundle(&self) -> BundleId {
-        BundleId(self.bundle)
-    }
-
     pub fn non_finite(&self) -> NonFinite {
         if self.mark_non_finite_absent {
             NonFinite::MarkAbsent

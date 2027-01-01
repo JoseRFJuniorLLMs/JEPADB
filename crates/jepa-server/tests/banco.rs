@@ -160,11 +160,8 @@ fn reenvio_com_nan_marcado_como_ausente() {
     let mut steps = inputs(&world(1), 0, Dtype::F32);
     steps[3].1.patches[..4].copy_from_slice(&f32::NAN.to_le_bytes());
     let send = |mark: bool| {
-        let o = order(json!({
-            "trajectory": t.0, "writer_token": t.1, "epoch": e, "mark_non_finite_absent": mark,
-        }));
-        let shape = db.shape(e, jepa_testkit::ACTION_DIM, 0).unwrap();
-        db.append(&o, &shape, steps[..5].to_vec())
+        let o = append_order(&db, e, t, json!({"mark_non_finite_absent": mark}));
+        append_with(&db, &o, &steps[..5])
     };
     assert_eq!(send(false).unwrap_err().code(), "JEPA_E_NON_FINITE");
     let ack = send(true).unwrap();
@@ -299,6 +296,19 @@ fn jepa_0009_r13_a_epoca_e_o_hash_dos_pesos() {
     assert!(e.to_string().contains("conjunto de referência"), "{e}");
     assert_eq!(epoch(&db, "a", "f16").unwrap(), id);
     assert_ne!(epoch(&db, "b", "f16").unwrap(), id);
+}
+
+/// Vetor do modelo errado tem a mesma forma. Só o *hash* dos pesos o denuncia.
+#[test]
+fn pesos_de_outro_modelo_sao_recusados() {
+    let (_m, db) = machine(9);
+    let e = epoch(&db, "a", "f16").unwrap();
+    let t = trajectory(&db, 0).unwrap();
+    let steps = inputs(&world(1), 0, Dtype::F16);
+    let o = append_order(&db, e, t, json!({"weights_sha256": "b".repeat(64)}));
+    let why = append_with(&db, &o, &steps).unwrap_err();
+    assert_eq!(why.code(), "JEPA_E_SPACE_MISMATCH");
+    append(&db, e, t, &steps).unwrap();
 }
 
 /// As medidas do treinador entram por passo e passam a guiar o sorteio.

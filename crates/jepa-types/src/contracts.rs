@@ -3,7 +3,7 @@
 //! ```text
 //! jepa-types ─┬─ jepa-wal      EventLog, BlockCipher
 //!             ├─ jepa-format   bytes do bloco e do shard
-//!             ├─ jepa-storage  BlockStore
+//!             ├─ jepa-storage  arquivos de blocos
 //!             └─ jepa-catalog  eventos e retrato
 //!                     └─ jepa-engine   junta tudo: ordem da escrita,
 //!                          │           recuperação, BlockReader, verify
@@ -58,14 +58,8 @@ pub trait EventLog: Send + Sync + Debug {
     fn read_from(&self, from: Lsn, f: &mut dyn FnMut(LogRecord<'_>) -> Result<()>) -> Result<()>;
 }
 
-/// Um arquivo de blocos tem uma época e um papel só.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ShardKey {
-    pub epoch: EpochId,
-    pub role: Role,
-}
-
-/// Onde um bloco está.
+/// Onde um bloco está e como saber que é ele. O `jepa-storage` só devolve um
+/// destes depois do `fsync`: quem tem um `BlockAddr` tem o bloco no disco.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockAddr {
     pub shard: ShardId,
@@ -73,6 +67,9 @@ pub struct BlockAddr {
     pub offset: u64,
     /// Cabeçalho mais corpo, sem o preenchimento até o próximo bloco.
     pub len: u64,
+    pub block: BlockId,
+    /// BLAKE3 do cabeçalho mais o corpo, como gravados.
+    pub hash: [u8; 32],
 }
 
 /// O que o log guarda de cada bloco: basta para achar, conferir e filtrar sem
@@ -90,23 +87,22 @@ pub struct BlockRef {
     pub gap_steps: u16,
     pub min_ts_capture_us: i64,
     pub max_ts_capture_us: i64,
-    pub block_id: BlockId,
-    /// BLAKE3 do cabeçalho mais o corpo, como gravados.
-    pub hash: [u8; 32],
 }
 
 impl BlockRef {
     /// Bytes de um `BlockRef` codificado.
-    pub const ENCODED_LEN: usize = 24 + 8 + 4 + 1 + 4 + 4 + 2 + 2 + 8 + 8 + 16 + 32;
+    pub const ENCODED_LEN: usize = 16 + 8 + 8 + 16 + 32 + 8 + 4 + 1 + 4 + 4 + 2 + 2 + 8 + 8;
 
     pub fn steps(&self) -> Range<u32> {
         self.first_step..self.first_step + self.step_count as u32
     }
 
     pub fn encode(&self, e: &mut Enc) {
-        e.u64(self.addr.shard.0)
+        e.raw(&self.addr.shard.0)
             .u64(self.addr.offset)
             .u64(self.addr.len)
+            .raw(&self.addr.block.0)
+            .raw(&self.addr.hash)
             .u64(self.trajectory.0)
             .u32(self.epoch.0)
             .u8(self.role.code())
@@ -115,17 +111,17 @@ impl BlockRef {
             .u16(self.step_count)
             .u16(self.gap_steps)
             .i64(self.min_ts_capture_us)
-            .i64(self.max_ts_capture_us)
-            .raw(&self.block_id.0)
-            .raw(&self.hash);
+            .i64(self.max_ts_capture_us);
     }
 
     pub fn decode(d: &mut Dec<'_>) -> Result<Self> {
         Ok(Self {
             addr: BlockAddr {
-                shard: ShardId(d.u64()?),
+                shard: ShardId(d.array()?),
                 offset: d.u64()?,
                 len: d.u64()?,
+                block: BlockId(d.array()?),
+                hash: d.array()?,
             },
             trajectory: TrajectoryId(d.u64()?),
             epoch: EpochId(d.u32()?),
@@ -136,29 +132,8 @@ impl BlockRef {
             gap_steps: d.u16()?,
             min_ts_capture_us: d.i64()?,
             max_ts_capture_us: d.i64()?,
-            block_id: BlockId(d.array()?),
-            hash: d.array()?,
         })
     }
-}
-
-/// Os arquivos de blocos. Implementado por `jepa-storage`.
-///
-/// Não decide o que existe: grava onde mandam e lê o que pedem. Um endereço que
-/// o log não nomeou é lixo, e some na próxima abertura.
-pub trait BlockStore: Send + Sync + Debug {
-    /// Acrescenta ao arquivo aberto de `key`, criando outro se não houver ou se
-    /// o aberto já passou do tamanho alvo. Não espera o disco. Uma falha no meio
-    /// não deixa nada que atrapalhe a escrita seguinte.
-    fn append(&self, key: ShardKey, bytes: &[u8]) -> Result<BlockAddr>;
-
-    /// Volta quando o que foi acrescentado a estes arquivos está no disco,
-    /// inclusive o nome de um arquivo recém-criado. Um erro daqui é definitivo:
-    /// a instância não aceita mais escrita.
-    fn sync(&self, shards: &[ShardId]) -> Result<()>;
-
-    /// Lê `len` bytes a partir de `pos` **dentro do bloco**.
-    fn read(&self, addr: &BlockAddr, pos: u64, len: usize) -> Result<Vec<u8>>;
 }
 
 /// A cifra do corpo de um bloco, com a chave de uma trajetória. Implementada por
@@ -214,9 +189,11 @@ mod tests {
     fn block_ref_vai_e_volta() {
         let b = BlockRef {
             addr: BlockAddr {
-                shard: ShardId(3),
+                shard: ShardId([3; 16]),
                 offset: 8192,
                 len: 99,
+                block: BlockId::new(1_700_000_000_000_000, [1; 10]),
+                hash: [4; 32],
             },
             trajectory: TrajectoryId(7),
             epoch: EpochId(2),
@@ -227,8 +204,6 @@ mod tests {
             gap_steps: 1,
             min_ts_capture_us: -5,
             max_ts_capture_us: 9,
-            block_id: BlockId::new(1_700_000_000_000_000, [1; 10]),
-            hash: [4; 32],
         };
         let mut e = Enc::new();
         b.encode(&mut e);

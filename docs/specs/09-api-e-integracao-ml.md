@@ -172,7 +172,7 @@ PyTorch: `jepadb.torch.Replay` é um `IterableDataset`, com um pedaço da sequê
 
 O simples funciona sozinho, e o perigoso não abre sem querer.
 
-- Ao criar o banco, o servidor sorteia uma senha de acesso e a grava em `dados/token`, que só o dono do processo lê. Enquanto está no ar, grava também `dados/endpoint`, uma linha com o endereço (`grpc://127.0.0.1:7432`). O cliente na mesma máquina acha os dois pela pasta; ninguém digita nada.
+- Ao criar o banco, o servidor sorteia uma senha de acesso e a grava em `dados/token`, que só o dono do processo lê. Enquanto está no ar, grava também `dados/endpoint`, uma linha com o endereço (`grpc://127.0.0.1:7432`; com certificado, `grpc+tls://`). O cliente na mesma máquina acha os dois pela pasta; ninguém digita nada.
 - O servidor só escuta em `127.0.0.1`. Para escutar fora, exige certificado TLS; sem ele, não sobe.
 - No MVP há **uma** senha, com acesso a tudo. Usuários e permissões ficam para a SPEC-015.
 

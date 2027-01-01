@@ -122,6 +122,29 @@ São **metas**, não resultados. Máquina de referência: 8 núcleos, 32 GB de R
 
 Baselines obrigatórios: arquivo cru com `mmap`, Arrow IPC e LanceDB. Se o arquivo cru com um índice simples empatar, isso é dito.
 
+### Contra o que as equipes usam hoje
+
+O concorrente de verdade não é outro banco: é a tubulação de arquivos. O dono pediu esta comparação em 01/01/2027.
+
+| Caminho | O que faz a cada época de treino |
+|---|---|
+| **V1. Vídeo de novo** | Abre o MP4, decodifica, recorta, alinha com a ação do Parquet e passa pelo *encoder* congelado |
+| **V2. MP4 com Parquet**, *encoder* fora da conta | Como V1, sem o *encoder*: mostra só o custo de decodificar e alinhar |
+| **F1. WebDataset** | Lê latentes prontos de `.tar`, em sequência, com embaralhamento por memória |
+| **F2. HDF5** | Lê janelas de latentes prontos, ao acaso |
+| **F3. Arquivo cru com `mmap`** | Idem, com um índice de trajetórias em `numpy` |
+| **J. JEPADB** | Recebe janelas por Flight, com peso e filtro de saúde |
+
+Regras da medida:
+
+1. **Mesmos dados, mesma janela, mesma máquina, mesma ordem de sorteio** onde o formato permitir. Onde não permitir, como no WebDataset, isso é dito.
+2. **O custo de gerar e guardar os latentes entra na conta** de F1, F2, F3 e J: tempo de *encoder*, bytes em disco contra os do vídeo, e em quantas épocas o gasto se paga em relação a V1. Latente costuma ocupar mais que o vídeo ([SPEC-000](00-visao-e-principios.md)).
+3. Medir janelas por segundo, tempo até o primeiro lote, CPU, memória e bytes lidos, com cache frio e quente.
+4. Medir também o que o arquivo não faz sozinho, com o tempo do script que o substitui: sortear por surpresa, tirar trecho ruim, acrescentar dado durante o treino.
+5. **Se um arquivo empatar ou ganhar, isso vai no relatório com o mesmo destaque.** F3 deve ser difícil de bater em leitura pura: ele não confere *checksum*, não filtra e não passa por rede.
+
+V1 depende de *encoder* e vídeo com licença conferida ([JEPA-0010-R5](#requisitos)). Até lá, mede-se V2 com vídeo gerado por nós, e o tempo de *encoder* fica como parâmetro da conta, não como medida.
+
 ## Matriz de falhas
 
 | Onde derrubar | O que se espera |

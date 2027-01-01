@@ -17,6 +17,7 @@ jepa-wal = { path = "crates/jepa-wal" }
 jepa-catalog = { path = "crates/jepa-catalog" }
 jepa-storage = { path = "crates/jepa-storage" }
 jepa-engine = { path = "crates/jepa-engine" }
+jepa-index-vector = { path = "crates/jepa-index-vector" }
 jepa-ingest = { path = "crates/jepa-ingest" }
 jepa-replay = { path = "crates/jepa-replay" }
 jepa-testkit = { path = "crates/jepa-testkit" }

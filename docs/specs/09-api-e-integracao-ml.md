@@ -38,7 +38,7 @@ O servidor é um processo só, com uma porta [Arrow Flight](../REFERENCIAS.md#ar
 |---|---|
 | `DoAction` | Ordens curtas: registrar época e modelo, abrir e fechar trajetória, situação, conferir, mudar saúde |
 | `DoPut` | Gravar passos; gravar anotações |
-| `DoGet` | Ler passos e receber lotes de replay. A busca entra depois |
+| `DoGet` | Ler passos, receber lotes de replay e buscar estados parecidos |
 
 O primeiro campo de toda ordem é `"v": 1`, a versão da API. Ela não tem relação com a versão do formato em disco.
 
@@ -66,6 +66,7 @@ No `DoAction`, o nome da ordem é o tipo da ação, e o corpo é o JSON. No `DoP
 |---|---|
 | `read` | `trajectory`, `epoch`, `role?`, `from`, `to?`, `patches?`, `precision?` |
 | `replay` | `epoch`, `role?`, `window`, `context`, `batch_size`, `seed`, `first_batch?`, `stride?`, `batches?`, `lsn?`, `policy?`, `omega?`, `beta?`, `signals? {bundle, horizon?, mask_policy?}`, `include_imagined?`, `media_only?`, `patches?`, `precision?`, `run?` |
+| `search` | `epoch`, `role?`, `weights_sha256`, `vector`, `k?` (10), `horizon?` (16), `min_gap?`, `sources?`, `except_trajectories?`, `patches?` (**falso**), `signals? {bundle, horizon?, mask_policy?}`, `precision?`, `diagnostic?` |
 
 `role` só é obrigatório em época com codificadores de contexto e alvo diferentes. Uma época nova só recebe passos depois de `check_epoch` ou `approve_epoch`.
 
@@ -119,6 +120,28 @@ Com `media_only`, no lugar dos tensores vêm `media` e `media_sha256`, e nenhum 
 **A política padrão é `uniform`**, porque nenhuma outra treinou melhor no [experimento de valor](../../experimentos/valor/RESULTADO.md). As outras são `uniform_by_trajectory`, `jepadb` e `surprise_only`.
 
 Passo novo só entra no replay depois que o vigia o avalia. Uma fonte parada é avaliada com o que tem depois de 5 s.
+
+### Buscar
+
+O `search` recebe um vetor de resumo e devolve **uma linha por achado**, do mais parecido para o menos, com os passos que vieram depois dele ([SPEC-012](12-indices.md)):
+
+| Coluna | Tipo Arrow |
+|---|---|
+| `trajectory`, `first_step` | `UInt64`, `UInt32`. O estado achado |
+| `distance` | `Float64`. `1 - cosseno`, ou L2 ao quadrado, conforme `jepadb.metric` |
+| `steps` | `UInt32`. Quantos passos da linha valem, a começar do achado |
+| `stop` | Texto. Por que acabou: `horizon` (veio inteiro), `end` (não há mais passo bom), `gap` (buraco de captura), `unreadable` (o bloco não se leu, e `steps` é 0) |
+| As de tensor do `replay` | Janela de `horizon + 1` passos: o achado e os seguintes. Depois de `steps` é enchimento, com `absent` todo verdadeiro |
+| `surprise`, `uncertainty`, `gain`, `cost` | Lista fixa de `horizon + 1` `Float32`, só com `signals`. NaN: ninguém mediu. O custo de um crítico se anota com `horizon` 0 |
+
+Os metadados dizem quanto confiar: `jepadb.complete` é `false` se algum bloco não se deixou ler para o índice, e pode faltar achado. Vêm também `jepadb.exact`, `jepadb.step_stride` (o índice guarda um passo a cada tantos), `jepadb.scanned`, `jepadb.admitted`, `jepadb.window` e `jepadb.lsn`.
+
+- **`weights_sha256` é obrigatório** pela mesma razão da gravação: o vetor de outro modelo tem a mesma forma, e acharia vizinhos sem sentido.
+- **Sem `min_gap`, vale o `horizon`**: dois achados da mesma trajetória não trazem o mesmo trecho.
+- **Quem decide ao vivo** pede sem `patches`, e tira a própria trajetória com `except_trajectories`.
+- Só aparece o que o vigia aprovou. `diagnostic` mostra o resto.
+- Os achados precisam ter ação do mesmo tamanho. Com robôs diferentes na mesma época, filtre por `sources`.
+- **A primeira busca depois de abrir o banco monta o índice**, e espera por isso. O `status` diz em `search` se ele está pronto, quantos vetores tem e o que não conseguiu ler. Quem não busca não gasta essa memória.
 
 Precisão pedida:
 
@@ -191,6 +214,7 @@ O simples funciona sozinho, e o perigoso não abre sem querer.
 - **JEPA-0009-R11** O cliente Python DEVE funcionar só com `pyarrow` e `numpy`; `torch` e `jax` são opcionais.
 - **JEPA-0009-R12** O comando `verify` DEVE conferir log, catálogo, chaves e todos os blocos sem mudar nada no disco, nem o que a abertura consertaria, e DEVE sair com código diferente de zero se achar defeito.
 - **JEPA-0009-R13** O cliente DEVE conhecer a época pelo *hash* do arquivo de pesos, e NÃO PODE registrar uma época só pelo nome.
+- **JEPA-0009-R14** A busca DEVE recusar vetor de outro modelo, pelo *hash* dos pesos. A resposta DEVE dizer quantos passos de cada linha valem e por que o trecho acabou, e DEVE avisar quando pode faltar achado. Passo que não existe NÃO DEVE parecer dado.
 
 ## Parâmetros
 
@@ -202,6 +226,8 @@ O simples funciona sozinho, e o perigoso não abre sem querer.
 | `server.max_calls` | 64 | Chamadas ao mesmo tempo; acima disso, `JEPA_E_BUSY` |
 | `server.busy_wait_ms` | 1.000 | Com a fila cheia, quanto segurar quem grava antes de responder `JEPA_E_BUSY` |
 | `server.stream_buffer` | 2 lotes | Quanto o servidor prepara antes de o cliente ler |
+
+Os da busca estão na [SPEC-012](12-indices.md).
 
 ## Falhas e recuperação
 

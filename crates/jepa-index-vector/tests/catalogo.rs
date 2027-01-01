@@ -331,7 +331,7 @@ fn jepa_0012_r9_o_trecho_para_onde_o_leitor_nao_pode_ver() {
     let (w, epoch, id) = one();
     let first_gap = |from: u32| (from..60).find(|s| gap(id, *s)).unwrap_or(60);
     let healthy = Allowed::healthy(&w.snap, epoch, Role::Shared, |_| true);
-    let all = Allowed::diagnostic(&w.snap, epoch, Role::Shared);
+    let all = Allowed::diagnostic(&w.snap, epoch, Role::Shared, |_| true);
     let at = |step| StepRef {
         trajectory: id,
         step,
@@ -385,9 +385,9 @@ fn jepa_0012_r5_a_lista_de_permitidos_filtra_e_vale_para_um_retrato() {
     let healthy = Allowed::healthy(&w.snap, epoch, Role::Shared, |_| true);
     let inside = |a: &Allowed| (0..70).filter(|s| a.contains(at(id, *s))).count();
     assert_eq!(inside(&healthy), 55);
-    let all = Allowed::diagnostic(&w.snap, epoch, Role::Shared);
+    let all = Allowed::diagnostic(&w.snap, epoch, Role::Shared, |_| true);
     assert_eq!(inside(&all), 60);
-    assert!(!Allowed::diagnostic(&w.snap, epoch, Role::Target).contains(at(id, 0)));
+    assert!(!Allowed::diagnostic(&w.snap, epoch, Role::Target, |_| true).contains(at(id, 0)));
 
     w.commit(epoch, b, 10, 10).unwrap();
     let r = healthy.follow(&w.snap, &Disk::default(), at(id, 0), 1, Want::ALL);

@@ -8,6 +8,7 @@ use jepa_catalog::{
     SignalKey, Snapshot, SourceSpec, StepRange, TrackKey, TrajectorySpec,
 };
 use jepa_engine::{Engine, VerifyReport};
+use jepa_index_vector::{IndexOptions, VectorIndex};
 use jepa_ingest::watchdog::{check_reference, set_health, WatchdogStatus, WatchdogWorker};
 use jepa_ingest::{
     Ack, Ingest, IngestConfig, IngestWorker, Ticket, TrackSpec, TrackWriter, Watchdog,
@@ -39,6 +40,8 @@ pub struct DbOptions {
     pub read_threads: usize,
     /// Tabelas de sorteio guardadas entre um pedido e outro.
     pub tables_kept: usize,
+    /// Da busca de estados parecidos.
+    pub index: IndexOptions,
     pub watchdog: WatchdogConfig,
     /// Descanso do vigia entre duas rondas.
     pub watchdog_pause: Duration,
@@ -57,6 +60,7 @@ impl Default for DbOptions {
             deliveries_per_record: 64,
             read_threads: std::thread::available_parallelism().map_or(4, |n| n.get().min(16)),
             tables_kept: 4,
+            index: IndexOptions::default(),
             watchdog: WatchdogConfig::default(),
             watchdog_pause: Duration::from_millis(500),
             background: true,
@@ -88,6 +92,10 @@ pub struct Database {
     tables: Mutex<VecDeque<(TableKey, Arc<ReplayTable>)>>,
     /// Tamanho da ação e do estado do corpo de cada espaço, depois de achados.
     extras: Mutex<BTreeMap<SpaceKey, (usize, usize)>>,
+    /// O mesmo, de cada trilha.
+    track_extras: Mutex<BTreeMap<TrackKey, (usize, usize)>>,
+    /// A busca. Vazio até alguém buscar.
+    pub(crate) index: Mutex<VectorIndex>,
 }
 
 impl Database {
@@ -97,6 +105,7 @@ impl Database {
         engine: jepa_engine::Options,
         options: DbOptions,
     ) -> Result<(Self, jepa_engine::OpenReport)> {
+        let index = Mutex::new(VectorIndex::new(options.index)?);
         let (engine, report) = Engine::open(env.clone(), dir, engine)?;
         let engine = Arc::new(engine);
         let ingest = Ingest::new(engine.clone(), env.clone(), options.ingest.clone())?;
@@ -121,6 +130,8 @@ impl Database {
             options,
             tables: Mutex::default(),
             extras: Mutex::default(),
+            track_extras: Mutex::default(),
+            index,
         };
         Ok((db, report))
     }
@@ -162,7 +173,7 @@ impl Database {
         self.watchdog.run_once(&*self.engine)
     }
 
-    fn space(&self, s: &Snapshot, epoch: u32, role: Option<&str>) -> Result<SpaceKey> {
+    pub(crate) fn space(&self, s: &Snapshot, epoch: u32, role: Option<&str>) -> Result<SpaceKey> {
         let e = s.epoch_or(EpochId(epoch))?;
         Ok(SpaceKey {
             epoch: e.id,
@@ -523,15 +534,20 @@ impl Database {
 
     /// Tamanho da ação e do estado do corpo em uma trilha, pelo primeiro passo que
     /// os tem. Olha até alguns blocos: o passo 0 nunca tem ação.
-    fn extras_of(&self, s: &Snapshot, key: TrackKey) -> Result<(usize, usize)> {
+    pub(crate) fn extras_of(&self, s: &Snapshot, key: TrackKey) -> Result<(usize, usize)> {
         const LOOK: usize = 4;
+        if let Some(known) = lock(&self.track_extras).get(&key) {
+            return Ok(*known);
+        }
         let want = Want {
             action: true,
             proprio: true,
             ..Want::default()
         };
         let (mut action, mut proprio) = (0, 0);
+        let mut looked = 0;
         for e in s.blocks_in(key, 0..u32::MAX).take(LOOK) {
+            looked += 1;
             for d in self.engine.read_steps(&e.block, e.block.steps(), want)? {
                 action = action.max(d.action_in.map_or(0, |a| a.len()));
                 proprio = proprio.max(d.proprio.map_or(0, |p| p.len()));
@@ -539,6 +555,10 @@ impl Database {
             if action > 0 {
                 break;
             }
+        }
+        // Trilha curta e sem ação: a ação ainda pode chegar.
+        if action > 0 || looked == LOOK {
+            lock(&self.track_extras).insert(key, (action, proprio));
         }
         Ok((action, proprio))
     }
@@ -790,17 +810,26 @@ impl Database {
             }
             Ok(Content::Steps(steps))
         };
-        let threads = self.options.read_threads.clamp(1, windows.len().max(1));
+        self.in_parallel(windows, read)
+    }
+
+    /// Lê cada item, repartidos entre as linhas de leitura, e devolve na ordem.
+    pub(crate) fn in_parallel<T: Sync, R: Send>(
+        &self,
+        items: &[T],
+        read: impl Fn(&T) -> Result<R> + Sync,
+    ) -> Result<Vec<R>> {
+        let threads = self.options.read_threads.clamp(1, items.len().max(1));
         if threads == 1 {
-            return windows.iter().map(read).collect();
+            return items.iter().map(read).collect();
         }
-        let per_thread = windows.len().div_ceil(threads);
+        let per_thread = items.len().div_ceil(threads);
         std::thread::scope(|scope| {
-            let parts: Vec<_> = windows
+            let parts: Vec<_> = items
                 .chunks(per_thread)
-                .map(|part| scope.spawn(|| part.iter().map(read).collect::<Result<Vec<_>>>()))
+                .map(|part| scope.spawn(|| part.iter().map(&read).collect::<Result<Vec<_>>>()))
                 .collect();
-            let mut out = Vec::with_capacity(windows.len());
+            let mut out = Vec::with_capacity(items.len());
             for p in parts {
                 let part = p
                     .join()
@@ -858,6 +887,7 @@ impl Database {
             "blocks": s.blocks().count(),
             "block_bytes": bytes,
             "watchdog": watchdog,
+            "search": self.index_status(),
             "queue": {
                 "bytes": queue.queued_bytes,
                 "max_bytes": queue.max_bytes,
@@ -970,7 +1000,7 @@ impl EventLog for Until<'_> {
     }
 }
 
-fn track(space: SpaceKey, trajectory: TrajectoryId) -> TrackKey {
+pub(crate) fn track(space: SpaceKey, trajectory: TrajectoryId) -> TrackKey {
     TrackKey {
         epoch: space.epoch,
         role: space.role,
@@ -982,7 +1012,7 @@ fn small(what: &str, n: usize) -> Result<u16> {
     u16::try_from(n).map_err(|_| Error::too_large(what, n as u64, u16::MAX as u64))
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -991,7 +1021,7 @@ pub(crate) fn hex(b: &[u8]) -> String {
 }
 
 /// O que o cliente precisa para dar forma às colunas.
-fn shape_metadata(s: &Shape, grid: (u16, u16)) -> [(String, String); 5] {
+pub(crate) fn shape_metadata(s: &Shape, grid: (u16, u16)) -> [(String, String); 5] {
     [
         ("jepadb.dtype", s.dtype.name().to_owned()),
         ("jepadb.dim", s.dim.to_string()),

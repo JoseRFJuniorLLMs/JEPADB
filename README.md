@@ -97,7 +97,7 @@ What each arrow carries, and what stays outside the database, is in [SPEC-000](d
 | Block files | `jepa-storage` | written; tested with a crash at every disk operation |
 | Engine: joins everything in a single commit point, and verifies all of it | `jepa-engine` | written; tested with a crash at every disk operation and with `kill -9` |
 | Data ingestion and collapse watchdog | `jepa-ingest` | written and tested |
-| Exact search and replay | `jepa-index-vector`, `jepa-replay` | written and tested on the engine; not yet served over the network |
+| Exact search and replay | `jepa-index-vector`, `jepa-replay` | written, tested and served over the network; replay samples uniformly by default, and prioritized sampling is experimental |
 | Server and Python client | `jepa-server` | in progress |
 | Simulated machine that fails on purpose | `jepa-testkit` | written, and used by the tests of the other crates |
 | Codec, approximate index, rollouts | — | waiting for the [value experiment](docs/specs/10-testes-e-roadmap.md#experimento-de-valor-a-pergunta-que-decide-o-projeto) |

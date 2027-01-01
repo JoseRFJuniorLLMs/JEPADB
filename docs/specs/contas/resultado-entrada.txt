@@ -1,0 +1,31 @@
+Custo da entrada e do vigia, e alarme falso em mundo inventado.
+
+Quando:   2027-01-01
+Máquina:  virtual, 4 núcleos Intel Xeon a 2,1 GHz, 15 GB, ext4 em disco virtual
+Passo:    o de referência, 256 patches, d = 1.024, 2 bytes (524 KB)
+
+cargo run --release -p jepa-ingest --example medir_entrada -- posto
+  posto efetivo, 8192 vetores de 1024: 2.51 s em uma linha
+  caso                       posto   relação
+  saudável                  1007.3     1.000
+  posto 4, girado              4.0     0.004
+  posto 12, girado            12.0     0.012
+  posto 64, girado            63.9     0.063
+  posto 256, girado          255.0     0.253
+  posto 512, girado          507.9     0.504
+  medir um passo de 256 × 1024: 0.71 ms
+  uma câmera a 10 passos por segundo, com o posto: 1.93 % de um núcleo
+
+cargo run --release -p jepa-ingest --example medir_entrada -- entrada <pasta nova>
+  4 câmeras o mais rápido que dá: 1088 MB/s, até o disco (1678 MB em 1.5 s)
+  8 câmeras a 10 passos por segundo (42 MB/s): resposta vista em 201 ms na mediana,
+  301 ms em 99 %, 302 ms no máximo (o cliente só olha a cada 100 ms)
+  Sem cifra. A velocidade é a do disco: dd com oflag=dsync deu 1,0 GB/s na mesma
+  máquina (resultado-storage.txt).
+
+cargo run --release -p jepa-ingest --example medir_entrada -- alarme
+  432 mundos de 5 câmeras, 3317760 passos
+  acusados de suspeitos: 0 passos (0.000 %)
+  postos em quarentena: 0 passos (0.000 %)
+  O mundo é inventado (d = 64, variações gaussianas): zero aqui não quer dizer zero
+  com câmera de verdade. Os limites do vigia continuam hipóteses.

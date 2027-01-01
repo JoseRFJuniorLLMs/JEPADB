@@ -239,6 +239,23 @@ fn jepa_0006_r8_com_pouca_amostra_continua_desconhecido() {
 }
 
 #[test]
+fn jepa_0006_r8_a_fonte_que_para_sem_encher_a_janela_e_avaliada() {
+    // Cada quadro se repete 4 vezes: 300 passos têm 75 quadros diferentes, que dão
+    // para medir e não enchem a janela.
+    let mut b = Bench::new(1, 105);
+    let mut last = Vec::new();
+    b.run(300, |_, step, _, z| match step % 4 {
+        0 => last.clone_from(z),
+        _ => z.clone_from(&last),
+    });
+    // Com a fonte viva, tenta e espera por mais.
+    assert_eq!(b.watchdog.run_once(&*b.store).unwrap().pending_steps, 300);
+    // Ela parou: não vem mais nada, e avalia com o que há.
+    assert_eq!(b.watch().pending_steps, 0);
+    assert_eq!(b.share(0, 0, Health::Unknown), 0.0);
+}
+
+#[test]
 fn jepa_0006_r8_a_sobra_do_fim_se_mede_com_o_que_veio_antes() {
     let mut b = Bench::new(2, 110);
     b.run(3 * WINDOW + 16, |_, _, _, _| {});

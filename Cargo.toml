@@ -8,6 +8,7 @@ edition = "2021"
 rust-version = "1.96"
 repository = "https://github.com/JoseRFJuniorLLMs/JEPADB"
 authors = ["José R. F. Junior", "Claude (Anthropic)"]
+license = "GPL-2.0-only"
 publish = false
 
 [workspace.dependencies]
@@ -18,6 +19,7 @@ jepa-catalog = { path = "crates/jepa-catalog" }
 jepa-storage = { path = "crates/jepa-storage" }
 jepa-engine = { path = "crates/jepa-engine" }
 jepa-ingest = { path = "crates/jepa-ingest" }
+jepa-index-vector = { path = "crates/jepa-index-vector" }
 jepa-replay = { path = "crates/jepa-replay" }
 jepa-testkit = { path = "crates/jepa-testkit" }
 
@@ -48,4 +50,10 @@ opt-level = 3
 [profile.dev.package.jepa-catalog]
 opt-level = 2
 [profile.dev.package.jepa-ingest]
+opt-level = 2
+[profile.dev.package.jepa-format]
+opt-level = 2
+[profile.dev.package.jepa-storage]
+opt-level = 2
+[profile.dev.package.jepa-testkit]
 opt-level = 2

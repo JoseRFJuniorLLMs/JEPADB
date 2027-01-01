@@ -62,8 +62,10 @@ struct SourceMemory {
     last: Vec<StepRange>,
     /// Passos à espera na última olhada, e desde quando são estes.
     seen: (u64, u64),
-    /// Não adianta reler antes de haver este tanto de passos à espera.
-    retry_at: u64,
+    /// Não adianta reler antes de haver este tanto de passos à espera, e se a
+    /// fonte já estava parada quando se tentou. Parar muda a conta: a janela passa
+    /// a fechar com o que houver.
+    retry: (u64, bool),
 }
 
 /// O conjunto de todas as fontes, para a janela global.
@@ -267,8 +269,11 @@ impl Watchdog {
         }
         // A fonte parou, ou alguém pediu: avalia com o que houver.
         let idle = job.why != Why::New || now - mem.seen.1 >= self.config.idle_ms * 1000;
-        let wanted = if idle { 1 } else { fill };
-        if pending < wanted.max(if job.why == Why::New { mem.retry_at } else { 0 }) {
+        let mut wanted = if idle { 1 } else { fill };
+        if job.why == Why::New && mem.retry.1 == idle {
+            wanted = wanted.max(mem.retry.0);
+        }
+        if pending < wanted {
             report.pending_steps += pending;
             return Ok(false);
         }
@@ -319,11 +324,11 @@ impl Watchdog {
         }
         // Com menos que o mínimo não se decide nada: fica como está.
         if !measured || metrics.vectors.max(metrics.sampled as u64) < min as u64 {
-            mem.retry_at = pending + if idle { 1 } else { pending / 2 };
+            mem.retry = (pending + if idle { 1 } else { pending / 2 }, idle);
             report.pending_steps += pending;
             return Ok(false);
         }
-        mem.retry_at = 0;
+        mem.retry.0 = 0;
         report.windows += 1;
         let verdict = judge_source(
             &self.config,

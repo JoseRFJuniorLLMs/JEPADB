@@ -937,6 +937,9 @@ dependencies = [
  "jepa-catalog",
  "jepa-engine",
  "jepa-format",
+ "jepa-index-vector",
+ "jepa-ingest",
+ "jepa-replay",
  "jepa-types",
  "jepa-wal",
 ]

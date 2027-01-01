@@ -333,10 +333,23 @@ fn jepa_0007_r5_reabrir_o_banco_da_a_mesma_tabela() {
         ReplayTable::from_catalog(s, &w.log, space(epoch), policy, None, &[]).unwrap()
     };
     let before = build(&w.snap, &w);
-    let at = w.snap.lsn();
 
-    // O acervo cresce. A tabela antiga ainda sai igual, do log cortado ali.
+    // Registrar a entrega anda o log, e não pode mudar a tabela: senão o próprio
+    // registro faria o treino recomeçar depois de uma queda.
+    let sent = [before.draw(Seed::from(9), 0, 64).unwrap()];
+    let delivery = before.delivery([1; 16], &sent).unwrap();
+    w.apply(Event::ReplayDelivered(delivery)).unwrap();
+    assert!(w.snap.lsn() > before.snapshot());
+    assert_eq!(build(&w.snap, &w).id(), before.id());
+
+    // Passo novo só muda a tabela quando o vigia o aprova. A antiga ainda sai igual,
+    // do log cortado ali.
     w.commit(epoch, a, 40, 16).unwrap();
+    assert_eq!(build(&w.snap, &w).id(), before.id());
+    let at = w.snap.lsn();
+    let steps = track(epoch, a);
+    w.apply(decision(Health::Healthy, watchdog(), steps, 40..56))
+        .unwrap();
     let (then, _) = Snapshot::open(None, &w.log.cut(at.0 as usize)).unwrap();
     assert_eq!(build(&then, &w).id(), before.id());
     assert_ne!(build(&w.snap, &w).id(), before.id());

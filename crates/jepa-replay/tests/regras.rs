@@ -166,18 +166,18 @@ fn jepa_0007_r5_a_semente_repete_o_lote_para_sempre() {
         .iter()
         .map(|d| (d.window.trajectory.0, d.window.first_step))
         .collect();
-    assert_eq!(id, "d621f45c64c2a6e4");
+    assert_eq!(id, "8e172cbcf77c2dd5");
     assert_eq!(
         got,
         [
-            (2, 33),
-            (1, 9),
-            (2, 31),
-            (1, 12),
-            (1, 33),
             (2, 16),
-            (2, 12),
-            (2, 31)
+            (1, 20),
+            (2, 31),
+            (1, 0),
+            (2, 26),
+            (1, 39),
+            (1, 6),
+            (2, 15)
         ]
     );
 
@@ -187,12 +187,15 @@ fn jepa_0007_r5_a_semente_repete_o_lote_para_sempre() {
     swapped.draw(Seed::from(42), 9, 8).unwrap();
     assert_eq!(swapped.draw(Seed::from(42), 3, 8).unwrap(), batch);
 
-    // Outro lote, outra semente ou outro retrato dão outro sorteio.
+    // Outro lote ou outra semente dão outro sorteio.
     assert_ne!(table.draw(Seed::from(42), 4, 8).unwrap().draws, batch.draws);
     assert_ne!(table.draw(Seed::from(43), 3, 8).unwrap().draws, batch.draws);
+    // O log andou e nada disto mudou: é a mesma tabela.
     let later = ReplayTable::build(SPACE, Lsn(3), policy, &segments, signals, &[]).unwrap();
-    assert_ne!(later.id(), table.id());
-    assert_ne!(later.draw(Seed::from(42), 3, 8).unwrap().draws, batch.draws);
+    assert_eq!(later.draw(Seed::from(42), 3, 8).unwrap(), batch);
+    // Um passo a mais, e já é outra.
+    let more = [segments[0].clone(), segment(2, 2, 10, 31, 2)];
+    assert_ne!(build(&more).id(), table.id());
 }
 
 /// A "TV ruidosa": surpresa dez vezes maior, mas sem nada para aprender.

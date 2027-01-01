@@ -2,7 +2,8 @@
 """Confere o que a SPEC-002 e a SPEC-010 exigem do repositório, e falha se algo sair.
 
 - nenhuma dependência do HeraclitusDB nem de git (JEPA-0011);
-- só licença permissiva nas dependências (JEPA-0002-R2);
+- só licença permissiva nas dependências (JEPA-0002-R2), e a nossa, que é a da
+  decisão D1, em todas as crates daqui;
 - nenhuma crate sem teste (JEPA-0002-R3) e nenhum `unsafe` (JEPA-0002-R4);
 - todo requisito citado num teste existe numa spec (JEPA-0010-R6); se a spec
   ainda não tem requisito nenhum, é só aviso.
@@ -17,6 +18,7 @@ import subprocess
 import sys
 
 RAIZ = pathlib.Path(__file__).resolve().parent.parent
+NOSSA = "GPL-2.0-only"
 ACEITAS = {
     "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause",
     "BSD-3-Clause", "ISC", "Zlib", "CC0-1.0", "Unlicense", "Unicode-3.0", "0BSD",
@@ -69,6 +71,8 @@ def main():
         if p["name"].startswith("heraclitus"):
             erros.append(f"{p['name']}: o JEPADB não depende do HeraclitusDB")
         if p["id"] in nossas:
+            if p["license"] != NOSSA:
+                erros.append(f"{p['name']}: a licença tem de ser {NOSSA}, e é {p['license']}")
             continue
         if not (p["source"] or "").startswith("registry+"):
             erros.append(f"{p['name']}: não vem do crates.io")

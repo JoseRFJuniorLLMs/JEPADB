@@ -101,7 +101,7 @@ Isto mostra que **a conta está certa**, não que o treino melhora. Quem respond
 
 ## Repetir um lote
 
-A **tabela** é um retrato imutável: as janelas, as prioridades e a política, numa versão do catálogo. Um lote é função só de (tabela, semente, número do lote, tamanho).
+A **tabela** é imutável: as janelas, as prioridades e a política, tiradas de uma versão do catálogo. Um lote é função só de (tabela, semente, número do lote, tamanho).
 
 - **As prioridades viram inteiros**, de 1 a 2³⁰, antes do sorteio. Somar inteiros dá o mesmo em qualquer ordem e máquina; somar `f32`, não.
 - **Nada é arredondado no sorteio.** A divisão do lote entre as partes usa uma régua deslocada por um sorteio só. Cada parte recebe a sua fatia para cima ou para baixo, e a média é exata, até em lote de uma janela.
@@ -109,7 +109,7 @@ A **tabela** é um retrato imutável: as janelas, as prioridades e a política, 
 - Os números saem do BLAKE3 estendido, com a semente como chave.
 - **Os lotes não dependem um do outro.** Dá para pedir o de número 1.000 direto, retomar um treino, ou dar os pares a um processo e os ímpares a outro.
 
-O `table_id` é o BLAKE3 de tudo isso. O expoente `omega` usa a biblioteca matemática da máquina, que pode variar na última casa: se variar, o `table_id` sai diferente, e a diferença aparece em vez de passar.
+O `table_id` é o BLAKE3 das janelas, das prioridades e da política, e **não leva o LSN**. Se levasse, registrar a entrega de um lote, que também é um evento do log, já daria outra tabela, e o treino interrompido não voltaria ao lote em que estava. O LSN do retrato vai ao lado, para saber de onde a tabela saiu. O expoente `omega` usa a biblioteca matemática da máquina, que pode variar na última casa: se variar, o `table_id` sai diferente, e a diferença aparece em vez de passar.
 
 Não é preciso guardar os lotes entregues. Com o `table_id`, a semente e quantos foram, o banco refaz o sorteio e diz **quais lotes usaram um trecho** que depois entrou em quarentena.
 
@@ -117,7 +117,7 @@ A entrega também pode ir para o catálogo, com os passos de cada lote: é o cam
 
 ## De onde a tabela sai
 
-Do **retrato do catálogo**, e de mais nada: segmentos e saúde, buracos, o commit de cada bloco, a origem da trajetória. Os valores medidos vêm do log, com a chave pedida; onde duas anotações se cruzam, vale a mais nova. Reabrir o banco na mesma versão dá a mesma tabela.
+Do **retrato do catálogo**, e de mais nada: segmentos e saúde, buracos, o commit de cada bloco, a origem da trajetória. Os valores medidos vêm do log, com a chave pedida; onde duas anotações se cruzam, vale a mais nova. Reabrir o banco dá a mesma tabela enquanto nenhum passo, medida ou saúde deste espaço mudar.
 
 ## Quando a tabela muda
 

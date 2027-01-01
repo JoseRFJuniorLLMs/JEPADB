@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+repository = "https://github.com/JoseRFJuniorLLMs/JEPADB"
+authors = ["José R. F. Junior", "Claude (Anthropic)"]
+publish = false
+
+[workspace.dependencies]
+jepa-types = { path = "crates/jepa-types" }
+jepa-io = { path = "crates/jepa-io" }
+jepa-crypto = { path = "crates/jepa-crypto" }
+jepa-format = { path = "crates/jepa-format" }
+jepa-wal = { path = "crates/jepa-wal" }
+jepa-catalog = { path = "crates/jepa-catalog" }
+jepa-storage = { path = "crates/jepa-storage" }
+jepa-engine = { path = "crates/jepa-engine" }
+jepa-testkit = { path = "crates/jepa-testkit" }
+
+blake3 = "1.8"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+crc32c = "0.6"
+getrandom = "0.4"
+half = "2.7"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+tempfile = "3"
+zeroize = "1.8"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 3

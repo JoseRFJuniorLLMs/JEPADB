@@ -109,7 +109,7 @@ python3 experimentos/valor/experimento.py relatar experimentos/valor/resultados/
 
 ## Resultado do piloto
 
-01/01/2027, 22:57 UTC, antes da comparação. Erro médio nas três sementes do piloto ([bruto](resultados/piloto.jsonl)):
+01/01/2027, 22:52 UTC, antes da comparação. Erro médio nas três sementes do piloto ([bruto](resultados/piloto.jsonl)):
 
 | Taxa de aprendizado | Erro de A |
 |---|---|

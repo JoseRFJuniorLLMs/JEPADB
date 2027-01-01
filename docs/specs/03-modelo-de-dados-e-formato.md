@@ -208,6 +208,30 @@ O rodapé permite listar o shard sem o catálogo, para conferência e resgate. Q
 
 **LSN não está no bloco**, porque o bloco é gravado antes do commit. Ele está no evento que nomeia o bloco.
 
+### A pasta de shards
+
+`jepa-storage` cuida dos arquivos, chamados `<shard_id em 32 dígitos hexadecimais>.jps`. Cada um recebe blocos de **uma** época e papel até `storage.shard_max_bytes`, é selado com o rodapé, e daí em diante não muda.
+
+**Escrever.** Os blocos entram em grupo, e o grupo termina com um `fsync` por shard tocado, mais um da pasta se algum arquivo é novo. Só então saem os endereços que o evento de commit vai nomear. Escrita que falha no meio é desfeita voltando o arquivo ao tamanho **real** anterior. Voltar ao múltiplo de 4.096 seguinte pediria espaço, e é com o disco cheio que mais se desfaz: o simulador mostrou a escrita parando por isso.
+
+**Abrir.** Com o log já reaplicado, cada shard é comparado com os blocos que o log nomeia:
+
+| O que há | O que se faz |
+|---|---|
+| Selado, com rodapé íntegro | Nada |
+| Aberto, ou com o rodapé estragado | Corta o que vem depois do último byte confirmado, escreve o rodapé de novo e sela |
+| Bloco confirmado que não cabe no arquivo, ou arquivo que sumiu | **Relata, e não toca no arquivo** |
+| Sem nenhum bloco confirmado | Relata como sobra; a coleta apaga |
+| Sem espaço para selar | Os blocos se leem normalmente; a próxima abertura tenta de novo |
+
+Exemplo: o shard tem 120.000 bytes, e o último bloco que o log nomeia acaba no byte 90.400. Os 29.600 restantes são de um grupo cuja resposta nunca saiu: são cortados, contados e relatados, sem cópia, porque nenhum evento os nomeia. Se o shard tivesse 80.000 bytes, faltaria dado confirmado: nada é cortado, e o bloco aparece na lista de perdas.
+
+A abertura só confere tamanhos e rodapés. O conteúdo é conferido a cada leitura, e todo de uma vez no `verify`.
+
+**Ler.** Por `pread`, e não por `mmap`. Um trecho de passos lê o começo do bloco e só os *payloads* pedidos. Um bloco cifrado é lido inteiro: a etiqueta do Poly1305 só vale para ele todo. Bloco íntegro no endereço de outro também é erro.
+
+**Liberar espaço.** A compactação copia os blocos vivos para um shard aberto, e um evento troca os endereços. O arquivo antigo só é apagado quando nenhum retrato em uso o cita. Um shard que este processo escreveu espera ainda `storage.gc_grace_s` depois de selado, porque o retrato que o cita pode estar por sair.
+
 ## Anotação
 
 Ligada a blocos já confirmados: surpresa, incerteza e ganho de aprendizado por passo (`f32` cada), a máscara usada, e opcionalmente a surpresa por *patch*. Chave: (bloco, `model_bundle_id`, `horizon_k`, política de máscara, revisão). O tensor do resíduo **não** é guardado no MVP: ele se recalcula.
@@ -225,6 +249,8 @@ Ligada a blocos já confirmados: surpresa, incerteza e ganho de aprendizado por 
 - **JEPA-0003-R7** Vetor com NaN ou infinito DEVE ser recusado, ou gravado como ausente se a fonte pedir; nunca guardado como número.
 - **JEPA-0003-R8** Trajetória imaginada DEVE ser marcada na abertura e ficar fora do replay por padrão.
 - **JEPA-0003-R9** Vetor de resumo DEVE ser a média dos *patches* presentes, salvo se a fonte enviar o seu e disser qual método usou. A média se soma em binary64, em ordem do bloco, sobre os vetores **como gravados**: quem tem o bloco refaz a conta e chega aos mesmos bits.
+- **JEPA-0003-R10** Ler um trecho DEVE ler do disco só o começo do bloco e os *payloads* dos passos pedidos, e DEVE conferir cada parte lida.
+- **JEPA-0003-R11** A coleta NÃO DEVE apagar shard citado por um retrato em uso, nem shard que ainda recebe blocos.
 
 ## Invariantes
 
@@ -240,10 +266,24 @@ Ligada a blocos já confirmados: surpresa, incerteza e ganho de aprendizado por 
 | CRC de um passo errado | `JEPA_E_CORRUPT` | Passos anteriores do bloco ainda servem; os seguintes que dependem dele, não |
 | `recon_digest` diferente | `JEPA_E_RECON_MISMATCH` | Não devolve o passo |
 | Rodapé ausente em shard aberto | nenhum | Normal; usa o log |
+| Rodapé estragado | nenhum | Refeito do log na abertura |
+| Arquivo cortado ou sumido | `JEPA_E_CORRUPT` | O banco abre; os blocos que faltam são relatados |
+
+## Parâmetros
+
+Os valores são escolha inicial, e não medida.
+
+| Nome | Inicial | Para quê |
+|---|---|---|
+| `storage.shard_max_bytes` | 1 GiB | Daqui em diante o shard é selado. Maior custa mais para liberar espaço; menor enche a pasta |
+| `storage.max_open_files` | 256 | Arquivos que a leitura mantém abertos |
+| `storage.gc_grace_s` | 600 | Espera de um shard recém-escrito antes de poder ser apagado |
 
 ## Contas
 
 Com 256 *patches*, d = 1.024 e 2 bytes: 524.288 bytes por passo; 18,87 GB por hora e por fluxo; 2,05 TB por bilhão de *patches*. Cabeçalhos e colunas fixas somam cerca de 2,3 kB por passo, ou 0,4 %. Mais em [dimensionamento](contas/resultado-dimensionamento.txt).
+
+Medido uma vez, em uma máquina virtual de 4 núcleos: 722 MB/s gravando com um `fsync` por bloco, onde o disco sozinho dava 1,0 GB/s, e mediana de 0,74 ms para ler um passo de 512 KiB que não estava na memória. Comando e números em [resultado](contas/resultado-storage.txt).
 
 ## Critérios de aceitação
 
@@ -252,6 +292,8 @@ Com 256 *patches*, d = 1.024 e 2 bytes: 524.288 bytes por passo; 18,87 GB por ho
 - Trocar qualquer bit de um bloco é detectado (cobre JEPA-0003-R5).
 - Um bloco de exemplo, guardado no repositório, é lido igual por Rust e por um leitor Python independente (cobre JEPA-0003-R1 e JEPA-0003-R6).
 - NaN na entrada e trajetória imaginada seguem a regra (cobre JEPA-0003-R7 e JEPA-0003-R8).
+- Todo trecho de todo bloco é igual ao do bloco inteiro, e os bytes lidos do disco são contados (cobre JEPA-0003-R10).
+- Compactar e coletar com um retrato antigo ainda em uso: ele lê os mesmos bytes (cobre JEPA-0003-R11).
 
 ## Questões em aberto
 

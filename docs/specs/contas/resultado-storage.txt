@@ -1,0 +1,22 @@
+Gravação e leitura de blocos pelo jepa-storage.
+
+Comando:  cargo run --release -p jepa-storage --example velocidade -- <pasta nova>
+Quando:   2027-01-01
+Máquina:  virtual, 4 núcleos Intel Xeon a 2,1 GHz, 15 GB, ext4 em disco virtual
+Bloco:    o de referência, 16 passos de 256 patches, d = 1.024, 2 bytes (8,4 MB)
+
+200 blocos, 1685 MB
+montar (com os números ao acaso): 544 MB/s
+gravar e sincronizar, grupo de 1: 722 MB/s; mediana 7.80 ms, 99 % 41.78 ms, maior 60.93 ms
+gravar e sincronizar, grupo de 8: 854 MB/s; mediana 65.99 ms, 99 % 140.74 ms, maior 146.64 ms
+cache do sistema solto antes de ler: sim
+ler um passo (512 KiB), primeira vez: mediana 0.74 ms, 99 % 3.12 ms, maior 9.48 ms
+ler um passo, de novo: mediana 0.12 ms, 99 % 0.21 ms, maior 0.23 ms
+ler o bloco inteiro, primeira vez: 1381 MB/s; mediana 6.79 ms, 99 % 13.89 ms, maior 14.37 ms
+ler o bloco inteiro, de novo: 2214 MB/s; mediana 3.44 ms, 99 % 9.23 ms, maior 11.79 ms
+
+Para comparar, o mesmo disco sem o JEPADB:
+dd if=<800 MiB ao acaso> of=<arquivo> bs=8M count=100 oflag=dsync  ->  1,0 GB/s
+
+Uma execução, numa máquina virtual que divide o disco com outras: serve de ordem de
+grandeza, e não de promessa. Um grupo de 1 é um fsync por bloco.

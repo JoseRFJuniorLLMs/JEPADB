@@ -909,6 +909,7 @@ dependencies = [
  "jepa-replay",
  "jepa-testkit",
  "jepa-types",
+ "jepa-wal",
  "serde",
  "serde_json",
  "tempfile",

@@ -8,6 +8,10 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "jepadb"
+path = "src/main.rs"
+
 [dependencies]
 arrow-array = "60.3"
 arrow-buffer = "60.3"
@@ -21,6 +25,7 @@ jepa-format.workspace = true
 jepa-ingest.workspace = true
 jepa-replay.workspace = true
 jepa-types.workspace = true
+jepa-wal.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

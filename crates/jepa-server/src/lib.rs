@@ -3,6 +3,8 @@
 pub mod api;
 pub mod arrow;
 pub mod auth;
+pub mod cli;
 pub mod db;
+pub mod dry;
 pub mod service;
 pub mod windows;

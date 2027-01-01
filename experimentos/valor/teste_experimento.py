@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Confere o sorteio do experimento contra a conta exata. python3 teste_experimento.py"""
+import types
+
+import numpy as np
+
+import experimento as x
+
+
+def falso(n=6000, semente=0):
+    r = np.random.default_rng(semente)
+    tam = r.integers(5, 60, 200)
+    tam = tam[np.cumsum(tam) <= n]
+    traj = np.repeat(np.arange(len(tam)), tam)
+    m = len(traj)
+    return types.SimpleNamespace(z=np.zeros(m), traj=traj, contato=r.random(m) < 0.05), np.arange(m), r
+
+
+def frequencia(s, vivos, sinal, k=6000):
+    i, w = s.lotes(vivos, k, sinal)
+    return np.bincount(i.ravel(), minlength=len(vivos)) / i.size, i, w
+
+
+def main():
+    d, vivos, r = falso()
+    n = len(vivos)
+    valor = r.gamma(2.0, 1.0, n)
+    sinal = (valor.astype(np.float32), (valor * r.uniform(0.5, 1.5, n)).astype(np.float32))
+
+    # A: todo passo com a mesma chance. B: toda trajetória com a mesma chance.
+    f, _, _ = frequencia(x.Sorteio("A", d, 1, 0.6, 1.0), vivos, sinal)
+    assert abs(f.std() / f.mean()) < 0.2
+    f, _, _ = frequencia(x.Sorteio("B", d, 1, 0.6, 1.0), vivos, sinal)
+    t = np.bincount(d.traj, f)
+    assert np.allclose(t, 1 / len(t), rtol=0.1), (t.min(), t.max())
+
+    # C com o peso inteiro estima a média uniforme; D, sem peso, não.
+    # Sem o teto, que por desenho troca um pouco de viés por menos variância.
+    teto, x.PESO_MAX = x.PESO_MAX, 1e9
+    certo = valor.mean()
+    for b, beta in (("C", 1.0), ("D", 1.0)):
+        _, i, w = frequencia(x.Sorteio(b, d, 1, 0.6, beta), vivos, sinal, 20000)
+        est, peso = float((w * valor[i]).mean()), float(w.mean())
+        print(f"{b}: média com peso {est:.4f}, certa {certo:.4f}, peso médio {peso:.4f}")
+        assert abs(peso - 1) < 0.01
+        assert (abs(est / certo - 1) < 0.01) == (b == "C")
+    x.PESO_MAX = teto
+
+    # As cotas do lote: 30 % vêm dos recentes, fora o que os outros trouxerem de lá.
+    f, _, _ = frequencia(x.Sorteio("C", d, 1, 0.6, 0.7), vivos, sinal)
+    assert f[-round(0.2 * n):].sum() > 19 / 64
+    f, _, _ = frequencia(x.Sorteio("oraculo", d, 1, 0.6, 0.7), vivos, None)
+    assert abs(f[d.contato].sum() - (0.5 + 0.5 * d.contato.mean())) < 0.01
+    print("sorteio certo")
+
+
+if __name__ == "__main__":
+    main()

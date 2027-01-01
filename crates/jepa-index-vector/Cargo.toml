@@ -1,0 +1,19 @@
+[package]
+name = "jepa-index-vector"
+description = "Busca exata de estados parecidos, uma coleção por época e papel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+half.workspace = true
+jepa-types.workspace = true
+
+[dev-dependencies]
+jepa-testkit.workspace = true
+
+[lints]
+workspace = true

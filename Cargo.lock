@@ -251,6 +251,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jepa-index-vector"
+version = "0.1.0"
+dependencies = [
+ "half",
+ "jepa-testkit",
+ "jepa-types",
+]
+
+[[package]]
 name = "jepa-replay"
 version = "0.1.0"
 dependencies = [

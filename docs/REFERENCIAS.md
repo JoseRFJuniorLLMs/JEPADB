@@ -31,7 +31,10 @@ Dawid e LeCun, 2023, notas de aula sobre *A Path Towards Autonomous Machine Inte
 ## Replay e prioridade
 
 ### PER
-Schaul e outros, 2015. [arXiv:1511.05952](https://arxiv.org/abs/1511.05952). Usamos: priorizar muda a distribuição e cria viés; correção por peso de importância com expoente β que sobe até 1; item novo entra com prioridade máxima; sensibilidade a picos de ruído.
+Schaul e outros, 2015. [arXiv:1511.05952](https://arxiv.org/abs/1511.05952). Usamos: priorizar muda a distribuição e cria viés; correção por peso de importância com expoente β que sobe até 1; item novo entra com prioridade máxima; na variante proporcional, α = 0,6 e β de 0,4 a 1, um sorteio por faixa de prioridade, e peso dividido pelo maior; sensibilidade a picos de ruído.
+
+### Mistura defensiva
+He e Owen, 2014. [arXiv:1411.3954](https://arxiv.org/abs/1411.3954) (leitura parcial). Usamos: se uma fatia `a` da mistura é a própria distribuição que se quer, a razão entre as duas não passa de `1/a`, ideia que eles atribuem a Hesterberg; e repartir as amostras entre as partes em número fixo nunca aumenta a variância.
 
 ### Aprendizado por curiosidade
 Burda e outros, 2018. [arXiv:1808.04355](https://arxiv.org/abs/1808.04355). Usamos: o problema da "TV ruidosa", em que o erro de previsão atrai para o que é aleatório.

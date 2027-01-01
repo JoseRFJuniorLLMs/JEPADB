@@ -16,6 +16,9 @@ jepa-types.workspace = true
 jepa-catalog.workspace = true
 jepa-engine.workspace = true
 jepa-format.workspace = true
+jepa-index-vector.workspace = true
+jepa-ingest.workspace = true
+jepa-replay.workspace = true
 jepa-wal.workspace = true
 
 [lints]

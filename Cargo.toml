@@ -17,6 +17,9 @@ jepa-wal = { path = "crates/jepa-wal" }
 jepa-catalog = { path = "crates/jepa-catalog" }
 jepa-storage = { path = "crates/jepa-storage" }
 jepa-engine = { path = "crates/jepa-engine" }
+jepa-ingest = { path = "crates/jepa-ingest" }
+jepa-index-vector = { path = "crates/jepa-index-vector" }
+jepa-replay = { path = "crates/jepa-replay" }
 jepa-testkit = { path = "crates/jepa-testkit" }
 
 blake3 = "1.8"
@@ -46,4 +49,10 @@ opt-level = 3
 [profile.dev.package.jepa-catalog]
 opt-level = 2
 [profile.dev.package.jepa-ingest]
+opt-level = 2
+[profile.dev.package.jepa-format]
+opt-level = 2
+[profile.dev.package.jepa-storage]
+opt-level = 2
+[profile.dev.package.jepa-testkit]
 opt-level = 2

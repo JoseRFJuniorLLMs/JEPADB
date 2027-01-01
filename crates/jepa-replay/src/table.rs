@@ -445,12 +445,14 @@ impl ReplayTable {
         after > 0 && self.anchors[after - 1].windows.contains(&index)
     }
 
+    /// O que decide o sorteio, e só. O LSN do retrato fica de fora: o log anda até
+    /// quando se registra a própria entrega de um lote, e nem por isso o treino tem de
+    /// recomeçar.
     fn digest(&self) -> [u8; 32] {
         let mut h = blake3::Hasher::new();
-        h.update(b"jepa-replay/table/1");
+        h.update(b"jepa-replay/table/2");
         h.update(&self.space.epoch.0.to_le_bytes());
         h.update(&[self.space.role.code()]);
-        h.update(&self.snapshot.0.to_le_bytes());
         h.update(&self.policy.id());
         match &self.signal_key {
             None => {

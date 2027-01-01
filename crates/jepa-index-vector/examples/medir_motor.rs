@@ -13,10 +13,12 @@ use jepa_format::{BlockBuilder, BlockSpec};
 use jepa_index_vector::{Allowed, IndexOptions, Query, Scope, StepRef, VectorIndex};
 use jepa_testkit::Rng;
 use jepa_types::{
-    io::Env, BlockAddr, BlockId, BlockReader, BlockRef, BundleId, Dtype, EncoderId, EpochId,
-    EpochSpec, Error, EventLog, LogRecord, Lsn, Metric, Normalization, Result, Role, ShardId,
-    StepData, StepInput, TrajectoryId, Want,
+    io::{Env, OsEntropy},
+    BlockAddr, BlockId, BlockReader, BlockRef, BundleId, Dtype, EncoderId, EpochId, EpochSpec,
+    Error, EventLog, LogRecord, Lsn, Metric, Normalization, Result, Role, ShardId, StepData,
+    StepInput, TrajectoryId, Want,
 };
+use jepa_wal::MasterKey;
 use std::ops::Range;
 use std::time::Instant;
 
@@ -45,7 +47,7 @@ fn spec() -> EpochSpec {
 }
 
 /// Época conferida e `n` trajetórias, cada uma com o seu escritor.
-fn start(d: &mut Draft, n: usize) -> Result<(EpochId, Vec<(TrajectoryId, u64)>)> {
+fn start(d: &mut Draft, n: usize, encrypted: bool) -> Result<(EpochId, Vec<(TrajectoryId, u64)>)> {
     let epoch = d.epoch("medida", &spec())?;
     d.push(Event::EpochChecked(EpochCheck {
         epoch,
@@ -58,7 +60,7 @@ fn start(d: &mut Draft, n: usize) -> Result<(EpochId, Vec<(TrajectoryId, u64)>)>
     let source = d.source(&SourceSpec {
         name: "sorteio".into(),
         domain: "medida".into(),
-        without_people: true,
+        without_people: !encrypted,
     })?;
     let all: Result<Vec<_>> = (0..n)
         .map(|i| {
@@ -135,10 +137,14 @@ fn query(ix: &VectorIndex, s: &Snapshot, epoch: EpochId, v: &[f32], scope: Scope
     r.hits[0].at
 }
 
-fn on_disk() -> Result<()> {
+fn on_disk(encrypted: bool) -> Result<()> {
     let dir = tempfile::tempdir().expect("pasta");
-    let (db, _) = Engine::open(Env::os(), dir.path(), Options::default())?;
-    let (epoch, ts) = db.update(|d| start(d, 10))?;
+    let options = Options {
+        master_key: encrypted.then(|| MasterKey::new([7; 32])),
+        ..Options::default()
+    };
+    let (db, _) = Engine::open(Env::os(), dir.path(), options)?;
+    let (epoch, ts) = db.update(|d| start(d, 10, encrypted))?;
     let stock = noise(1 << 20);
     let mut g = Rng::new(1);
     let blocks_each = 12u32;
@@ -161,7 +167,10 @@ fn on_disk() -> Result<()> {
                 })?;
             }
             let new = NewBlock {
-                block: builder.finish()?,
+                block: match db.cipher(*t)? {
+                    Some(c) => builder.finish_sealed(&*c, &OsEntropy)?,
+                    None => builder.finish()?,
+                },
                 writer_token: *token,
             };
             db.commit(vec![new]).remove(0)?;
@@ -177,7 +186,13 @@ fn on_disk() -> Result<()> {
 
     let cold = std::fs::write("/proc/sys/vm/drop_caches", "3").is_ok();
     println!(
-        "== M1. Banco no disco: {} blocos de {STEPS} passos, {PATCHES} patches, d = {DIM}, 1 GB",
+        "\n== {} disco{}: {} blocos de {STEPS} passos, {PATCHES} patches, d = {DIM}, 1 GB",
+        if encrypted {
+            "M3. Banco no"
+        } else {
+            "M1. Banco no"
+        },
+        if encrypted { ", cifrado" } else { "" },
         ts.len() as u32 * blocks_each
     );
     println!("   cache do sistema solto antes de cada linha: {cold}");
@@ -279,7 +294,7 @@ fn a_million() -> Result<()> {
     };
     let mut made = None;
     apply(&mut snap, &mut |d| {
-        made = Some(start(d, trajectories)?);
+        made = Some(start(d, trajectories, false)?);
         Ok(())
     })?;
     let (epoch, ts) = made.expect("criada acima");
@@ -362,6 +377,7 @@ fn a_million() -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    on_disk()?;
-    a_million()
+    on_disk(false)?;
+    a_million()?;
+    on_disk(true)
 }

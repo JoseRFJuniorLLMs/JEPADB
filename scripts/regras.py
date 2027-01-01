@@ -4,7 +4,8 @@
 - nenhuma dependência do HeraclitusDB nem de git (JEPA-0011);
 - só licença permissiva nas dependências (JEPA-0002-R2);
 - nenhuma crate sem teste (JEPA-0002-R3) e nenhum `unsafe` (JEPA-0002-R4);
-- todo requisito citado num teste existe numa spec (JEPA-0010-R6).
+- todo requisito citado num teste existe numa spec (JEPA-0010-R6); se a spec
+  ainda não tem requisito nenhum, é só aviso.
 
 Com `--requisitos`, lista também os que ainda não têm teste.
 Só usa a biblioteca padrão.
@@ -90,14 +91,20 @@ def main():
             erros.append(f"{f.relative_to(RAIZ)}: unsafe")
         for spec, r in re.findall(r"(?:fn|def) \w*?jepa_(\d{4})_r(\d+)\w*", texto):
             citados.setdefault(f"JEPA-{spec}-R{r}", f.relative_to(RAIZ))
+    avisos = []
     for r in sorted(set(citados) - specs):
-        erros.append(f"{citados[r]}: cita {r}, que não existe nas specs")
+        # Spec ainda sem nenhum requisito numerado: o teste chegou antes do texto.
+        # Do primeiro requisito em diante, citar um que falta volta a ser erro.
+        escrita = any(x.startswith(r[:10]) for x in specs)
+        (erros if escrita else avisos).append(f"{citados[r]}: cita {r}, que não existe nas specs")
 
     print(f"{len(meta['packages']) - len(nossas)} dependências, "
           f"{len(citados)} de {len(specs)} requisitos com teste")
     if "--requisitos" in sys.argv:
         for r in sorted(specs - set(citados), key=lambda r: [int(n) for n in re.findall(r"\d+", r)]):
             print("sem teste:", r)
+    for a in avisos:
+        print("AVISO:", a)
     for e in erros:
         print("ERRO:", e)
     return 1 if erros else 0

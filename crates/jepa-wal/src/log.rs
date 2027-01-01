@@ -7,10 +7,15 @@ use jepa_types::error::IoContext;
 use jepa_types::io::{Env, File, OpenMode};
 use jepa_types::limits::MAX_RECORD_BYTES;
 use jepa_types::{Error, EventLog, LogRecord, Lsn, Result};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 const QUARANTINE: &str = "quarentena";
+/// De quantos segmentos fechados se guarda onde cada registro começa.
+const OFFSET_TABLES: usize = 64;
+/// Com isto a posição de um registro sempre cabe em 32 bits.
+const SEGMENT_LIMIT: u64 = 1 << 30;
 
 #[derive(Debug, Clone, Copy)]
 pub struct LogOptions {
@@ -73,6 +78,8 @@ struct State {
     file: Arc<dyn File>,
     /// Bytes válidos no segmento aberto.
     len: u64,
+    /// Onde cada registro do segmento aberto começa.
+    offsets: Vec<u32>,
     next: u64,
     chain: Chain,
     hlc: u64,
@@ -102,6 +109,8 @@ pub struct Log {
     sync: Mutex<Sync>,
     wake: Condvar,
     mark: Mutex<Mark>,
+    /// Onde cada registro começa, nos segmentos fechados lidos há pouco.
+    tables: Mutex<VecDeque<(u64, Arc<[u32]>)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -132,7 +141,7 @@ struct Scan {
     next: u64,
     chain: Chain,
     hlc: u64,
-    records: u64,
+    offsets: Vec<u32>,
 }
 
 /// Percorre os quadros de um segmento. Para no primeiro ilegível. Um quadro que
@@ -148,7 +157,7 @@ fn scan(
         next: header.first_lsn,
         chain: header.chain,
         hlc: header.created_hlc,
-        records: 0,
+        offsets: Vec::new(),
     };
     while let Ok(q) = frame::decode(&bytes[s.at..]) {
         if q.lsn != s.next || q.hlc < s.hlc || q.durable >= q.lsn {
@@ -172,10 +181,10 @@ fn scan(
             },
             &s.chain,
         )?;
+        s.offsets.push(s.at as u32);
         s.at += q.len;
         s.next += 1;
         s.hlc = q.hlc;
-        s.records += 1;
     }
     Ok(s)
 }
@@ -237,10 +246,10 @@ impl Log {
         env: Env,
         dir: &Path,
         db_id: [u8; 16],
-        opts: LogOptions,
+        mut opts: LogOptions,
     ) -> Result<(Self, OpenReport)> {
-        env.fs
-            .create_dir_all(dir)
+        opts.segment_max_bytes = opts.segment_max_bytes.min(SEGMENT_LIMIT);
+        env.create_dir(dir)
             .ctx(|| format!("criar {}", dir.display()))?;
         let mut report = OpenReport::default();
         let mut segments = list(&env, dir, &db_id)?;
@@ -355,6 +364,7 @@ impl Log {
                     segments,
                     file,
                     len: s.at as u64,
+                    offsets: s.offsets,
                     next: s.next,
                     chain: s.chain,
                     hlc: s.hlc,
@@ -365,6 +375,7 @@ impl Log {
                 }),
                 wake: Condvar::new(),
                 mark: Mutex::new(mark),
+                tables: Mutex::default(),
             },
             report,
         ))
@@ -465,6 +476,7 @@ impl Log {
                 )));
             }
             if let Some(n) = seguinte {
+                self.remember(s.header.number, fim.offsets.into());
                 if n.header.first_lsn != fim.next || n.header.chain != fim.chain {
                     return Err(Error::Corrupt(format!(
                         "{} não é a continuação de {}: algum registro foi trocado",
@@ -475,6 +487,33 @@ impl Log {
             }
         }
         Ok(())
+    }
+
+    fn remember(&self, segment: u64, offsets: Arc<[u32]>) {
+        let mut t = lock(&self.tables);
+        if t.iter().all(|(n, _)| *n != segment) {
+            t.truncate(OFFSET_TABLES - 1);
+            t.push_front((segment, offsets));
+        }
+    }
+
+    /// Onde o registro começa, se já se sabe.
+    fn offset(&self, lsn: Lsn) -> Result<Option<(PathBuf, u64)>> {
+        let st = lock(&self.state);
+        if lsn == Lsn::ZERO || lsn.0 >= st.next {
+            return Err(Error::NotFound(format!("registro {lsn} do log")));
+        }
+        let i = st.segments.partition_point(|s| s.header.first_lsn <= lsn.0) - 1;
+        let s = &st.segments[i];
+        let k = (lsn.0 - s.header.first_lsn) as usize;
+        let achado = if i + 1 == st.segments.len() {
+            st.offsets.get(k).copied()
+        } else {
+            let t = lock(&self.tables);
+            let t = t.iter().find(|(n, _)| *n == s.header.number);
+            t.and_then(|(_, o)| o.get(k).copied())
+        };
+        Ok(achado.map(|o| (s.path.clone(), o as u64)))
     }
 
     fn die(&self, why: String) -> Error {
@@ -542,6 +581,8 @@ impl Log {
             Ok(f) => st.file = Arc::from(f),
             Err(e) => return Err(self.die(format!("a troca de segmento do log falhou: {e}"))),
         }
+        let antigo = std::mem::take(&mut st.offsets);
+        self.remember(header.number - 1, antigo.into());
         st.segments.push(novo);
         st.len = segment::HEADER as u64;
         let mut s = lock(&self.sync);
@@ -591,8 +632,7 @@ fn create(env: &Env, dir: &Path, header: SegmentHeader) -> Result<Segment> {
 fn quarantine(env: &Env, dir: &Path, segment: u64, at: u64, rest: &[u8]) -> Result<PathBuf> {
     let pasta = dir.join(QUARANTINE);
     let what = || format!("guardar a cauda cortada em {}", pasta.display());
-    env.fs.create_dir_all(&pasta).ctx(what)?;
-    env.fs.sync_dir(dir).ctx(what)?;
+    env.create_dir(&pasta).ctx(what)?;
     let mut n = 0;
     loop {
         let p = pasta.join(format!("{segment:020}-{at}-{n}.bin"));
@@ -634,6 +674,8 @@ impl EventLog for Log {
             return Err(Error::io("escrever no log", &e));
         }
         st.chain = next_chain(&st.chain, &quadro);
+        let at = st.len as u32;
+        st.offsets.push(at);
         st.len += total;
         st.next += 1;
         st.hlc = now;
@@ -690,6 +732,39 @@ impl EventLog for Log {
             .partition_point(|s| s.header.first_lsn <= from.0)
             .max(1);
         self.walk(&segments, len, i - 1..segments.len(), from.0, |r, _| f(r))
+    }
+
+    fn read_one(&self, lsn: Lsn) -> Result<(u16, Vec<u8>)> {
+        let (path, at) = match self.offset(lsn)? {
+            Some(x) => x,
+            None => {
+                let (segments, len, ..) = self.view();
+                let i = segments.partition_point(|s| s.header.first_lsn <= lsn.0);
+                self.walk(&segments, len, i - 1..i, u64::MAX, |_, _| Ok(()))?;
+                self.offset(lsn)?
+                    .ok_or_else(|| Error::Corrupt(format!("o registro {lsn} sumiu do log")))?
+            }
+        };
+        let what = || format!("ler {}", path.display());
+        let f = self.env.fs.open(&path, OpenMode::Read).ctx(what)?;
+        let mut b = vec![0u8; frame::HEADER];
+        f.read_exact_at(at, &mut b).ctx(what)?;
+        let ruim = || {
+            Error::Corrupt(format!(
+                "{}, byte {at}: o registro {lsn} não confere",
+                path.display()
+            ))
+        };
+        if let Err(frame::Bad::Short { need }) = frame::decode(&b) {
+            b.resize(need, 0);
+            f.read_exact_at(at + frame::HEADER as u64, &mut b[frame::HEADER..])
+                .ctx(what)?;
+        }
+        let q = frame::decode(&b).map_err(|_| ruim())?;
+        if q.lsn != lsn.0 {
+            return Err(ruim());
+        }
+        Ok((q.kind, q.payload.to_vec()))
     }
 }
 

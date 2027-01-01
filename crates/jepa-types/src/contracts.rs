@@ -56,6 +56,10 @@ pub trait EventLog: Send + Sync + Debug {
     /// Lê em ordem, de `from` (incluído) até o último registro no começo da
     /// chamada. Para quando `f` devolver erro, e devolve esse erro.
     fn read_from(&self, from: Lsn, f: &mut dyn FnMut(LogRecord<'_>) -> Result<()>) -> Result<()>;
+
+    /// Um registro só: o que ele é, e os bytes. Barato: serve para buscar, na hora
+    /// do uso, o dado grande de um evento de que o retrato só guarda o LSN.
+    fn read_one(&self, lsn: Lsn) -> Result<(u16, Vec<u8>)>;
 }
 
 /// Onde um bloco está e como saber que é ele. O `jepa-storage` só devolve um

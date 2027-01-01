@@ -210,7 +210,7 @@ impl KeyStore {
         master: Option<MasterKey>,
     ) -> Result<(Self, KeyStoreReport)> {
         let what = || format!("abrir as chaves em {}", dir.display());
-        env.fs.create_dir_all(dir).ctx(what)?;
+        env.create_dir(dir).ctx(what)?;
         let mut files: Vec<u32> = env
             .fs
             .read_dir(dir)

@@ -161,6 +161,15 @@ fn grava_troca_de_segmento_reabre_e_le_de_qualquer_ponto() {
         let i = from.max(1) as usize - 1;
         assert_eq!(all(&log, from).unwrap(), esperado[i..], "desde {from}");
     }
+    // Fora de ordem, sem nada lido antes nesta abertura.
+    let outro = open(d.path(), 600).unwrap().0;
+    for i in (1..=50).rev().chain([7, 50, 1]) {
+        assert_eq!(outro.read_one(Lsn(i)).unwrap(), (i as u16, body(i)));
+        assert_eq!(log.read_one(Lsn(i)).unwrap(), (i as u16, body(i)));
+    }
+    for i in [0, 51] {
+        assert_eq!(log.read_one(Lsn(i)).unwrap_err().code(), "JEPA_E_NOT_FOUND");
+    }
     for (i, c) in chains.iter().enumerate() {
         assert_eq!(&log.chain_at(Lsn(i as u64)).unwrap(), c);
     }
@@ -283,6 +292,7 @@ fn estrago_em_segmento_fechado_aparece_na_leitura() {
     drop(log);
     let alvo = seg(d.path(), 2);
     let bom = std::fs::read(&alvo).unwrap();
+    let dele = Lsn(SegmentHeader::decode(&bom, &alvo).unwrap().first_lsn);
     for i in segment::HEADER..bom.len() {
         let mut b = bom.clone();
         b[i] ^= 1;
@@ -290,6 +300,7 @@ fn estrago_em_segmento_fechado_aparece_na_leitura() {
         let (log, _) = open(d.path(), 400).unwrap();
         assert_eq!(log.verify().unwrap_err().code(), "JEPA_E_CORRUPT");
         assert_eq!(all(&log, 1).unwrap_err().code(), "JEPA_E_CORRUPT");
+        assert_eq!(log.read_one(dele).unwrap_err().code(), "JEPA_E_CORRUPT");
     }
     // Cortado, ou sumido: nem abre.
     std::fs::write(&alvo, &bom[..bom.len() - 1]).unwrap();

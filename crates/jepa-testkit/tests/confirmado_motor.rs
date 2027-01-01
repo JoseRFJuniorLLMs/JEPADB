@@ -4,7 +4,7 @@
 use jepa_catalog::{
     Actor, EpochCheck, Event, Metrics, Origin, Reasons, SourceSpec, TrajectorySpec,
 };
-use jepa_engine::{Engine, NewBlock, Options};
+use jepa_engine::{Engine, NewBlock, OpenReport, Options};
 use jepa_format::{BlockBuilder, BlockSpec};
 use jepa_testkit::{
     crash_everywhere, Crash, CrashPlan, Fault, Machine, Rng, World, WorldSpec, WorldTrajectory,
@@ -55,12 +55,16 @@ fn space() -> EpochSpec {
 }
 
 fn open(m: &Machine) -> Result<Engine> {
+    Ok(open_with_report(m)?.0)
+}
+
+fn open_with_report(m: &Machine) -> Result<(Engine, OpenReport)> {
     let options = Options {
         background: false,
         checkpoint_every: 4,
         ..Options::default()
     };
-    Ok(Engine::open(m.env(), Path::new(DIR), options)?.0)
+    Engine::open(m.env(), Path::new(DIR), options)
 }
 
 #[derive(Clone, Copy)]
@@ -344,11 +348,9 @@ fn reabrir_e_faltar_energia_de_novo() {
 
 /// 5. A marca de durabilidade e o último registro do log se estragam juntos.
 ///
-/// **Buraco conhecido**, o mesmo de `confirmado_log.rs`: o banco abre sem o último
-/// bloco confirmado, e o `verify` diz que está tudo certo. Quem consertar o log
-/// tira o `should_panic`.
+/// Como em `confirmado_log.rs`: o banco pode abrir sem o último bloco, mas então a
+/// abertura diz depois de que LSN não garante nada.
 #[test]
-#[should_panic(expected = "perdeu o último bloco e não disse")]
 fn marca_e_ultimo_registro_estragados_juntos() {
     for seed in 0..4 * SEEDS {
         let m = Machine::new(seed);
@@ -367,13 +369,14 @@ fn marca_e_ultimo_registro_estragados_juntos() {
         m.disk
             .flip_bit(&mark, seed % size, (seed % 8) as u8)
             .unwrap();
-        match open(&m) {
+        match open_with_report(&m) {
             Err(e) => assert!(
                 matches!(e.code(), "JEPA_E_CORRUPT" | "JEPA_E_FORMAT"),
                 "{e}"
             ),
-            Ok(db) => {
-                let silent = all_there(&db, &done).is_err() && db.verify().unwrap().is_ok();
+            Ok((db, report)) => {
+                let silent = all_there(&db, &done).is_err()
+                    && report.unproven_after != Some(db.snapshot().lsn());
                 assert!(
                     !silent,
                     "semente {seed}, byte {at}: perdeu o último bloco e não disse"

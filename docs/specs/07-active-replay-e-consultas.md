@@ -97,7 +97,7 @@ Medido com dado sintético ([saída](contas/resultado-replay.txt), V1), no pior 
 
 E a TV ruidosa, 1 fonte em 20, com surpresa dez vezes maior (V2): por igual ela leva 5,0 % do lote; só com surpresa, 34,2 %; com o teto por fonte, 20,0 %; com o padrão, 3,2 %.
 
-Isto mostra que **a conta está certa**, não que o treino melhora. Quem responde isso é o experimento de valor ([SPEC-010](10-testes-e-roadmap.md)).
+Isto mostra que **a conta está certa**, não que o treino melhora. Quem responde isso é o experimento de valor ([SPEC-010](10-testes-e-roadmap.md)), e em 01/01/2027, em dado sintético, **ele não mostrou ganho**: a política `jepadb` empatou com a `uniform`, e gastar em mais treino a conta de medir o erro rendeu mais ([resultado](../../experimentos/valor/RESULTADO.md)). O que vale com qualquer política continua: lote que se repete, quarentena fora, e saber quem treinou com o quê. Até o dono decidir, a prioridade não recebe trabalho novo.
 
 ## Repetir um lote
 

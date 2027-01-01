@@ -1,0 +1,167 @@
+"""O cliente contra o `jepadb serve` de verdade. Sem o binário compilado, se pula.
+
+    cargo build -p jepa-server && python -m pytest python
+"""
+
+import os
+import signal
+from pathlib import Path
+
+import numpy as np
+import pytest
+from conftest import nova_epoca, passos
+from test_cliente import confere
+
+import jepadb
+
+ALVO = Path(__file__).resolve().parents[2] / "target"
+BINARIOS = sorted((p for p in ALVO.glob("*/jepadb") if p.is_file()), key=lambda p: p.stat().st_mtime)
+if not BINARIOS:
+    pytest.skip("sem o binário: cargo build -p jepa-server", allow_module_level=True)
+
+
+@pytest.fixture(scope="module")
+def pasta(tmp_path_factory):
+    os.environ["JEPADB_BIN"] = str(BINARIOS[-1])
+    return tmp_path_factory.mktemp("banco")
+
+
+@pytest.fixture(scope="module")
+def db(pasta):
+    with jepadb.connect(pasta) as d:
+        yield d
+
+
+def grava(db, ep, fonte, z, a):
+    with db.record(ep, source=fonte, key="a", without_people=True) as t:
+        for i in range(len(z)):
+            t.append(z[i], action=a[i] if i else None, ts=1000 * i)
+    assert t.confirmed == len(z)
+    return t.trajectory
+
+
+@pytest.fixture(scope="module")
+def cheio(db):
+    """Uma época com três trajetórias já avaliadas pelo vigia."""
+    ep = nova_epoca(db)
+    acervo = {}
+    for k in range(3):
+        z, a = passos(k, 200 * (k + 1))
+        acervo[grava(db, ep, f"cam{k}", z, a)] = (z, a)
+    db.settle()
+    return ep, acervo
+
+
+@pytest.mark.parametrize("dtype", ["f16", "f32", "bf16"])
+def test_jepa_0009_r1_ida_e_volta(db, dtype):
+    ep = nova_epoca(db, pesos=b"ida", dtype=dtype)
+    z, a = passos(5, 40, dtype=np.float32)
+    falta = np.array([False, True, False, False])
+    with db.record(ep, source=f"ida-{dtype}") as t:  # sem declarar nada, vai cifrado
+        for i in range(40):
+            t.append(None if i == 4 else z[i], action=a[i] if i else None, proprio=a[i], ts=i,
+                     absent=falta if i == 2 else None)
+    lido = db.read(t.trajectory, ep)
+    volta = jepadb.from_bf16(lido.patches) if dtype == "bf16" else lido.patches
+    bons = [i for i in range(40) if i not in (2, 4)]
+    erro = {"f16": 2**-10, "f32": 0, "bf16": 2**-8}[dtype]
+    assert np.allclose(volta[bons], z[bons], rtol=erro, atol=1e-7)
+    assert lido.absent[4].all() and np.array_equal(lido.absent[2], falta) and not lido.absent[bons].any()
+    assert np.array_equal(lido.actions[1:], a[1:]) and np.isnan(lido.actions[0]).all()
+    assert np.array_equal(lido.proprio, a[:40]) and np.all(lido.err_rel_max == 0)
+    assert np.array_equal(db.read(t.trajectory, ep, 10, 13).index, [10, 11, 12])
+
+
+def test_replay_de_ponta_a_ponta(db, cheio):
+    ep, acervo = cheio
+    uso = {"window": 4, "context": 2, "batch_size": 16, "seed": 7, "batches": 9}
+    lotes = list(db.replay(ep, **uso))
+    assert [b.index for b in lotes] == list(range(9))
+    for b in lotes:
+        confere(b, acervo)
+        assert np.all(b.weight == 1) and np.allclose(b.probability, 1 / (197 + 397 + 597))
+    parte = list(db.replay(ep, first=2, stride=3, lsn=int(lotes[0].meta["lsn"]), **uso))
+    assert [b.index for b in parte] == [2, 5, 8]
+    assert all(np.array_equal(b.patches, lotes[b.index].patches) for b in parte)
+    resumo = next(db.replay(ep, patches=False, lsn=int(lotes[0].meta["lsn"]), **uso))
+    assert resumo.patches is None
+    assert np.allclose(resumo.summary, lotes[0].patches.astype(np.float32).mean(2), atol=2e-3)
+
+
+def test_o_que_o_treino_mede_muda_o_sorteio(db, cheio):
+    ep, _ = cheio
+    uso = {"window": 4, "context": 2, "seed": 3, "policy": "jepadb"}
+    who = db.bundle(ep, predictor=b"preditor", max_horizon=1)
+    for lote in db.replay(ep, window=4, context=2, batch_size=256, batches=30):
+        alvo = lote.trajectory[:, None] == lote.trajectory.min()
+        db.report(lote, surprise=np.where(alvo, 5.0, 0.01) * np.ones((256, 2)), uncertainty=np.ones(256), bundle=who)
+    lote = next(db.replay(ep, batch_size=2000, bundle=who, **uso))
+    fatia = np.mean(lote.trajectory == lote.trajectory.min())
+    assert fatia > 0.25 > 197 / 1191, fatia
+    # O peso desfaz o viés: a fatia pesada volta a ser a do acervo.
+    pesada = np.mean(lote.weight * (lote.trajectory == lote.trajectory.min()))
+    assert pesada == pytest.approx(197 / 1191, abs=0.04)
+
+
+def test_o_que_foi_confirmado_sobrevive_ao_kill_9(tmp_path, pasta):
+    db = jepadb.connect(tmp_path / "b")
+    ep = nova_epoca(db)
+    z, a = passos(1, 900)
+    t = db.record(ep, source="cam", key="a", without_people=True)
+    for i in range(500):
+        t.append(z[i], action=a[i] if i else None, ts=i)
+        if i == 299:
+            confirmados = t.flush()
+    assert confirmados == 300
+    os.kill(db._server.pid, signal.SIGKILL)
+    db._server.wait()
+    # O mesmo processo que grava continua, com outro servidor na mesma pasta.
+    outro = jepadb.connect(tmp_path / "b")
+    assert len(outro.read(t.trajectory, ep)) >= confirmados
+    db.endpoint, db._client = outro.endpoint, None
+    for i in range(500, 900):
+        t.append(z[i], action=a[i], ts=i)
+    t.close()
+    assert t.confirmed == 900
+    assert np.array_equal(outro.read(t.trajectory, ep).patches, z)
+    assert outro.verify()["ok"]
+    outro.close()
+
+
+def test_os_erros_chegam_com_o_codigo(db, cheio):
+    ep, acervo = cheio
+    primeira = min(acervo)
+    z, a = acervo[primeira]
+
+    def codigo(f):
+        with pytest.raises(jepadb.JepaError) as e:
+            f()
+        return e.value.code
+
+    assert grava(db, ep, "cam0", z, a) == primeira  # os mesmos passos de novo: aceito
+    assert codigo(lambda: grava(db, ep, "cam0", z + 1, a)) == "JEPA_E_CONFLICT"
+    assert codigo(lambda: db.read(999, ep)) == "JEPA_E_NOT_FOUND"
+    assert codigo(lambda: db.replay(ep, window=2, batch_size=0).__next__()) == "JEPA_E_INVALID"
+    velho = db.record(ep, source="dois", key="a")
+    db.record(ep, source="dois", key="a")
+    velho.append(z[0])
+    assert codigo(velho.flush) == "JEPA_E_FENCED"
+    nova = db.epoch(b"sem aprovar", license="MIT", grid=(2, 2), dim=3, dtype="f16")
+    assert codigo(lambda: grava(db, nova, "tres", z, a)) in ("JEPA_E_INVALID", "JEPA_E_SPACE_MISMATCH")
+    db.approve(nova, person="teste", why="para testar")
+    grava(db, nova, "tres", z, a)
+    with pytest.raises(jepadb.JepaError, match="referência"):
+        db.epoch(b"colapsado", license="MIT", grid=(2, 2), dim=3, dtype="f16", reference=np.ones((256, 4, 3)))
+
+
+def test_torch_com_processos(db, cheio):
+    torch = pytest.importorskip("torch")
+    from jepadb.torch import Replay
+
+    ep, acervo = cheio
+    dados = Replay(db, ep, window=4, context=2, batch_size=16, batches=10, seed=5)
+    um, tres = list(dados.loader()), list(dados.loader(num_workers=3))
+    assert [b.index for b in tres] == list(range(10))
+    for x, y in zip(um, tres, strict=True):
+        assert torch.equal(x.patches, y.patches) and torch.equal(x.actions, y.actions)
+        assert x.meta["run"] == y.meta["run"]

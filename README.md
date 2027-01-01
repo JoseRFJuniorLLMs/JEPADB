@@ -78,8 +78,8 @@ flowchart TB
     ACTOR -->|"a*"| ENV
 ```
 
-- **Já tem código e testes**: o log, as épocas (`space_epoch`) com o ajuste de Procrustes, o sorteio do Active Replay e a busca exata.
-- **Em andamento:** o vigia (Collapse Watchdog).
+- **Já tem código e testes**: o log, o vigia (Collapse Watchdog), as épocas (`space_epoch`) com o ajuste de Procrustes, o sorteio do Active Replay e a busca exata.
+- **Em andamento:** a entrada de dados e o servidor.
 - **Previsto:** o codec de 3 níveis, HNSW/DiskANN, CSR, Arrow Flight e os rollouts.
 
 O que cada seta leva, e o que fica fora do banco, está na [SPEC-000](docs/specs/00-visao-e-principios.md#onde-o-jepadb-entra-em-um-agente).
@@ -93,8 +93,8 @@ O que cada seta leva, e o que fica fora do banco, está na [SPEC-000](docs/specs
 | Bytes do bloco e do shard | `jepa-format` | escrita e testada |
 | Catálogo: épocas, saúde, adaptadores | `jepa-catalog` | escrito e testado |
 | Arquivos de blocos | `jepa-storage` | escrita; testada com queda em cada operação de disco |
-| Motor: junta tudo em um só ponto de commit | `jepa-engine` | em andamento |
-| Entrada e vigia de colapso | `jepa-ingest` | em andamento |
+| Motor: junta tudo em um só ponto de commit, e confere tudo | `jepa-engine` | escrito; testado com queda em cada operação de disco e com `kill -9` |
+| Vigia de colapso | `jepa-ingest` | escrito e testado; a entrada de dados está em andamento |
 | Busca exata e replay | `jepa-index-vector`, `jepa-replay` | escritos e testados; falta ligar ao motor |
 | Servidor e cliente Python | `jepa-server` | em andamento |
 | Máquina simulada, que falha de propósito | `jepa-testkit` | escrita, e usada pelos testes das outras |

@@ -1,0 +1,24 @@
+[package]
+name = "jepa-engine"
+description = "O banco do JEPADB: junta log, chaves, catálogo e arquivos em um só ponto de commit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+jepa-types.workspace = true
+jepa-format.workspace = true
+jepa-wal.workspace = true
+jepa-catalog.workspace = true
+jepa-storage.workspace = true
+crc32c.workspace = true
+
+[dev-dependencies]
+jepa-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

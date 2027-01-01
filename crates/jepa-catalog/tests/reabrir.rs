@@ -113,6 +113,12 @@ fn act(w: &mut World, op: &Op) -> Result<()> {
 
 /// O que tem de valer em todo retrato.
 fn check_invariants(s: &Snapshot) {
+    let waits = |s: &Snapshot| -> Vec<_> { s.waiting().map(|g| g.range()).collect() };
+    let all = [1, 2].map(|e| s.segments(EpochId(e), Role::Shared));
+    let expected = all.into_iter().flatten().filter(|g| g.segment.is_waiting());
+    assert!(expected.map(|g| g.range()).eq(waits(s)));
+    let again = Snapshot::from_checkpoint(&s.to_checkpoint()).unwrap();
+    assert_eq!(waits(&again), waits(s));
     let mut per_shard = std::collections::BTreeMap::<ShardId, (u64, u64)>::new();
     for b in s.blocks() {
         let e = per_shard.entry(b.block.addr.shard).or_default();

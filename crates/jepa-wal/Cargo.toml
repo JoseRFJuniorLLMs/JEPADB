@@ -1,0 +1,24 @@
+[package]
+name = "jepa-wal"
+description = "O log do JEPADB, único ponto de commit, e as chaves por trajetória"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+jepa-types.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+crc32c.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+jepa-testkit.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

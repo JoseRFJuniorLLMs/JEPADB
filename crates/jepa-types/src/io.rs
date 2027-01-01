@@ -47,7 +47,8 @@ pub struct DirEntry {
 /// de [`Fs::sync_dir`] na pasta que contém o nome.
 pub trait Fs: Send + Sync + Debug {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn File>>;
-    /// Cria a pasta e as que faltarem acima dela. Não é erro se já existir.
+    /// Cria a pasta e as que faltarem acima dela. Não é erro se já existir. O nome
+    /// só fica garantido com [`Env::create_dir`].
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
     /// As entradas da pasta, **em qualquer ordem**: quem precisa de ordem ordena.
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
@@ -146,6 +147,26 @@ impl Env {
         let mut b = [0u8; N];
         self.entropy.fill(&mut b)?;
         Ok(b)
+    }
+
+    /// Cria a pasta e garante o nome dela no disco: sem isto, uma queda de energia
+    /// leva a pasta inteira, com o que já tinha sido confirmado dentro.
+    ///
+    /// Sincroniza também quando a pasta já existe, porque quem a criou pode ter
+    /// caído antes. Nas pastas mais acima faz o que o sistema deixar: elas podem
+    /// não ser nossas.
+    pub fn create_dir(&self, path: &Path) -> io::Result<()> {
+        self.fs.create_dir_all(path)?;
+        let aqui = Path::new(".");
+        let mut acima = path.ancestors().skip(1).map(|p| match p.as_os_str() {
+            vazio if vazio.is_empty() => aqui,
+            _ => p,
+        });
+        if let Some(p) = acima.next() {
+            self.fs.sync_dir(p)?;
+        }
+        acima.for_each(|p| drop(self.fs.sync_dir(p)));
+        Ok(())
     }
 
     /// Publica `bytes` em `path` de uma vez só: quem abrir vê o arquivo antigo ou

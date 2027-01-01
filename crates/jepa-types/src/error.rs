@@ -34,6 +34,8 @@ pub enum Error {
     },
     /// O pedido está errado, e repetir não adianta.
     Invalid(String),
+    /// NaN ou infinito onde a fonte não pediu para aceitar.
+    NonFinite(String),
     NotFound(String),
     /// Já existe, e com outro conteúdo.
     Conflict(String),
@@ -75,6 +77,7 @@ impl Error {
             Self::Busy { .. } => "JEPA_E_BUSY",
             Self::TooLarge { .. } => "JEPA_E_TOO_LARGE",
             Self::Invalid(_) => "JEPA_E_INVALID",
+            Self::NonFinite(_) => "JEPA_E_NON_FINITE",
             Self::NotFound(_) => "JEPA_E_NOT_FOUND",
             Self::Conflict(_) => "JEPA_E_CONFLICT",
             Self::Fenced { .. } => "JEPA_E_FENCED",
@@ -114,6 +117,7 @@ impl fmt::Display for Error {
             | Self::Format(s)
             | Self::SpaceMismatch(s)
             | Self::Invalid(s)
+            | Self::NonFinite(s)
             | Self::NotFound(s)
             | Self::Conflict(s)
             | Self::ReadOnly(s)

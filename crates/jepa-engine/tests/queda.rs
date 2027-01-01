@@ -7,7 +7,7 @@ mod comum;
 use comum::*;
 use jepa_engine::{Committed, Engine, NewBlock};
 use jepa_testkit::{crash_everywhere, Crash, CrashPlan, Fault, Machine};
-use jepa_types::Result;
+use jepa_types::{BlockAddr, BlockRef, Result};
 use std::path::Path;
 
 /// O que o trabalho recebeu como certo.
@@ -18,6 +18,8 @@ struct Feito {
     /// Pediu para apagar, com ou sem resposta.
     pediu_apagar: Option<Trilha>,
     apagou: bool,
+    /// Blocos que a compactação mudou de lugar.
+    mudados: u64,
 }
 
 /// Uma vida curta com tudo: trajetória em claro e cifrada, grupo com um bloco
@@ -70,7 +72,7 @@ fn trabalho(m: &Machine) -> Feito {
                 f.apagou = db.erase(x.t).is_ok();
             }
             m.clock.advance_us(20_000_000);
-            let _ = db.collect();
+            f.mudados += db.compact(0.1).map_or(0, |c| c.moved_blocks);
         }
         let _ = db.close();
     }
@@ -102,10 +104,19 @@ fn cobra(m: &Machine, f: &Feito) -> std::result::Result<(), String> {
         let achado = s
             .block_at(jepa_catalog::TrackKey::of(&c.block), c.block.first_step)
             .ok_or_else(|| format!("sumiu {:?}", c.block))?;
-        if (achado.block, achado.lsn) != (c.block, c.lsn) {
+        // A compactação pode ter mudado o lugar, e só ele.
+        let no_lugar = BlockRef {
+            addr: BlockAddr {
+                shard: achado.block.addr.shard,
+                offset: achado.block.addr.offset,
+                ..c.block.addr
+            },
+            ..c.block
+        };
+        if (achado.block, achado.first_lsn) != (no_lugar, c.lsn) {
             return Err(format!("{c:?} virou {achado:?}"));
         }
-        confere(&db, &c.block)?;
+        confere(&db, &achado.block)?;
     }
     sem_problemas(&db)?;
 
@@ -148,7 +159,7 @@ fn o_trabalho_sem_falha_faz_o_que_promete() {
     let m = Machine::new(1);
     let f = trabalho(&m);
     assert_eq!((f.blocos.len(), f.trilhas.len()), (15, 3));
-    assert!(f.apagou);
+    assert!(f.apagou && f.mudados >= 2, "{} mudados", f.mudados);
     cobra(&m, &f).unwrap();
 }
 

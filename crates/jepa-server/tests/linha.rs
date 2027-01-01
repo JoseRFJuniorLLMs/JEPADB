@@ -9,7 +9,12 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// Um processo filho nasce com uma cópia da trava do banco, por um instante, e quem
+/// confere ao lado a veria ocupada.
+static ALONE: Mutex<()> = Mutex::new(());
 
 fn jepadb(args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_jepadb"));
@@ -77,6 +82,7 @@ fn serve(dir: &Path) -> Server {
 
 #[test]
 fn sobe_responde_cai_e_confere() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("dados");
     let d = dir.to_str().unwrap();
@@ -121,10 +127,51 @@ fn sobe_responde_cai_e_confere() {
     assert_eq!(ran(&["verify", d]).0, 0);
 }
 
+/// O que um byte de um arquivo do banco é.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    /// Estragar tem de dar defeito.
+    Data,
+    /// Repete o que o log diz, e se refaz: basta avisar.
+    Footer,
+    /// Espaço entre blocos. Não guarda nada.
+    Slack,
+}
+
+fn part(name: &Path, at: usize, blocks: &[jepa_types::BlockRef]) -> Part {
+    let text = name.to_str().unwrap();
+    if text.ends_with("durable.jpd") {
+        // Duas cópias de 48 bytes, cada uma no seu setor.
+        return match at % 4096 {
+            0..48 => Part::Data,
+            _ => Part::Slack,
+        };
+    }
+    if !text.starts_with("shards/") {
+        return Part::Data;
+    }
+    let of = |b: &jepa_types::BlockRef| {
+        let from = b.addr.offset as usize;
+        from..from + b.addr.len as usize
+    };
+    let mine = blocks
+        .iter()
+        .filter(|b| text.contains(&b.addr.shard.to_string()));
+    let end = mine.clone().map(|b| of(b).end).max().unwrap();
+    if at < 4096 || mine.clone().any(|b| of(b).contains(&at)) {
+        Part::Data
+    } else if at >= end.next_multiple_of(4096) {
+        Part::Footer
+    } else {
+        Part::Slack
+    }
+}
+
 /// Um bit trocado em qualquer arquivo do banco, em qualquer lugar que guarde dado:
-/// o `verify` sai com 1, e diz onde.
+/// o `verify` sai com 1, e diz onde. E o arquivo fica como estava.
 #[test]
 fn jepa_0009_r12_um_bit_trocado_em_cada_arquivo_aparece() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("dados");
     fill(&dir);
@@ -134,10 +181,18 @@ fn jepa_0009_r12_um_bit_trocado_em_cada_arquivo_aparece() {
     };
     let env = Env::os();
     let (code, v) = verify(&env, &args).unwrap();
-    assert_eq!(code, 0, "{v}");
+    assert_eq!((code, v["notes"].as_array().unwrap().len()), (0, 0), "{v}");
+    let blocks: Vec<_> = {
+        let db = open(env.clone(), &dir).unwrap();
+        let s = db.engine().snapshot();
+        let b = s.blocks().map(|b| b.block).collect();
+        db.close().unwrap();
+        b
+    };
 
     let all = files(&dir);
-    let (mut flips, mut missed) = (0, Vec::new());
+    let mut kinds: BTreeMap<String, u32> = BTreeMap::new();
+    let mut missed = Vec::new();
     for (path, good) in &all {
         let name = path.strip_prefix(&dir).unwrap();
         if name == Path::new("LOCK") || good.is_empty() {
@@ -146,35 +201,60 @@ fn jepa_0009_r12_um_bit_trocado_em_cada_arquivo_aparece() {
         // Os primeiros bytes, os últimos, e umas posições no meio.
         let n = good.len();
         let mut at: Vec<usize> = (0..40).map(|i| i * n / 40).collect();
-        at.extend([1, 9, 17, n - 1, n.saturating_sub(9), n.saturating_sub(40)]);
+        at.extend([1, 9, 17, 4096, 4101, 4140]);
+        at.extend([n - 1, n.saturating_sub(9), n.saturating_sub(40)]);
         at.retain(|i| *i < n);
         at.sort_unstable();
         at.dedup();
         for i in at {
+            let what = part(name, i, &blocks);
             let mut bad = good.clone();
             bad[i] ^= 1 << (i % 8);
             std::fs::write(path, &bad).unwrap();
-            flips += 1;
-            match verify(&env, &args) {
-                Ok((1, v)) => assert!(!v["problems"].as_array().unwrap().is_empty()),
-                Ok((_, _)) => missed.push(format!("{} byte {i} de {n}", name.display())),
-                Err(e) => missed.push(format!("{} byte {i}: erro {e}", name.display())),
+            let r = verify(&env, &args);
+            assert!(std::fs::read(path).unwrap() == bad, "consertou o arquivo");
+            let some = |v: &Value, k: &str| v[k].as_array().is_some_and(|a| !a.is_empty());
+            let right = match (&r, what) {
+                (Ok((1, v)), Part::Data | Part::Footer) => some(v, "problems"),
+                (Ok((0, v)), Part::Footer) => some(v, "notes"),
+                (Ok((0, _)), Part::Slack) => true,
+                _ => false,
+            };
+            let kind = name.components().next().unwrap().as_os_str();
+            *kinds
+                .entry(format!("{} {what:?}", kind.to_str().unwrap()))
+                .or_default() += 1;
+            if !right {
+                missed.push(format!(
+                    "{} byte {i} de {n} ({what:?}): {r:?}",
+                    name.display()
+                ));
             }
         }
         std::fs::write(path, good).unwrap();
     }
-    assert!(flips > 100, "{flips}");
     assert!(
         missed.is_empty(),
-        "{} de {flips}:\n{}",
+        "{}:\n{}",
         missed.len(),
         missed.join("\n")
     );
+    // Todo tipo de arquivo passou por aqui, e as três partes do shard também.
+    for k in [
+        "catalogo Data",
+        "chaves Data",
+        "log Data",
+        "shards Data",
+        "shards Footer",
+    ] {
+        assert!(kinds.contains_key(k), "{kinds:?}");
+    }
     assert_eq!(verify(&env, &args).unwrap().0, 0);
 }
 
 #[test]
 fn linha_de_comando_errada_diz_o_que_falta() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let parse = |a: &[&str]| Args::parse(a.iter().map(ToString::to_string));
     let a = parse(&["serve", "x", "--listen=127.0.0.1:0", "--tls-key", "k"]).unwrap();
     assert_eq!((a.command.as_str(), a.dir.to_str()), ("serve", Some("x")));

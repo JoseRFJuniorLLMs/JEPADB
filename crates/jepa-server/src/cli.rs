@@ -6,9 +6,9 @@ use crate::dry::dry_run;
 use crate::service::{bind, serve, verify_json, ServerOptions, Tls};
 use arrow_flight::{Action, FlightClient};
 use futures::TryStreamExt;
-use jepa_engine::{Engine, OpenReport};
+use jepa_engine::{Engine, OpenReport, Problem};
 use jepa_types::error::IoContext;
-use jepa_types::{Env, Error, Result};
+use jepa_types::{Env, Error, Lsn, Result};
 use jepa_wal::MasterKey;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -253,6 +253,18 @@ async fn asked_to_stop() {
 /// O que a abertura encontrou e vale dizer.
 fn notes(r: &OpenReport) -> Vec<String> {
     let mut v = Vec::new();
+    for (b, e) in &r.storage.damaged {
+        v.push(format!(
+            "PERDA DE DADO CONFIRMADO: shard {}, bloco {}: {e}",
+            b.addr.shard, b.addr.block
+        ));
+    }
+    if let Some(lsn) = r.unproven_after {
+        v.push(unproven(lsn));
+    }
+    for (s, e) in &r.storage.pending {
+        v.push(format!("o shard {s} ainda não deu para selar: {e}"));
+    }
     if r.created {
         v.push("banco novo".into());
     }
@@ -311,7 +323,9 @@ fn no_bank(dir: &Path) -> Error {
 pub fn verify(env: &Env, a: &Args) -> Result<(i32, Value)> {
     let (report, found) = match open_dry(env, a) {
         Ok((db, opened)) => {
-            let mut v = verify_json(&db.verify()?);
+            let mut r = db.verify()?;
+            r.problems.extend(problems_of(&opened));
+            let mut v = verify_json(&r);
             v["notes"] = json!(notes_dry(&opened));
             (v, true)
         }
@@ -327,9 +341,45 @@ pub fn verify(env: &Env, a: &Args) -> Result<(i32, Value)> {
     Ok((i32::from(!ok), report))
 }
 
+/// O que a abertura viu e a conferência do banco aberto já não vê, porque ela
+/// trabalhou em cima do conserto.
+fn problems_of(r: &OpenReport) -> Vec<Problem> {
+    let mut v: Vec<Problem> = r
+        .storage
+        .damaged
+        .iter()
+        .map(|(b, e)| Problem {
+            place: format!("shard {}, bloco {}", b.addr.shard, b.addr.block),
+            error: e.clone(),
+        })
+        .collect();
+    if let Some(lsn) = r.unproven_after {
+        v.push(Problem {
+            place: "log".into(),
+            error: Error::Corrupt(unproven(lsn)),
+        });
+    }
+    v.extend(r.rejected_checkpoints.iter().map(|c| Problem {
+        place: "checkpoint".into(),
+        error: Error::Corrupt(c.clone()),
+    }));
+    v
+}
+
+fn unproven(lsn: Lsn) -> String {
+    format!(
+        "a marca de durabilidade não está inteira. Até o registro {lsn} está tudo aqui; se algo confirmado depois dele se perdeu, não há como saber. Uma queda no meio da escrita da marca deixa o mesmo sinal, e nesse caso nada se perdeu"
+    )
+}
+
 /// O mesmo que [`notes`], dito de quem não mudou nada.
 fn notes_dry(r: &OpenReport) -> Vec<String> {
     let mut v = Vec::new();
+    for s in &r.storage.sealed {
+        v.push(format!(
+            "o shard {s} ficou aberto numa queda, ou o rodapé dele se estragou; a próxima abertura refaz o rodapé, que só repete o que o log diz"
+        ));
+    }
     if let Some(t) = &r.tail_cut {
         v.push(format!(
             "no fim do log há {} bytes de uma escrita sem confirmação ({}); a próxima abertura os separa",

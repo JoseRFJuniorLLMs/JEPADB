@@ -157,6 +157,17 @@ PyTorch: `jepadb.torch.Replay` é um `IterableDataset`, com um pedaço da sequê
 
 **Sem cópia?** Do gRPC até o `numpy`, a coluna é vista sem copiar quando a mensagem chega inteira e alinhada. Da memória para a GPU há uma cópia, com memória fixada se o PyTorch pedir. Nada disso é promessa: o teste mede e relata.
 
+## Linha de comando
+
+| Comando | O que faz |
+|---|---|
+| `jepadb init PASTA` | Cria um banco vazio, com a senha de acesso |
+| `jepadb serve PASTA` | Põe o banco no ar; cria se não existir. `--listen`, `--tls-cert`, `--tls-key`, `--master-key` |
+| `jepadb verify PASTA` | Confere tudo. Sai com 0 se está certo, 1 se achou defeito, 2 se não conseguiu conferir |
+| `jepadb status PASTA` | O que há no banco |
+
+`verify` e `status` aceitam `--json`. Com o servidor no ar, quem responde é ele. Parado, o comando abre o banco com as escritas **só na memória**: a abertura depois de uma queda conserta coisas, e quem confere não pode mudar a prova. O que se refaz sozinho, como o rodapé de um shard, sai como aviso, e não como defeito.
+
 ## Segurança
 
 O simples funciona sozinho, e o perigoso não abre sem querer.
@@ -178,7 +189,7 @@ O simples funciona sozinho, e o perigoso não abre sem querer.
 - **JEPA-0009-R9** Versão de API desconhecida DEVE dar `JEPA_E_UNSUPPORTED`.
 - **JEPA-0009-R10** Tamanho de mensagem, passos por pedido e chamadas ao mesmo tempo DEVEM ter teto. Cliente lento NÃO DEVE fazer a memória do servidor crescer sem limite.
 - **JEPA-0009-R11** O cliente Python DEVE funcionar só com `pyarrow` e `numpy`; `torch` e `jax` são opcionais.
-- **JEPA-0009-R12** O comando `verify` DEVE conferir log, catálogo e todos os blocos sem mudar nada, e DEVE sair com código diferente de zero se achar defeito.
+- **JEPA-0009-R12** O comando `verify` DEVE conferir log, catálogo, chaves e todos os blocos sem mudar nada no disco, nem o que a abertura consertaria, e DEVE sair com código diferente de zero se achar defeito.
 - **JEPA-0009-R13** O cliente DEVE conhecer a época pelo *hash* do arquivo de pesos, e NÃO PODE registrar uma época só pelo nome.
 
 ## Parâmetros

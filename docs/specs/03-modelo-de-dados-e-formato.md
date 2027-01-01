@@ -21,3 +21,195 @@ Colunas de metadados e buffers: step metadata, actions, scene/slot summary, patc
 
 ## Integridade e evolução
 Checksum rápido para corrupção acidental; hash criptográfico para identidade. Manifest referencia hash, tamanho, codec, epoch e range LSN. Readers rejeitam major incompatível. Campos opcionais têm defaults explícitos. Migração é operação explícita e transacional; sem alteração silenciosa da semântica.
+
+---
+
+# Detalhamento
+
+**Estado:** rascunho; nada implementado.
+
+## Modelo formal
+
+Uma trajetória tem passos `t = 0, 1, 2, ...`. O passo `t` tem `N` *patches*, cada um com um vetor de `d` números: `z[t,i]`.
+
+- **Ação.** `a[t]` é aplicada no estado `t` e leva a `t+1`. Na linha do passo `t` guardamos `action_in = a[t-1]`, a ação que **chegou** a ele. Assim a linha se basta para decodificar. No passo 0 não há `action_in`.
+- **Previsão do modelo.** `p[t,i]`, calculada pelo treinador com um preditor, um horizonte `k` e uma máscara.
+- **Resíduo do modelo.** `r[t,i] = z[t,i] - p[t,i]`, sempre no espaço do papel `target` (ou `shared`).
+- **Surpresa**, a única definição usada em todas as specs:
+
+```text
+surprise(t) = sqrt( soma_i |r[t,i]|^2 / (soma_i |z[t,i]|^2 + 1e-12) )     i: patches previstos e presentes
+```
+
+É relativa e sem unidade: 0 é acerto perfeito; 1 é errar tanto quanto prever zero. Ela **só tem sentido junto de** (`model_bundle_id`, `horizon_k`, política de máscara). Agregados de shard ou trajetória são média e percentil 95 **dos passos**.
+
+- **Resíduo do codec** é outra coisa: a diferença para a referência de compressão ([SPEC-004](04-codec-preditivo.md)). Nunca alimenta prioridade de treino.
+
+### Máscara de treino não é ausência
+
+A máscara diz o que o preditor não viu. Ela é sorteada a cada uso, e o *patch* mascarado é justamente o **alvo**: precisa estar guardado. Por isso o nível `MASKED` deste formato significa só **ausente ou inválido na captura** (proposta P6). A máscara usada em uma previsão vai na anotação daquela previsão.
+
+### Tempos
+
+| Campo | Quem dá | Uso |
+|---|---|---|
+| `step_index` | fonte | Ordem na trajetória |
+| `ts_capture_us` | relógio da fonte | Consulta por janela de tempo. Pode repetir ou recuar |
+| `ts_hlc` do evento | log | Quando foi gravado |
+| LSN | log | Ordem de commit e versão do catálogo |
+
+## Tipos numéricos
+
+| `dtype` | Código | Bytes | Como |
+|---|---|---|---|
+| `bf16` | 1 | 2 | Os 16 bits altos do binary32, little-endian, arredondado ao par mais próximo |
+| `f16` | 2 | 2 | IEEE binary16 |
+| `f32` | 3 | 4 | IEEE binary32 |
+
+Com valores próximos de N(0,1), a simulação dá erro relativo de 1,7e-3 em BF16 e 2,1e-4 em binary16: **oito vezes menos com os mesmos 2 bytes**. BF16 ganha em faixa, e não perde nada quando o *encoder* já produz BF16. "Sem perda" vale sempre em relação ao `dtype` da época.
+
+Na entrega por Arrow, `f16` usa `HalfFloat`; `bf16` usa `UInt16` com a extensão `jepadb.bf16`. Nunca `HalfFloat` para BF16.
+
+## Bloco latente (formato 1)
+
+Passos seguidos de uma trajetória, em little-endian. Os campos são lidos e escritos pelos deslocamentos abaixo, nunca por cópia de struct.
+
+**Cabeçalho, 128 bytes, sempre em claro:**
+
+| Desl. | Tipo | Campo | Nota |
+|---|---|---|---|
+| 0 | `[u8;4]` | magic | `JPB1` |
+| 4 | `u16` | format_version | 1 |
+| 6 | `u16` | header_len | 128 |
+| 8 | `u64` | trajectory_id | |
+| 16 | `u32` | first_step | |
+| 20 | `u16` | step_count | 1 a 256 |
+| 22 | `u16` | num_patches | 1 a 65.535 |
+| 24 | `u32` | latent_dim | 1 a 65.536 |
+| 28 | `u32` | space_epoch_id | |
+| 32 | `u32` | model_bundle_id | |
+| 36 | `u32` | codec_bundle_id | 0 se o codec não usa preditor |
+| 40 | `u8` | role | 0 context, 1 target, 2 shared |
+| 41 | `u8` | codec_id | 0 `ABS`, 1 `DELTA_COPY`, 2 `DELTA_PRED` |
+| 42 | `u8` | dtype | tabela acima |
+| 43 | `u8` | flags | bit 0 cifrado |
+| 44 | `u16` | action_dim | 0 se não há |
+| 46 | `u16` | proprio_dim | estado do corpo do robô; 0 se não há |
+| 48 | `[u8;16]` | block_id | ULID |
+| 64 | `u64` | body_len | como está no arquivo |
+| 72 | `i64` | min_ts_capture_us | |
+| 80 | `i64` | max_ts_capture_us | |
+| 88 | `[u8;12]` | nonce | zeros se em claro |
+| 100 | `u16` | scene_count | vetores de resumo por passo; 1 = cena |
+| 102 | `[u8;22]` | reservado | zeros, conferido na leitura |
+| 124 | `u32` | header_crc32c | dos bytes 0 a 123 |
+
+**Corpo**, cada parte começando em múltiplo de 64 a partir do início do corpo:
+
+1. tabela de passos: `step_count` × 64 bytes;
+2. resumos: `step_count × scene_count × latent_dim`, no `dtype`;
+3. `action_in`: `step_count × action_dim` em `f32`;
+4. `proprio`: `step_count × proprio_dim` em `f32`;
+5. payload de cada passo.
+
+**Entrada da tabela de passos, 64 bytes** (o antigo `LatentStepHeader`):
+
+| Desl. | Tipo | Campo | Nota |
+|---|---|---|---|
+| 0 | `u32` | step_index | |
+| 4 | `u32` | keyframe_step | igual a `step_index` em keyframe |
+| 8 | `i64` | ts_capture_us | |
+| 16 | `u64` | payload_offset | do início do corpo |
+| 24 | `u32` | payload_len | |
+| 28 | `u16` | flags | bit 0 keyframe; bit 1 tem ação; bit 2 houve buraco antes |
+| 30 | `u16` | n_absolute | |
+| 32 | `u16` | n_residual | |
+| 34 | `u16` | n_elided | |
+| 36 | `u16` | n_absent | os quatro somam `num_patches` |
+| 38 | `u16` | reservado | zero |
+| 40 | `f32` | err_rel_max | maior erro relativo por *patch*, medido ao codificar |
+| 44 | `[u8;16]` | recon_digest | 16 primeiros bytes do BLAKE3 do passo reconstruído |
+| 60 | `u32` | payload_crc32c | |
+
+Saíram do desenho inicial: `surprise_l2` e `epistemic_var` (chegam depois e mudam com o preditor: são anotação) e `scene_summary_offset` (a posição é calculada).
+
+**Payload de um passo:**
+
+1. níveis: 2 bits por *patch*, `ceil(N/4)` bytes;
+2. modo da referência: 1 bit por *patch*, `ceil(N/8)` bytes; 0 cópia, 1 previsão. Vale para os níveis `00` e `01`;
+3. preenchimento até múltiplo de 64;
+4. vetores absolutos, só dos *patches* `10`;
+5. preenchimento até múltiplo de 64;
+6. resíduos SQ4, só dos *patches* `01`.
+
+| Bits | Nível | Nome em SPEC-004 | Bytes com d = 1.024 |
+|---|---|---|---|
+| `00` | elidido | `COPY_REFERENCE` ou `PREDICTED` | 0 |
+| `01` | resíduo | `RESIDUAL_Q` | 544 |
+| `10` | absoluto | `ABSOLUTE` | 2.048 |
+| `11` | ausente | `MASKED` | 0 |
+
+*Patches* vão em **ordem de Morton** na grade: os bits de `x` e `y` intercalados, com `x` nos bits pares; em grade que não é potência de dois, ordena-se pelo código e numera-se em sequência. O vetor do *patch* de posição `j` com nível `L` é o de número "quantos `L` há antes de `j`", que se conta direto no mapa de bits.
+
+**Cifra.** Com `flags` bit 0, o corpo inteiro é ChaCha20-Poly1305 com a chave da trajetória, e os bytes 0 a 123 do cabeçalho autenticados junto. Ver um passo exige abrir o bloco todo.
+
+## Shard (formato 1)
+
+```text
+0       cabeçalho de 4.096 bytes: "JPS1", versão, shard_id, época, papel, crc32c
+4.096   bloco, bloco, ...   cada um começa em múltiplo de 4.096
+fim     rodapé, só quando selado: uma entrada por bloco (endereço, tamanho, trajetória, passos, tempos, BLAKE3)
+        fecho de 64 bytes: "JPSF", posição e tamanho do rodapé, nº de blocos, crc32c
+```
+
+O rodapé permite listar o shard sem o catálogo, para conferência e resgate. Quem **decide** o que existe é o log.
+
+**LSN não está no bloco**, porque o bloco é gravado antes do commit. Ele está no evento que nomeia o bloco.
+
+## Anotação
+
+Arquivo imutável ligado a blocos já confirmados: surpresa, incerteza e ganho de aprendizado por passo (`f32` cada), a máscara usada, e opcionalmente a surpresa por *patch* (`f16`). Chave: (bloco, `model_bundle_id`, `horizon_k`, política de máscara, revisão). O tensor do resíduo **não** é guardado no MVP: ele se recalcula.
+
+## Requisitos
+
+- **JEPA-0003-R1** Todo número persistido DEVE ser little-endian e lido por deslocamento.
+- **JEPA-0003-R2** O leitor DEVE conferir limites, somas e campos reservados **antes** de alocar memória ou usar um tamanho lido.
+- **JEPA-0003-R3** Versão maior desconhecida DEVE dar `JEPA_E_FORMAT`. Não se adivinha.
+- **JEPA-0003-R4** O bloco NÃO DEVE depender de outro bloco para ser lido: o primeiro passo é sempre keyframe.
+- **JEPA-0003-R5** O *hash* do bloco é o BLAKE3 do cabeçalho mais o corpo **como gravados**, e DEVE constar do evento de commit.
+- **JEPA-0003-R6** BF16 DEVE ser sempre rotulado como tal. NÃO DEVE sair como binary16.
+- **JEPA-0003-R7** Vetor com NaN ou infinito DEVE ser recusado, ou gravado como ausente se a fonte pedir; nunca guardado como número.
+- **JEPA-0003-R8** Trajetória imaginada DEVE ser marcada na abertura e ficar fora do replay por padrão.
+- **JEPA-0003-R9** Vetor de resumo DEVE ser a média dos *patches* presentes, salvo se a fonte enviar o seu e disser qual método usou.
+
+## Invariantes
+
+- **I1.** `n_absolute + n_residual + n_elided + n_absent = num_patches`, e batem com o mapa de bits.
+- **I2.** Keyframe não tem nível `00` nem `01`.
+- **I3.** Os passos de um bloco são contínuos: `step_index = first_step + posição`.
+
+## Falhas e recuperação
+
+| Falha | Erro | Efeito |
+|---|---|---|
+| CRC do cabeçalho errado | `JEPA_E_CORRUPT` | Bloco indisponível; segmento marcado |
+| CRC de um passo errado | `JEPA_E_CORRUPT` | Passos anteriores do bloco ainda servem; os seguintes que dependem dele, não |
+| `recon_digest` diferente | `JEPA_E_RECON_MISMATCH` | Não devolve o passo |
+| Rodapé ausente em shard aberto | nenhum | Normal; usa o log |
+
+## Contas
+
+Com 256 *patches*, d = 1.024 e 2 bytes: 524.288 bytes por passo; 18,87 GB por hora e por fluxo; 2,05 TB por bilhão de *patches*. Cabeçalhos e colunas fixas somam cerca de 2,3 kB por passo, ou 0,4 %. Mais em [dimensionamento](contas/resultado-dimensionamento.txt).
+
+## Critérios de aceitação
+
+- Ida e volta com propriedades aleatórias em todas as combinações de `dtype`, codec, grade e dimensão (cobre JEPA-0003-R1, JEPA-0003-R4 e JEPA-0003-R9).
+- *Fuzzing* de cabeçalho, tabela e rodapé por 24 horas, sem pânico nem alocação acima do tamanho do arquivo (cobre JEPA-0003-R2 e JEPA-0003-R3).
+- Trocar qualquer bit de um bloco é detectado (cobre JEPA-0003-R5).
+- Um bloco de exemplo, guardado no repositório, é lido igual por Rust e por um leitor Python independente (cobre JEPA-0003-R1 e JEPA-0003-R6).
+- NaN na entrada e trajetória imaginada seguem a regra (cobre JEPA-0003-R7 e JEPA-0003-R8).
+
+## Questões em aberto
+
+- **Q1. Lance ou Parquet em vez de formato próprio?** O bloco é unidade de commit, de cifra e de leitura ao mesmo tempo, e o [Lance](../REFERENCIAS.md#lance) tem manifesto próprio, que seria um segundo lugar decidindo o que existe. Recomendação: formato próprio por dentro, exportação para Parquet e Lance por fora.
+- **Q2. Guardar contexto e alvo?** Com EMA são dois vetores por *patch*, e o dobro do espaço. Recomendação: em época congelada, guardar só `shared` ou `target`.

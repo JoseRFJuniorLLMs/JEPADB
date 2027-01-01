@@ -28,14 +28,14 @@ O JEPADB guarda a **trajetória** inteira: estados, ações, resíduos e a vers�
 | [00](docs/specs/00-visao-e-principios.md) | Visão, escopo, glossário | pronta |
 | [01](docs/specs/01-arquitetura.md) | Arquitetura e ordem de escrita | pronta |
 | [02](docs/specs/02-workspace-e-crates.md) | Crates e dependências | pronta |
-| [03](docs/specs/03-modelo-de-dados-e-formato.md) | Modelo de dados e formato | inicial |
-| [04](docs/specs/04-codec-preditivo.md) | Codec e keyframes | inicial |
-| [05](docs/specs/05-space-epoch.md) | Épocas e adaptadores | inicial |
-| [06](docs/specs/06-collapse-watchdog.md) | Vigia de colapso | inicial |
+| [03](docs/specs/03-modelo-de-dados-e-formato.md) | Modelo de dados e formato | pronta |
+| [04](docs/specs/04-codec-preditivo.md) | Codec e keyframes | pronta |
+| [05](docs/specs/05-space-epoch.md) | Épocas e adaptadores | pronta |
+| [06](docs/specs/06-collapse-watchdog.md) | Vigia de colapso | pronta |
 | [07](docs/specs/07-active-replay-e-consultas.md) | Replay, transições e consultas | inicial |
 | [08](docs/specs/08-durabilidade-e-recuperacao.md) | Durabilidade, catálogo, recuperação | inicial |
 | [09](docs/specs/09-api-e-integracao-ml.md) | API, Flight, PyTorch e JAX | inicial |
-| [10](docs/specs/10-testes-e-roadmap.md) | Experimento de valor, testes, plano | inicial |
+| [10](docs/specs/10-testes-e-roadmap.md) | Experimento de valor, testes, plano | pronta |
 | [11](docs/specs/11-reaproveitamento-heraclitusdb.md) | Reaproveitamento do HeraclitusDB | pronta |
 | 12 | Índices vetorial e espaço-temporal | prevista |
 | 13 | Rollouts e pares divergentes | prevista |

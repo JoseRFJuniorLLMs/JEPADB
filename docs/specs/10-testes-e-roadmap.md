@@ -21,3 +21,126 @@ BF16 bruto, Arrow/IPC, Parquet, HDF5, LanceDB quando aplicável, HNSW sobre resu
 
 ## Gate de release
 Recovery automatizado, formatos documentados, migração/compatibilidade, fuzz dos parsers críticos, benchmarks reproduzíveis, SBOM, auditoria de dependências e política de segurança. Treinamento de modelos, cluster distribuído e GPU storage obrigatório ficam fora do roadmap inicial.
+
+---
+
+# Detalhamento
+
+**Estado:** rascunho; nada implementado, nenhum benchmark do JEPADB feito.
+
+## Experimento de valor: a pergunta que decide o projeto
+
+> **Treinar com a amostragem do JEPADB melhora o modelo em relação à amostragem uniforme, com o mesmo número de amostras?**
+
+Se a resposta for não, índice aproximado, grafo, codec e prioridade não têm para quem existir. E a pergunta **não precisa do banco**: responde-se com latentes em arquivo, `numpy` e um preditor pequeno. Por isso ela vem primeiro.
+
+### Desenho
+
+- **Tarefa:** prever o próximo estado latente, `z[t+1]` a partir de `z[t]` e da ação, com *encoder* congelado.
+- **Orçamento igual:** mesmo número de amostras, mesmo modelo, mesma taxa de aprendizado, mesma lista de sementes.
+
+| Braço | Amostragem |
+|---|---|
+| A. Uniforme | Todo passo com a mesma chance |
+| B. Uniforme por trajetória | Evita que trajetória longa domine |
+| C. **JEPADB** | Mistura de prioridade, recentes e âncoras, com peso de importância ([SPEC-007](07-active-replay-e-consultas.md)) |
+| D. C sem o peso | Mostra o efeito da correção |
+| E. Só surpresa | O caso ingênuo, sensível a ruído |
+
+- **Dados:** dois conjuntos, com uma parte de teste separada **por trajetória**, nunca por passo.
+- **Medida principal:** erro relativo de previsão em 1, 4 e 8 passos, na parte de teste, com média **uniforme**.
+- **Medidas secundárias:** o mesmo erro nos 10 % de transições mais difíceis; sucesso em planejamento, se houver simulador; tempo total, contando o custo de calcular prioridades.
+- **Repetições:** ao menos 10 sementes por braço, comparadas em pares, com intervalo de confiança de 95 %.
+- **Controle:** o gerador sintético do `jepa-testkit`, com uma região de ruído puro ("TV ruidosa") de tamanho conhecido.
+- Tudo isso é escrito e publicado **antes** de rodar.
+
+### Critério de desistência
+
+Comparando C com o melhor entre A e B:
+
+| Resultado | Decisão |
+|---|---|
+| Melhora de ao menos 5 % na medida principal nos dois conjuntos, com o intervalo todo acima de zero | Seguir o plano inteiro |
+| Empate na principal, e ao menos 10 % de melhora nas transições difíceis | Seguir com replay; adiar índice aproximado e codec até haver usuário |
+| Melhora só no conjunto sintético | Não seguir com prioridade. Rever a tese |
+| Sem melhora, ou piora | **Parar** prioridade, grafo, índice aproximado e codec. O JEPADB fica como armazém versionado de latentes com replay uniforme, **ou o projeto encerra** |
+
+Os 5 % e 10 % são escolha nossa, para o resultado compensar a complexidade. O dono pode mudar, mas antes de rodar.
+
+### Conjuntos de dados
+
+| Conjunto | Passos no tempo | Ações | O que prova | Licença |
+|---|---|---|---|---|
+| I-JEPA-Agro (folhas de soja) | não | não | Época, índice, vigia, proveniência | Dados do dono; **modelo CC-BY-NC-4.0** |
+| Sintético do `jepa-testkit` | sim | sim | Replay, ruído, colapso, drift, com resposta conhecida | Nosso |
+| **PushT** (empurrar um bloco em T, 2D), na versão do LeRobot | sim | sim | Replay, rollout, planejamento em máquina modesta | **A conferir.** Não conseguimos abrir a página nesta rodada |
+| **DROID** (braço robótico real), só uma fração | sim | sim | Vídeo real; é o dado usado no V-JEPA 2-AC | **A conferir** para os dados |
+
+Recomendação: **sintético e PushT** no experimento. PushT é pequeno, tem ação e simulador. Nenhum dado entra no projeto antes de a licença ser lida na fonte e anotada aqui. O *encoder* também precisa de licença compatível: o do I-JEPA-Agro não serve para produto comercial.
+
+## Plano por fases
+
+> **Proposta P8.** A ordem muda em relação à lista acima: o experimento vem primeiro, e o codec sai da frente do replay.
+
+| Fase | Entrega | Critério de saída | Se atrasar, cortar |
+|---|---|---|---|
+| **0. Valor** | Experimento acima, com arquivos e sem banco. Bloco de exemplo do formato | Relatório publicado e decisão tomada | Nada: é o que decide o resto |
+| **1. Motor** | `jepa-format`, `-wal`, `-storage`, `-catalog`; comando `verify`; cifra por trajetória | Testes de queda verdes; 20 fluxos de referência por 1 h sem perder passo confirmado, ou o limite real medido | Camada fria |
+| **2. Modelo JEPA** | Épocas, ingestão, vigia, anotações, busca **exata**. I-JEPA-Agro migrado | Mistura de épocas impossível; colapsos sintéticos detectados | Percentis por fonte |
+| **3. Replay** | Amostrador, Flight, cliente Python, PyTorch | O experimento da fase 0 repetido pelo banco dá o mesmo resultado | JAX |
+| **4. Codec** | `DELTA_COPY` e SQ4 na compactação | Limite de erro provado; razão medida de ao menos 1,5 | A fase toda |
+| **5. Ciclo de vida** | Retenção, exclusão, cópia, camada fria | Exclusão verificada de ponta a ponta | Camada fria em nuvem |
+| **6. Recuperação** | Rollouts, pares divergentes, adaptadores, índice em disco | Recall medido; utilidade em planejamento medida | Índice em disco |
+| **7. Endurecimento** | *Fuzz*, falhas, documentação, candidato a versão | *Gate* de release acima | — |
+
+A exclusão pode ser antecipada para antes da fase 3: **é obrigatória antes do primeiro dado com pessoa**. Não há prazo estimado: falta base para isso.
+
+O MVP são as fases 0 a 3.
+
+## Requisitos
+
+- **JEPA-0010-R1** Nenhuma fase de 4 a 6 DEVE começar sem a decisão da fase 0 registrada em [DECISOES](../DECISOES.md).
+- **JEPA-0010-R2** Resultado publicado DEVE trazer máquina, versão, dados, semente, comando e saída bruta, e DEVE incluir o que deu errado.
+- **JEPA-0010-R3** Meta DEVE ser escrita como meta, e medida como medida.
+- **JEPA-0010-R4** Comparação com outro sistema DEVE usar os mesmos dados, precisão e máquina, e a configuração recomendada pelo outro sistema.
+- **JEPA-0010-R5** Conjunto de dados e modelo DEVEM ter licença conferida na fonte e anotada antes do uso.
+- **JEPA-0010-R6** Cada requisito DEVE ter ao menos um teste que o cite pelo ID.
+
+## Metas a medir
+
+São **metas**, não resultados. Máquina de referência: 8 núcleos, 32 GB de RAM, um NVMe.
+
+| Meta | Valor | Como medir |
+|---|---|---|
+| Ingestão sustentada | 20 fluxos de referência (105 MB/s) por 1 h | Gerador a 10 Hz; passos confirmados contra relidos após queda |
+| Confirmação, p99 | até 400 ms com os parâmetros iniciais | Do envio à resposta, no cliente |
+| Reabrir com 1 milhão de blocos | até 10 s com *checkpoint* | Processo derrubado, disco frio |
+| Entrega de janelas de 16 passos | 80 % da banda medida com `fio` no mesmo padrão | Flight local, cache frio e quente, relatados à parte |
+| Busca exata, 1 milhão de cenas | até 100 ms | d = 1.024; p50 e p99 |
+| Vigia | até 5 % de uma CPU por fluxo | Com e sem o vigia, mesmo dado |
+| Falso alarme do vigia | até 1 em 1.000 janelas saudáveis | Conjunto de referência, nunca usado para ajustar |
+
+Baselines obrigatórios: arquivo cru com `mmap`, Arrow IPC e LanceDB. Se o arquivo cru com um índice simples empatar, isso é dito.
+
+## Matriz de falhas
+
+| Onde derrubar | O que se espera |
+|---|---|
+| Durante a escrita do bloco | Passo não confirmado some inteiro |
+| Entre o bloco e o evento | Idem; bytes sobrando são cortados |
+| Entre o evento e a resposta | Passo existe; o reenvio não duplica |
+| Na publicação da compactação | Vale o antigo ou o novo, nunca os dois nem nenhum |
+| Na exclusão | Ao voltar, a exclusão continua |
+| Disco cheio, escrita curta, erro de `fsync` | Para de aceitar escrita, com erro claro; leitura continua |
+| Bit trocado em bloco, evento, rodapé e *checkpoint* | Detectado. *Checkpoint* ruim só custa tempo |
+
+## Critérios de aceitação
+
+- O CI confere que todo ID de requisito aparece em algum teste (cobre JEPA-0010-R6).
+- O gerador de relatório falha sem os campos obrigatórios (cobre JEPA-0010-R2, JEPA-0010-R3 e JEPA-0010-R4).
+- A decisão da fase 0 e as licenças estão escritas antes do código da fase 4 (cobre JEPA-0010-R1 e JEPA-0010-R5).
+
+## Questões em aberto
+
+- **Q1. Quem roda a fase 0, e com que GPU?** Um preditor pequeno em PushT deve caber em uma GPU comum; confirmar em um ensaio curto.
+- **Q2. Dez sementes bastam?** Recomendação: rodar 3 primeiro, medir a variação, e calcular quantas são precisas para enxergar 5 %.

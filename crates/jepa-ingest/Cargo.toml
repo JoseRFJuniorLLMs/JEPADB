@@ -12,10 +12,13 @@ publish.workspace = true
 jepa-types.workspace = true
 jepa-catalog.workspace = true
 jepa-format.workspace = true
+jepa-engine.workspace = true
 blake3.workspace = true
 
 [dev-dependencies]
 jepa-testkit.workspace = true
+jepa-storage.workspace = true
+jepa-wal.workspace = true
 proptest.workspace = true
 
 [lints]

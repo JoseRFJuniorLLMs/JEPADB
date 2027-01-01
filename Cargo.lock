@@ -846,7 +846,9 @@ dependencies = [
 name = "jepa-index-vector"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "half",
+ "jepa-catalog",
  "jepa-testkit",
  "jepa-types",
 ]
@@ -857,9 +859,12 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "jepa-catalog",
+ "jepa-engine",
  "jepa-format",
+ "jepa-storage",
  "jepa-testkit",
  "jepa-types",
+ "jepa-wal",
  "proptest",
 ]
 
@@ -868,6 +873,8 @@ name = "jepa-replay"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "jepa-catalog",
+ "jepa-testkit",
  "jepa-types",
 ]
 
@@ -902,7 +909,11 @@ name = "jepa-testkit"
 version = "0.1.0"
 dependencies = [
  "half",
+ "jepa-catalog",
+ "jepa-engine",
+ "jepa-format",
  "jepa-types",
+ "jepa-wal",
 ]
 
 [[package]]

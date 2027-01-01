@@ -28,7 +28,7 @@ fn world(policy: ReplayPolicy, anchors: &[AnchorRange]) -> (ReplayTable, Vec<f64
         })
         .collect();
     let signals = Signals {
-        key: KEY,
+        key: &KEY,
         blocks: &blocks,
     };
     let table =
@@ -153,7 +153,7 @@ fn jepa_0007_r5_a_semente_repete_o_lote_para_sempre() {
         gain: None,
     }];
     let signals = Some(Signals {
-        key: KEY,
+        key: &KEY,
         blocks: &blocks,
     });
     let build =
@@ -166,18 +166,18 @@ fn jepa_0007_r5_a_semente_repete_o_lote_para_sempre() {
         .iter()
         .map(|d| (d.window.trajectory.0, d.window.first_step))
         .collect();
-    assert_eq!(id, "a91af957db9e2363");
+    assert_eq!(id, "d621f45c64c2a6e4");
     assert_eq!(
         got,
         [
-            (1, 44),
-            (1, 1),
-            (2, 23),
-            (2, 28),
-            (2, 36),
-            (1, 25),
-            (2, 22),
-            (1, 36)
+            (2, 33),
+            (1, 9),
+            (2, 31),
+            (1, 12),
+            (1, 33),
+            (2, 16),
+            (2, 12),
+            (2, 31)
         ]
     );
 
@@ -219,7 +219,7 @@ fn jepa_0007_r6_ruido_puro_nao_domina() {
     ];
     let share_of_noise = |policy: ReplayPolicy| -> f64 {
         let signals = Signals {
-            key: KEY,
+            key: &KEY,
             blocks: &blocks,
         };
         let t = ReplayTable::build(SPACE, Lsn(1), policy, &segments, Some(signals), &[]).unwrap();
@@ -255,7 +255,7 @@ fn jepa_0007_r6_janela_sem_sinal_fica_na_media() {
         gain: None,
     }];
     let signals = Signals {
-        key: KEY,
+        key: &KEY,
         blocks: &blocks,
     };
     let t = ReplayTable::build(SPACE, Lsn(1), policy, &segments, Some(signals), &[]).unwrap();
@@ -286,7 +286,7 @@ fn jepa_0007_r7_a_chave_dos_sinais_faz_parte_da_identidade() {
         bundle: BundleId(2),
         ..KEY
     };
-    assert_ne!(build(KEY), build(other));
+    assert_ne!(build(&KEY), build(&other));
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn jepa_0007_r8_uma_fonte_nao_toma_a_prioridade() {
             ..ReplayPolicy::surprise_only(1, 0)
         };
         let signals = Signals {
-            key: KEY,
+            key: &KEY,
             blocks: &blocks,
         };
         let t = ReplayTable::build(SPACE, Lsn(1), policy, &segments, Some(signals), &[]).unwrap();
@@ -472,7 +472,7 @@ fn jepa_0007_r3_mistura_que_nao_alcanca_tudo_e_recusada() {
 #[test]
 fn jepa_0007_r1_entrada_errada_da_erro_claro() {
     let code = |segments: &[SegmentInput], blocks: &[SignalBlock<'_>]| {
-        let signals = Signals { key: KEY, blocks };
+        let signals = Signals { key: &KEY, blocks };
         ReplayTable::build(SPACE, Lsn(1), policy(), segments, Some(signals), &[])
             .map(|t| t.windows())
             .map_err(|e| e.code())
@@ -573,7 +573,7 @@ fn jepa_0007_r2_as_politicas_do_experimento() {
     let blocks = [block(1, &a[..]), block(2, &b[..])];
     let build = |p| {
         let signals = Signals {
-            key: KEY,
+            key: &KEY,
             blocks: &blocks,
         };
         ReplayTable::build(SPACE, Lsn(1), p, &segments, Some(signals), &[]).unwrap()

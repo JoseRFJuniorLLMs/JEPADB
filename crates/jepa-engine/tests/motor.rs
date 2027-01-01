@@ -408,7 +408,7 @@ fn a_coleta_respeita_quem_ainda_le() {
     let fica = trilha(&db, "fica", true).unwrap();
     let c = grava(&db, &fica, 0..4).unwrap();
     let antigo = db.snapshot();
-    db.erase(vai.t).unwrap();
+    db.erase(vai.t, &quem()).unwrap();
     m.clock.advance_us(60_000_000);
     let shards = arquivos(&m, "shards").len();
     assert!(shards > 2, "{shards}");

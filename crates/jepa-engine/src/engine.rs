@@ -2,11 +2,11 @@
 
 use crate::checkpoint::Checkpoints;
 use crate::identity::Identity;
-use jepa_catalog::{CommittedBlock, Draft, Event, Snapshot, TrackKey, RECORD_KIND};
+use jepa_catalog::{Actor, CommittedBlock, Draft, Event, Snapshot, TrackKey, RECORD_KIND};
 use jepa_format::{BlockHeader, EncodedBlock};
 use jepa_storage::{Storage, Writer};
 use jepa_types::error::IoContext;
-use jepa_types::io::{Env, File, OpenMode};
+use jepa_types::io::{Clock, Env, File, OpenMode};
 use jepa_types::limits::MAX_BLOCKS_PER_COMMIT;
 use jepa_types::{
     BlockAddr, BlockCipher, BlockReader, BlockRef, Error, EventLog, Lsn, Result, ShardId, StepData,
@@ -138,6 +138,7 @@ pub(crate) struct Db {
 
     created_us: i64,
     db_id: [u8; 16],
+    clock: Arc<dyn Clock>,
     /// A trava do banco: vale enquanto o arquivo estiver aberto.
     _lock: Box<dyn File>,
 }
@@ -244,6 +245,7 @@ impl Engine {
             broken: OnceLock::new(),
             created_us: id.created_us,
             db_id: id.db_id,
+            clock: env.clock.clone(),
             _lock: guard,
         });
         let worker = options.background.then(|| {
@@ -318,11 +320,19 @@ impl Engine {
     ///
     /// Trajetória em claro (de fonte sem pessoas) não tem chave: os bytes ficam
     /// no arquivo até a coleta.
-    pub fn erase(&self, trajectory: TrajectoryId) -> Result<()> {
+    ///
+    /// `actor` é quem mandou apagar, e fica no log com a hora. O nome e o endereço
+    /// da mídia da trajetória também ficam lá, em claro: não ponha neles nada que
+    /// diga quem é a pessoa.
+    pub fn erase(&self, trajectory: TrajectoryId, actor: &Actor) -> Result<()> {
         self.db
             .update(|d| match d.snapshot().trajectory(trajectory) {
                 Some(t) if t.erased => Ok(()),
-                _ => d.push(Event::TrajectoryErased { trajectory }),
+                _ => d.push(Event::TrajectoryErased {
+                    trajectory,
+                    actor: actor.clone(),
+                    at_us: self.db.clock.wall_us(),
+                }),
             })?;
         // Da primeira vez já foi; aqui é para quem repete.
         let _g = lock(&self.db.erasing);
@@ -443,7 +453,7 @@ impl Db {
             for e in d.events() {
                 match e {
                     Event::TrajectoryOpened { id, .. } => opened.push(*id),
-                    Event::TrajectoryErased { trajectory } => erased.push(*trajectory),
+                    Event::TrajectoryErased { trajectory, .. } => erased.push(*trajectory),
                     _ => {}
                 }
             }

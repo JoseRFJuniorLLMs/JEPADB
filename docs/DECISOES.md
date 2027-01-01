@@ -120,3 +120,15 @@ Que fontes têm pessoas, com que base legal e por quanto tempo? Recomendação: 
 ### D7. Domínio do primeiro teste
 
 Recomendação: dois. I-JEPA-Agro para época, índice, vigia e proveniência; e um conjunto com passos e ações para replay e rollout. Ver a [SPEC-010](specs/10-testes-e-roadmap.md).
+
+### D8. Replay por erro
+
+**Provisório, em 01/01/2027. O dono ainda não confirmou.** No [experimento de valor](../experimentos/valor/RESULTADO.md), escolher as janelas pelo erro treinou tão bem quanto sortear ao acaso (+0,0 %, e o plano pedia 5 %). Pela tabela da [SPEC-010](specs/10-testes-e-roadmap.md), isso manda parar a prioridade ou o projeto.
+
+Até ele decidir, seguimos com a saída mais fácil de desfazer:
+
+- O sorteio padrão é o **uniforme**. A política por prioridade continua no código, desligada, para quem a pedir.
+- O codec e a busca aproximada ficam **parados** até um teste com dados reais.
+- O resto do banco não depende disto: guardar latentes com versão, recuperar depois de queda, recusar mistura de épocas, entregar janelas.
+
+Muda se o teste com dados reais der ganho, ou se o dono escolher outra saída: seguir com o plano inteiro, ou encerrar.

@@ -190,7 +190,7 @@ async fn serve_async(env: &Env, a: &Args, out: &mut dyn Write) -> Result<()> {
     let (db, report) = Database::open(env.clone(), &a.dir, a.engine(env)?, DbOptions::default())?;
     let auth = Auth::open(env, &a.dir)?;
     let scheme = if tls.is_some() { "grpc+tls" } else { "grpc" };
-    let url = format!("{scheme}://{at}");
+    let url = format!("{scheme}://{}", reachable(at));
     let endpoint = a.dir.join(ENDPOINT_FILE);
     env.publish(&endpoint, format!("{url}\n").as_bytes())
         .ctx(|| format!("gravar {}", endpoint.display()))?;
@@ -233,6 +233,15 @@ async fn serve_async(env: &Env, a: &Args, out: &mut dyn Write) -> Result<()> {
     }
     served?;
     print(out, "desligado")
+}
+
+/// Por onde um cliente desta máquina chega. Quem escuta em todos os endereços
+/// responde em `localhost`, que é também o nome que o certificado costuma ter.
+fn reachable(at: SocketAddr) -> String {
+    if at.ip().is_unspecified() {
+        return format!("localhost:{}", at.port());
+    }
+    at.to_string()
 }
 
 async fn asked_to_stop() {

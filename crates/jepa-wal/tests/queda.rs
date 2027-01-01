@@ -15,7 +15,7 @@ fn open(m: &Machine, max: u64) -> jepa_types::Result<Log> {
     let opts = LogOptions {
         segment_max_bytes: max,
     };
-    Ok(Log::open(m.env(), Path::new("/log"), ID, opts)?.0)
+    Ok(Log::open(m.env(), Path::new("/banco/dados/log"), ID, opts)?.0)
 }
 
 fn body(seed: u64, i: u64) -> Vec<u8> {

@@ -157,7 +157,8 @@ impl Env {
     /// na lista pode ter sido criado por um processo que morreu antes de garantir
     /// o nome; quem o usa sem isto confirma dado em um arquivo que pode sumir.
     ///
-    /// Nas pastas mais acima faz o que o sistema deixar: elas podem não ser nossas.
+    /// Nas pastas mais acima, falta de permissão não é erro: elas podem não ser
+    /// nossas. Erro de disco é, porque uma delas pode ter nascido agora.
     pub fn create_dir(&self, path: &Path) -> io::Result<()> {
         self.fs.create_dir_all(path)?;
         self.fs.sync_dir(path)?;
@@ -169,7 +170,19 @@ impl Env {
         if let Some(p) = acima.next() {
             self.fs.sync_dir(p)?;
         }
-        acima.for_each(|p| drop(self.fs.sync_dir(p)));
+        let alheia = |e: &io::Error| {
+            use ErrorKind::{InvalidInput, PermissionDenied, ReadOnlyFilesystem, Unsupported};
+            matches!(
+                e.kind(),
+                PermissionDenied | Unsupported | InvalidInput | ReadOnlyFilesystem
+            )
+        };
+        for p in acima {
+            match self.fs.sync_dir(p) {
+                Err(e) if alheia(&e) => {}
+                r => r?,
+            }
+        }
         Ok(())
     }
 

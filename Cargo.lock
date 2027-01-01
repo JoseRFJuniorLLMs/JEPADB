@@ -859,9 +859,12 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "jepa-catalog",
+ "jepa-engine",
  "jepa-format",
+ "jepa-storage",
  "jepa-testkit",
  "jepa-types",
+ "jepa-wal",
  "proptest",
 ]
 

@@ -4,58 +4,60 @@
 
 # JEPADB
 
-**Joint-Embedding Predictive Database:** a memória viva do que um modelo JEPA entendeu, com o tempo, as ações e o que o surpreendeu.
+**Joint-Embedding Predictive Database:** the living memory of what a JEPA model understood, with the time, the actions and what surprised it.
 
-> **Estado: em construção.** O código entra aqui no `main` à medida que compila e passa nos testes. Ainda não há versão para usar, nem benchmark. Todo número de desempenho aqui é conta, medida de outra peça ou hipótese, e está dito qual.
+> **Status: under construction.** Code lands here on `main` as soon as it compiles and passes the tests. There is no usable release yet, and no benchmark. Every performance figure in this README is a calculation, a measurement of something else or a hypothesis, and the text says which.
 
-## Em 30 segundos
+The specifications, the decision log and the code comments are written in Portuguese; this README is in English.
 
-Um carro filma a rua. O vídeo fica onde sempre ficou, no disco ou na nuvem. Um *encoder* JEPA olha cada instante e devolve uma grade de vetores: o que ele entendeu da cena. É isso que o JEPADB guarda, ligado ao instante, à ação e à versão do modelo.
+## In 30 seconds
 
-Um passo, escrito para gente ler (no disco ele é binário):
+A car films the street. The video stays where it always was, on disk or in the cloud. A JEPA encoder looks at each instant and returns a grid of vectors: what it understood of the scene. That is what JEPADB stores, tied to the instant, the action and the model version.
 
-| Campo | Exemplo | O que é |
+One step, written for people to read (on disk it is binary):
+
+| Field | Example | What it is |
 |---|---|---|
-| `trajectory_id`, `step_index` | 17, 42 | O instante 42 do trajeto 17. O 41 e o 43 são os vizinhos |
-| `space_epoch_id` | 3 | A versão exata do *encoder*, conhecida pelo *hash* dos pesos |
-| `patches` | 16 × 16 vetores | O que o modelo viu em cada pedaço da imagem |
-| `summary` | 1 vetor | A cena inteira, para buscar cenas parecidas |
-| `action_in` | volante −0,15; freio 0,40 | A ação que levou a este instante |
-| mídia de origem | `cam04.mp4`, 4,2 s | O ponteiro para o vídeo |
-| `surprise` | 0,84 | Quanto o preditor errou. Chega depois, como anotação |
-| saúde | `healthy` | Se o trecho pode ir para o treino |
+| `trajectory_id`, `step_index` | 17, 42 | Instant 42 of trajectory 17. Instants 41 and 43 are its neighbors |
+| `space_epoch_id` | 3 | The exact version of the encoder, known by the hash of its weights |
+| `patches` | 16 × 16 vectors | What the model saw in each piece of the image |
+| `summary` | 1 vector | The whole scene, for finding similar scenes |
+| `action_in` | steering −0.15; brake 0.40 | The action that led to this instant |
+| source media | `cam04.mp4`, 4.2 s | The pointer to the video |
+| `surprise` | 0.84 | How wrong the predictor was. It arrives later, as an annotation |
+| health | `healthy` | Whether the segment may be used for training |
 
-Um pedestre entra na faixa, o preditor não esperava, a surpresa sobe. No dia seguinte, quem treina pede ao banco as janelas em que o modelo mais errou, e recebe os passos, as ações e o peso que corrige o viés do sorteio. Sem abrir o vídeo.
+A pedestrian steps into the lane, the predictor did not expect it, and the surprise goes up. The next day, whoever trains the model asks the database for the windows where it was most wrong, and gets the steps, the actions and the weight that corrects the sampling bias. Without opening the video.
 
-## O que é, e o que não é
+## What it is, and what it is not
 
-- **Serve para** treinar preditores e modelos de mundo com *encoder* congelado, gravar ao vivo o que robôs e câmeras veem, achar trechos parecidos e vigiar produção.
-- **Não substitui o vídeo.** O pré-treino do *encoder* muda os pesos a cada passo e precisa dos pixels. Aí o JEPADB só indica que trecho reler.
-- **Não economiza disco por si.** Sem compressão, 16 × 16 vetores de 1.024 números a 10 passos por segundo são 5,24 MB/s, mais que um vídeo comprimido. Um codec que guarda só o que mudou está previsto, e depende de medir se compensa ([SPEC-004](docs/specs/04-codec-preditivo.md)).
-- **Não prova causa.** Guarda o que veio depois do quê.
+- **It is for** training predictors and world models on top of a frozen encoder, recording live what robots and cameras see, finding similar segments and monitoring production.
+- **It does not replace the video.** Pre-training the encoder changes the weights at every step and needs the pixels. There, JEPADB only tells you which segment to read again.
+- **It does not save disk space by itself.** Uncompressed, 16 × 16 vectors of 1,024 numbers at 10 steps per second are 5.24 MB/s, more than a compressed video. A codec that stores only what changed is planned, and depends on measuring whether it pays off ([SPEC-004](docs/specs/04-codec-preditivo.md)).
+- **It does not prove causation.** It stores what came after what.
 
-É um produto próprio, em Rust, com o código escrito do zero, um único ponto de commit e sem PostgreSQL. O desenho aproveita a experiência do [HeraclitusDB](https://github.com/JoseRFJuniorLLMs/HeraclitusDB) ([o que veio de lá](docs/specs/11-reaproveitamento-heraclitusdb.md)).
+It is a product of its own, in Rust, with code written from scratch, a single commit point and no PostgreSQL. The design builds on the experience of [HeraclitusDB](https://github.com/JoseRFJuniorLLMs/HeraclitusDB) ([what came from there](docs/specs/11-reaproveitamento-heraclitusdb.md)).
 
-## Onde o JEPADB entra
+## Where JEPADB fits
 
-O JEPADB é a memória de um agente que percebe, prevê e age, inspirado na arquitetura de agente autônomo de Yann LeCun ([notas de aula](https://arxiv.org/abs/2306.02572)).
+JEPADB is the memory of an agent that perceives, predicts and acts, inspired by Yann LeCun's autonomous agent architecture ([lecture notes](https://arxiv.org/abs/2306.02572)).
 
 ```mermaid
 flowchart TB
-    CFG["Configurator<br/>(Objetivos e Controle)"]
+    CFG["Configurator<br/>(Goals and Control)"]
 
-    PERC["Perception<br/>(Encoder I-JEPA / V-JEPA)<br/>x_t → z_t"]
-    WM["World Model<br/>(Preditor g_phi)<br/>(z_t, a_t) → z_hat"]
+    PERC["Perception<br/>(I-JEPA / V-JEPA Encoder)<br/>x_t → z_t"]
+    WM["World Model<br/>(Predictor g_phi)<br/>(z_t, a_t) → z_hat"]
     COST["Cost / Critic<br/>(Intrinsic Cost + Trainable Critic)"]
-    ACTOR["Actor / MPC<br/>(Planejamento de Ações)"]
-    ENV(["Ambiente / Mundo Físico"])
+    ACTOR["Actor / MPC<br/>(Action Planning)"]
+    ENV(["Environment / Physical World"])
 
-    subgraph JEPADB["JEPADB — Memória Episódica (código próprio em Rust)"]
+    subgraph JEPADB["JEPADB — Episodic Memory (its own code, in Rust)"]
         direction TB
         WD["Collapse Watchdog O(d)<br/>(Welford + Sketching)"]
-        CODEC["Codec Preditivo 3 Níveis<br/>(00 Elidido | 01 SQ-4bit | 10 BF16)"]
-        RIVER["O Rio — Log Imutável + ULID DAG<br/>(Trajetórias Causais)"]
-        IDX["Índices por space_epoch<br/>(HNSW/DiskANN + CSR + Procrustes)"]
+        CODEC["3-Level Predictive Codec<br/>(00 Elided | 01 SQ-4bit | 10 BF16)"]
+        RIVER["The River — Immutable Log + ULID DAG<br/>(Causal Trajectories)"]
+        IDX["Indexes per space_epoch<br/>(HNSW/DiskANN + CSR + Procrustes)"]
         WD --> CODEC --> RIVER --> IDX
     end
 
@@ -64,86 +66,86 @@ flowchart TB
     CFG -.-> COST
 
     PERC -->|"z_t (patches)"| WM
-    WM -->|"z_hat (estado previsto)"| COST
+    WM -->|"z_hat (predicted state)"| COST
 
     PERC -->|"z_t, raw_ref, space_epoch"| WD
-    WM -->|"z_hat, resíduo r_t, incerteza"| CODEC
-    COST -->|"custo / sinal de surpresa"| RIVER
+    WM -->|"z_hat, residual r_t, uncertainty"| CODEC
+    COST -->|"cost / surprise signal"| RIVER
 
     IDX -->|"Active Replay (Arrow Flight)"| WM
-    IDX -->|"Trajetórias históricas (Critique)"| COST
-    IDX -->|"Rollouts MPC (top-k)"| ACTOR
-    COST -->|"energia / custo previsto"| ACTOR
-    ACTOR -->|"ação executada a_t"| RIVER
+    IDX -->|"Historical trajectories (Critique)"| COST
+    IDX -->|"MPC rollouts (top-k)"| ACTOR
+    COST -->|"energy / predicted cost"| ACTOR
+    ACTOR -->|"executed action a_t"| RIVER
     ACTOR -->|"a*"| ENV
 ```
 
-- **Já tem código e testes**: o log, o vigia (Collapse Watchdog), as épocas (`space_epoch`) com o ajuste de Procrustes, o sorteio do Active Replay e a busca exata.
-- **Em andamento:** a entrada de dados e o servidor.
-- **Previsto:** o codec de 3 níveis, HNSW/DiskANN, CSR, Arrow Flight e os rollouts.
+- **Already has code and tests:** the log, the epochs (`space_epoch`) with the Procrustes fit, the Collapse Watchdog, Active Replay sampling and exact search.
+- **In progress:** data ingestion and the server.
+- **Planned:** the 3-level codec, HNSW/DiskANN, CSR, Arrow Flight and the rollouts.
 
-O que cada seta leva, e o que fica fora do banco, está na [SPEC-000](docs/specs/00-visao-e-principios.md#onde-o-jepadb-entra-em-um-agente).
+What each arrow carries, and what stays outside the database, is in [SPEC-000](docs/specs/00-visao-e-principios.md#onde-o-jepadb-entra-em-um-agente).
 
-## Como está
+## Current state
 
-| Parte | Crate | Situação |
+| Part | Crate | Status |
 |---|---|---|
-| Tipos, erros, disco trocável | `jepa-types` | escrita e testada |
-| Log e chaves por trajetória | `jepa-wal` | escrita; testada com queda em cada operação de disco |
-| Bytes do bloco e do shard | `jepa-format` | escrita e testada |
-| Catálogo: épocas, saúde, adaptadores | `jepa-catalog` | escrito e testado |
-| Arquivos de blocos | `jepa-storage` | escrita; testada com queda em cada operação de disco |
-| Motor: junta tudo em um só ponto de commit, e confere tudo | `jepa-engine` | escrito; testado com queda em cada operação de disco e com `kill -9` |
-| Vigia de colapso | `jepa-ingest` | escrito e testado; a entrada de dados está em andamento |
-| Busca exata e replay | `jepa-index-vector`, `jepa-replay` | escritos e testados; falta ligar ao motor |
-| Servidor e cliente Python | `jepa-server` | em andamento |
-| Máquina simulada, que falha de propósito | `jepa-testkit` | escrita, e usada pelos testes das outras |
-| Codec, índice aproximado, *rollouts* | — | esperam o [experimento de valor](docs/specs/10-testes-e-roadmap.md#experimento-de-valor-a-pergunta-que-decide-o-projeto) |
+| Types, errors, swappable disk | `jepa-types` | written and tested |
+| Log and per-trajectory keys | `jepa-wal` | written; tested with a crash at every disk operation |
+| Block and shard bytes | `jepa-format` | written and tested |
+| Catalog: epochs, health, adapters | `jepa-catalog` | written and tested |
+| Block files | `jepa-storage` | written; tested with a crash at every disk operation |
+| Engine: joins everything in a single commit point, and verifies all of it | `jepa-engine` | written; tested with a crash at every disk operation and with `kill -9` |
+| Collapse watchdog | `jepa-ingest` | written and tested; data ingestion is in progress |
+| Exact search and replay | `jepa-index-vector`, `jepa-replay` | written and tested; not yet connected to the engine |
+| Server and Python client | `jepa-server` | in progress |
+| Simulated machine that fails on purpose | `jepa-testkit` | written, and used by the tests of the other crates |
+| Codec, approximate index, rollouts | — | waiting for the [value experiment](docs/specs/10-testes-e-roadmap.md#experimento-de-valor-a-pergunta-que-decide-o-projeto) |
 
 ```bash
-cargo test --workspace            # testes, com a máquina simulada que falha de propósito
-python3 -I scripts/regras.py      # dependências, licenças e requisitos sem teste
+cargo test --workspace            # tests, with the simulated machine that fails on purpose
+python3 -I scripts/regras.py      # dependencies, licenses and requirements without a test
 ```
 
-## Especificações
+## Specifications
 
-**Pronta** quer dizer aberta a crítica, e não aprovada. **Inicial** tem só o texto de partida, sem requisitos numerados.
+**Ready** means open to criticism, not approved. **Initial** means it only has the starting text, without numbered requirements.
 
-| Spec | Assunto | Situação |
+| Spec | Subject | Status |
 |---|---|---|
-| [00](docs/specs/00-visao-e-principios.md) | Visão, escopo, glossário | pronta |
-| [01](docs/specs/01-arquitetura.md) | Arquitetura e ordem de escrita | pronta |
-| [02](docs/specs/02-workspace-e-crates.md) | Crates e dependências | pronta |
-| [03](docs/specs/03-modelo-de-dados-e-formato.md) | Modelo de dados e formato | pronta |
-| [04](docs/specs/04-codec-preditivo.md) | Codec e keyframes | pronta |
-| [05](docs/specs/05-space-epoch.md) | Épocas e adaptadores | pronta |
-| [06](docs/specs/06-collapse-watchdog.md) | Vigia de colapso | pronta |
-| [07](docs/specs/07-active-replay-e-consultas.md) | Replay, transições e consultas | pronta |
-| [08](docs/specs/08-durabilidade-e-recuperacao.md) | Durabilidade, catálogo, recuperação | pronta |
-| [09](docs/specs/09-api-e-integracao-ml.md) | API, Flight, PyTorch e JAX | inicial |
-| [10](docs/specs/10-testes-e-roadmap.md) | Experimento de valor, testes, plano | pronta |
-| [11](docs/specs/11-reaproveitamento-heraclitusdb.md) | O que vem do HeraclitusDB | pronta |
-| [12](docs/specs/12-indices.md) | Índices vetorial e espaço-temporal | pronta |
-| 13 | Rollouts e pares divergentes | prevista |
-| 14 | Camadas, compactação, retenção, exclusão | prevista |
-| 15 | Segurança, cifra, auditoria, operação | prevista |
+| [00](docs/specs/00-visao-e-principios.md) | Vision, scope, glossary | ready |
+| [01](docs/specs/01-arquitetura.md) | Architecture and write order | ready |
+| [02](docs/specs/02-workspace-e-crates.md) | Crates and dependencies | ready |
+| [03](docs/specs/03-modelo-de-dados-e-formato.md) | Data model and format | ready |
+| [04](docs/specs/04-codec-preditivo.md) | Codec and keyframes | ready |
+| [05](docs/specs/05-space-epoch.md) | Epochs and adapters | ready |
+| [06](docs/specs/06-collapse-watchdog.md) | Collapse watchdog | ready |
+| [07](docs/specs/07-active-replay-e-consultas.md) | Replay, transitions and queries | ready |
+| [08](docs/specs/08-durabilidade-e-recuperacao.md) | Durability, catalog, recovery | ready |
+| [09](docs/specs/09-api-e-integracao-ml.md) | API, Flight, PyTorch and JAX | initial |
+| [10](docs/specs/10-testes-e-roadmap.md) | Value experiment, tests, plan | ready |
+| [11](docs/specs/11-reaproveitamento-heraclitusdb.md) | What comes from HeraclitusDB | ready |
+| [12](docs/specs/12-indices.md) | Vector and spatiotemporal indexes | ready |
+| 13 | Rollouts and divergent pairs | planned |
+| 14 | Tiers, compaction, retention, deletion | planned |
+| 15 | Security, encryption, auditing, operations | planned |
 
-Também: [decisões e perguntas em aberto](docs/DECISOES.md), [revisões recebidas](docs/REVISOES.md), [referências](docs/REFERENCIAS.md), [contas e simulações](docs/specs/contas/), [documentos históricos](docs/base/).
+Also: [decisions and open questions](docs/DECISOES.md), [reviews received](docs/REVISOES.md), [references](docs/REFERENCIAS.md), [calculations and simulations](docs/specs/contas/), [historical documents](docs/base/).
 
-## Para quem vai revisar
+## For reviewers
 
-Aponte pelo ID do requisito, por exemplo `JEPA-0001-R1`, dizendo o que falha e em que situação. O que mais precisa de crítica:
+Point to the requirement ID, for example `JEPA-0001-R1`, and say what fails and in which situation. What needs criticism the most:
 
-1. **A tese.** Guardar latentes só se paga com *encoder* congelado. Há caso importante fora disso?
-2. **Um commit, com tensor fora do log** ([01](docs/specs/01-arquitetura.md), [11](docs/specs/11-reaproveitamento-heraclitusdb.md)). Há uma queda que deixe o catálogo apontando para dado ausente?
-3. **As divergências P1 a P10** em [DECISOES](docs/DECISOES.md#divergências-registradas).
-4. **Cortar ou recusar** uma cauda ilegível ([08](docs/specs/08-durabilidade-e-recuperacao.md#cauda-ilegível-cortar-ou-recusar)): há um caso em que a regra erra?
+1. **The thesis.** Storing latents only pays off with a frozen encoder. Is there an important case outside that?
+2. **One commit, with the tensor outside the log** ([01](docs/specs/01-arquitetura.md), [11](docs/specs/11-reaproveitamento-heraclitusdb.md)). Is there a crash that leaves the catalog pointing to missing data?
+3. **Divergences P1 to P10** in [DECISOES](docs/DECISOES.md#divergências-registradas).
+4. **Cut or refuse** an unreadable tail ([08](docs/specs/08-durabilidade-e-recuperacao.md#cauda-ilegível-cortar-ou-recusar)): is there a case where the rule gets it wrong?
 
-## Como contribuir
+## Contributing
 
-Abra uma *issue* com o ID do requisito, ou um *pull request* em uma spec por vez. Número novo precisa de fonte ou de conta que se possa rodar. A licença ainda não foi escolhida: ver [D1](docs/DECISOES.md#d1-licença).
+Open an issue with the requirement ID, or a pull request that touches one spec at a time. A new number needs a source or a calculation that anyone can run. The license has not been chosen yet: see [D1](docs/DECISOES.md#d1-licença).
 
 ```bash
-python3 docs/specs/contas/dimensionamento.py   # só Python padrão
-python3 docs/specs/contas/simulacoes.py        # precisa de numpy
+python3 docs/specs/contas/dimensionamento.py   # standard Python only
+python3 docs/specs/contas/simulacoes.py        # needs numpy
 ```

@@ -50,15 +50,17 @@ De um achado, o leitor lê o passo e até `horizon` seguintes. O passo `t+1` tra
 
 O trecho **para** no horizonte, no fim do que o leitor pode ver, ou em um buraco de captura, e diz qual foi. Não pula o buraco: a transição que ninguém viu não é inventada.
 
-**Medido** no banco inteiro, lendo do disco com o cache vazio ([saída](contas/resultado-busca.txt), M1), uma execução:
+**Medido** no banco inteiro, lendo do disco com o cache vazio ([saída](contas/resultado-busca.txt), M1 e M3), mediana de 30 leituras, uma execução:
 
-| O que se lê | p50 | a pior de 30 |
+| O que se lê | Em claro | Cifrado |
 |---|---|---|
-| 16 passos, resumo e ação | 0,27 ms | 1,4 ms |
-| 16 passos, com os *patches* (8,9 MB) | 17 ms | 31 ms |
-| O passo seguinte, com os *patches* | 2,5 ms | 6,4 ms |
+| 16 passos, resumo e ação | 0,19 ms | 37 ms |
+| 16 passos, com os *patches* (8,9 MB) | 17 ms | 42 ms |
+| O passo seguinte, com os *patches* | 2,1 ms | 22 ms |
 
-Com 1 milhão de vetores, o tempo é quase todo da busca: dez achados com os 16 passos seguintes, em resumo e ação, somam uns 3 ms aos 160. Quem decide ao vivo deve pedir primeiro isso, e os *patches* só do trecho escolhido.
+Em claro, com 1 milhão de vetores, o tempo é quase todo da busca: dez achados com os 16 passos seguintes, em resumo e ação, somam uns 2 ms aos 160. Quem decide ao vivo deve pedir primeiro isso, e os *patches* só do trecho escolhido.
+
+**Cifrado, não vale a pena pedir só o resumo:** o bloco tem uma etiqueta só, e ver um passo exige abrir os 8 MB ([SPEC-003](03-modelo-de-dados-e-formato.md)). Dez achados custam perto de 0,4 s, mais que a busca. E cifrado é o padrão: só fica em claro a fonte que alguém declarou sem pessoas. Ver a Q3.
 
 É o que aconteceu, não prova de causa.
 
@@ -68,7 +70,7 @@ Cada vetor guarda o LSN em que entrou e o em que saiu. A busca diz a versão que
 
 **Pôr em dia** é o primeiro passo de toda busca. O índice lê no log o que entrou e saiu depois da última versão que viu, e busca os resumos novos onde o retrato diz que eles estão: a compactação pode ter trocado os blocos no meio do caminho. Sem nada novo, não lê nada. Quem prefere não esperar recebe `JEPA_E_STALE`, ou uma resposta com aviso, se aceitar.
 
-O índice **não é gravado**. Ao abrir o banco, ele é refeito dos resumos, que ficam no começo de cada bloco e têm checksum próprio: 0,19 ms por bloco nesta máquina, ou uns 3 minutos para 1 milhão de blocos, se o ritmo se mantiver. Daí em diante ele só responde daquela versão para a frente: pedir uma anterior dá erro, e não uma lista com falta.
+O índice **não é gravado**. Ao abrir o banco, ele é refeito dos resumos, que ficam no começo de cada bloco e têm checksum próprio: 0,21 ms por bloco nesta máquina, ou uns 4 minutos para 1 milhão de blocos, se o ritmo se mantiver. Cifrado são 8,2 ms por bloco, e mais de 2 horas (Q3). Daí em diante ele só responde daquela versão para a frente: pedir uma anterior dá erro, e não uma lista com falta.
 
 **Bloco que não se consegue ler não para o resto.** Fica anotado, com o motivo, e é tentado de novo na próxima vez. Até lá a busca responde e diz que não está completa.
 
@@ -126,3 +128,4 @@ Não precisa de índice no MVP. O catálogo acha o bloco pelo passo, e o *patch*
 
 - **Q1. A média dos *patches* serve para achar a situação?** Ela some com o detalhe pequeno: a peça na garra pode pesar menos que o fundo. Recomendação: medir com dado real, e comparar com um resumo por região (`scene_count` maior que 1).
 - **Q2. 16 passos é o intervalo certo?** Depende de quão rápido a cena muda. Recomendação: medir o quanto se perde em relação a indexar todos.
+- **Q3. Cifrar em duas partes?** Com o começo do bloco (índice, resumos e ações) em uma etiqueta e os *patches* em outra, ler o resumo de um bloco cifrado custaria perto do que custa em claro. Muda o formato, e por isso é mais barato agora do que depois de haver bancos gravados. Recomendação: fazer, antes da primeira versão.

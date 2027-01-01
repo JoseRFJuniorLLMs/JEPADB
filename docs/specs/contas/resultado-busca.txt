@@ -23,16 +23,26 @@ Quando:  2027-01-01, mesma máquina, ext4 em disco virtual. Uma execução, 30 l
 
 == M1. Banco no disco: 120 blocos de 16 passos, 256 patches, d = 1024, 1 GB
    cache do sistema solto antes de cada linha: sim
-   refazer o índice dos blocos:       23.1 ms, 0.19 ms por bloco, com 4 linhas
-   16 passos, só resumo e ação        1ª vez  p50     0.27 ms   a pior     1.37 ms
-                                      de novo p50     0.04 ms   a pior     0.08 ms
-   16 passos, com os patches          1ª vez  p50    16.85 ms   a pior    30.98 ms
-                                      de novo p50    12.07 ms   a pior    13.24 ms
-   o passo seguinte, com os patches   1ª vez  p50     2.50 ms   a pior     6.36 ms
-                                      de novo p50     0.87 ms   a pior     1.38 ms
+   refazer o índice dos blocos:       25.8 ms, 0.21 ms por bloco, com 4 linhas
+   16 passos, só resumo e ação        1ª vez  p50     0.19 ms   a pior     0.73 ms
+                                      de novo p50     0.04 ms   a pior     0.12 ms
+   16 passos, com os patches          1ª vez  p50    16.51 ms   a pior    26.97 ms
+                                      de novo p50    11.54 ms   a pior    13.15 ms
+   o passo seguinte, com os patches   1ª vez  p50     2.13 ms   a pior     3.53 ms
+                                      de novo p50     0.79 ms   a pior     1.22 ms
 
 == M2. 1 milhão de blocos no catálogo, um vetor por bloco, d = 1024, bf16
-   índice refeito, sem contar o disco: 6.3 s, 1000000 vetores
-   montar a lista de quem pode aparecer  p50     0.14 ms   a pior     1.48 ms
-   buscar sem filtro                     p50   163.47 ms   a pior   185.47 ms
-   buscar só no que é saudável           p50   153.05 ms   a pior   184.48 ms
+   índice refeito, sem contar o disco: 6.0 s, 1000000 vetores
+   montar a lista de quem pode aparecer  p50     0.22 ms   a pior     0.96 ms
+   buscar sem filtro                     p50   155.71 ms   a pior   208.83 ms
+   buscar só no que é saudável           p50   153.63 ms   a pior   167.16 ms
+
+== M3. Banco no disco, cifrado: 120 blocos de 16 passos, 256 patches, d = 1024, 1 GB
+   cache do sistema solto antes de cada linha: sim
+   refazer o índice dos blocos:       983.1 ms, 8.19 ms por bloco, com 4 linhas
+   16 passos, só resumo e ação        1ª vez  p50    37.37 ms   a pior    51.18 ms
+                                      de novo p50    40.33 ms   a pior    43.33 ms
+   16 passos, com os patches          1ª vez  p50    41.92 ms   a pior    72.31 ms
+                                      de novo p50    47.66 ms   a pior    53.89 ms
+   o passo seguinte, com os patches   1ª vez  p50    22.08 ms   a pior    32.38 ms
+                                      de novo p50    23.97 ms   a pior    26.84 ms

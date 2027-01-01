@@ -224,6 +224,7 @@ impl KeyStore {
         files.sort_unstable();
         let mut keys = Keys::default();
         let mut report = KeyStoreReport::default();
+        let mut ultimo = Zeroizing::new(Vec::new());
         for n in files {
             let path = dir.join(name(n));
             let b = Zeroizing::new(
@@ -272,6 +273,7 @@ impl KeyStore {
                     report.live += 1;
                 }
             }
+            ultimo = b;
             report.unreadable += ruins;
             (keys.file, keys.slot) = if ruins > 0 {
                 (n, SLOTS as u16)
@@ -281,6 +283,10 @@ impl KeyStore {
         }
         if keys.file == 0 {
             keys.slot = SLOTS as u16;
+        } else {
+            // As últimas chaves podem estar só na memória do sistema, e depois de
+            // um `fsync` que falhou ele as dá por gravadas: escreve de novo.
+            env.publish(&dir.join(name(keys.file)), &ultimo).ctx(what)?;
         }
         Ok((
             Self {
@@ -412,8 +418,11 @@ impl KeyStore {
             .ctx(|| format!("ler uma chave em {}", path.display()))?;
         drop(k);
         let s = Slot::decode(&b[..])
-            .filter(|s| s.trajectory == t.0 && s.state == LIVE)
+            .filter(|s| s.trajectory == t.0)
             .ok_or_else(|| Error::Corrupt(format!("a chave da trajetória {t} não confere")))?;
+        if s.state != LIVE {
+            return Err(Error::Shredded(t));
+        }
         let mut key = Zeroizing::new([0u8; 32]);
         if s.wrapped {
             let m = self.master.as_ref().ok_or_else(|| {

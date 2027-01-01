@@ -83,6 +83,12 @@ O pedaço cortado vai para `log/quarentena/` antes do corte.
 
 `durable.jpd` é escrito depois de cada `fsync`, e vai ao disco uma vez por segundo. Por isso pode estar atrasado, nunca adiantado. **O que sobra descoberto:** um bit que se estraga no último registro confirmado, no mesmo segundo em que falta energia, é tratado como cauda. O pedaço fica na quarentena e a abertura avisa.
 
+### Ao reabrir: ler não é ter no disco
+
+O processo pode ter morrido logo depois de um `fsync` que falhou. O Linux dá aquelas páginas por gravadas: quem reabre lê o registro inteiro da memória, sincroniza, recebe "sim", e nada foi ao disco ([falha de `fsync`](../REFERENCIAS.md#falha-de-fsync)). Se a energia faltar depois, o registro some, já confirmado.
+
+Por isso a abertura **escreve de novo** tudo o que a marca não garante, e só então sincroniza e responde por ele. Pelo mesmo motivo sincroniza a pasta antes de listar o que há nela. Os dois casos foram achados pelo simulador.
+
 ## A escrita
 
 A ordem está na [SPEC-001](01-arquitetura.md#ordem-exata-da-escrita). Há uma política só: **a resposta vem depois do `fsync`**, e um `fsync` serve a todos os que esperam. As três políticas do texto inicial viraram esta ([P9](../DECISOES.md#divergências-registradas)).

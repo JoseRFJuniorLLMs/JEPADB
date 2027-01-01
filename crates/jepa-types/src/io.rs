@@ -149,14 +149,18 @@ impl Env {
         Ok(b)
     }
 
-    /// Cria a pasta e garante o nome dela no disco: sem isto, uma queda de energia
-    /// leva a pasta inteira, com o que já tinha sido confirmado dentro.
+    /// Cria a pasta e garante no disco o nome dela **e os nomes que já estão
+    /// dentro**: sem isto, uma queda de energia leva a pasta inteira, com o que já
+    /// tinha sido confirmado.
     ///
-    /// Sincroniza também quando a pasta já existe, porque quem a criou pode ter
-    /// caído antes. Nas pastas mais acima faz o que o sistema deixar: elas podem
-    /// não ser nossas.
+    /// É o que toda abertura chama antes de listar a pasta. Um arquivo que aparece
+    /// na lista pode ter sido criado por um processo que morreu antes de garantir
+    /// o nome; quem o usa sem isto confirma dado em um arquivo que pode sumir.
+    ///
+    /// Nas pastas mais acima faz o que o sistema deixar: elas podem não ser nossas.
     pub fn create_dir(&self, path: &Path) -> io::Result<()> {
         self.fs.create_dir_all(path)?;
+        self.fs.sync_dir(path)?;
         let aqui = Path::new(".");
         let mut acima = path.ancestors().skip(1).map(|p| match p.as_os_str() {
             vazio if vazio.is_empty() => aqui,

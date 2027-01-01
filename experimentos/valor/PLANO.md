@@ -106,3 +106,20 @@ python3 experimentos/valor/experimento.py relatar experimentos/valor/resultados/
 ## Desvios
 
 - **01/01/2027, 22:46 UTC, antes de qualquer resultado.** A primeira versão deste plano (commit `a6715ef`) usava 5 % de âncoras fixas e peso com teto de 10. Nesse meio tempo a crate `jepa-replay` ficou pronta com outra conta, e passamos a usar a dela, que é a do produto. O piloto da primeira versão foi parado no meio e apagado sem ser lido.
+
+## Resultado do piloto
+
+01/01/2027, 22:57 UTC, antes da comparação. Erro médio nas três sementes do piloto ([bruto](resultados/piloto.jsonl)):
+
+| Taxa de aprendizado | Erro de A |
+|---|---|
+| 3e-4 | 0,1411 |
+| 1e-3 | 0,1384 |
+| **3e-3** | **0,1378** |
+
+| Erro de C | β = 0,4 | β = 0,7 | β = 1,0 |
+|---|---|---|---|
+| ω = 0,6 | 0,1379 | 0,1382 | 0,1388 |
+| **ω = 1,0** | **0,1378** | 0,1382 | 0,1392 |
+
+Escolhido, e fixo daqui em diante: taxa 3e-3, ω = 1,0 e β = 0,4.

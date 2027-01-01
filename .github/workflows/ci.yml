@@ -7,7 +7,9 @@ permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # No main cada envio tem de terminar: cancelar o anterior deixaria o ramo sem
+  # nenhum resultado quando vários agentes enviam ao mesmo tempo.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings

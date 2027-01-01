@@ -24,7 +24,7 @@ Políticas: same_epoch_only (default), use_validated_adapter, reencode_query e r
 
 # Detalhamento
 
-**Estado:** rascunho; nada implementado.
+**Estado:** implementado em `jepa-catalog` (épocas, papéis, âncoras e adaptadores) e `jepa-ingest` (troca de época ao vivo). O banco guarda e mede; quem roda os *encoders* é o cliente.
 
 > **Propostas P3 e P4** ([DECISOES](../DECISOES.md#divergências-registradas)). P3: pesos novos do *encoder* são **sempre** época nova, mesmo com contrato geométrico idêntico, porque dimensão e normalização iguais não fazem dois espaços iguais. P4: o preditor pertence ao `ModelBundle`; trocá-lo não muda a época, só a surpresa e o codec.
 
@@ -43,8 +43,7 @@ pub struct EncoderId {
     pub ema_of: Option<[u8; 32]>,        // de qual encoder esta média veio
 }
 
-pub struct SpaceEpoch {
-    pub space_epoch_id: u32,
+pub struct EpochSpec {
     pub context_encoder: EncoderId,
     pub target_encoder: EncoderId,       // igual ao de contexto = papel `shared`
     pub preprocess_sha256: [u8; 32],
@@ -57,9 +56,7 @@ pub struct SpaceEpoch {
     pub lossy_allowed: bool,
 }
 
-pub struct ModelBundle {
-    pub model_bundle_id: u32,
-    pub space_epoch_id: u32,
+pub struct BundleSpec {                       // um por época e conjunto de modelos
     pub predictor_sha256: Option<[u8; 32]>,
     pub runtime_sha256: Option<[u8; 32]>,
     pub action_schema_sha256: Option<[u8; 32]>,
@@ -71,7 +68,15 @@ pub enum Dtype { Bf16, F16, F32 }
 pub enum Metric { Cosine, L2 }
 ```
 
-Estados da época: `registered` → `active` → `retired`. Aposentada continua legível, e não recebe escrita.
+O número da época é dado pelo catálogo. A identidade é o *hash* de tudo o que define o espaço; registrar de novo o mesmo devolve a mesma época, com qualquer nome. A licença não muda a identidade: os mesmos pesos com outra licença são `JEPA_E_CONFLICT`, para alguém olhar.
+
+Estados da época: `registered` → `active` → `retired`. Ela vira `active` quando passa pelo conjunto de referência, **papel por papel** ([SPEC-006](06-collapse-watchdog.md)): o papel que ninguém conferiu não recebe escrita. Aposentada continua legível, e não recebe escrita.
+
+### Encoder que continua treinando
+
+Num robô com o *encoder* quase congelado, cada versão publicada é uma época. A troca não para a gravação: o cliente abre a trilha da época nova, e ela continua do passo em que a outra parou. Cada trecho diz de que época, papel e conjunto de modelos veio. Uma janela de treino não cruza a troca; quem precisa do trecho antigo no espaço novo o recodifica.
+
+Ao abrir a trilha, o cliente manda o *hash* dos pesos que está usando. Se não for o da época, recebe `JEPA_E_SPACE_MISMATCH` antes de gravar um vetor.
 
 ## Adaptador entre épocas
 
@@ -110,7 +115,15 @@ Compare três coisas nas consultas de teste, com a resposta certa vinda do *enco
 | Entre `adapter.degraded_recall` (0,70) e 0,90 | `degraded`: só a pedido, recodificando finalistas |
 | Abaixo | `rejected`: recodificar |
 
+A decisão sai do **pior** domínio: um adaptador ótimo na rua e ruim no campo é ruim. Os limites do dia ficam gravados com a medida. O adaptador guarda a versão do conjunto de âncoras; se alguém pedir a exclusão de uma âncora, o conjunto ganha versão nova, e a resposta da consulta avisa que o adaptador é de antes.
+
 Recodificar por ordem: trajetórias mais consultadas e de maior prioridade, mais uma amostra uniforme. Só as de alta surpresa deixaria o acervo novo enviesado. O adaptador adia o custo; não o elimina.
+
+### Recodificar sem parar
+
+1. O cliente lê a mídia, roda o *encoder* novo e grava outra trilha da mesma trajetória, desde o começo, na época nova. As duas convivem.
+2. Uma queda não perde o caminho: o catálogo diz que passos ainda faltam na época nova.
+3. Com a trilha nova inteira, um evento (`track_retired`) tira a antiga. Antes disso o catálogo recusa. Os arquivos saem na coleta, quando nenhum retrato os usa.
 
 ## Requisitos
 
@@ -130,7 +143,7 @@ Recodificar por ordem: trajetórias mais consultadas e de maior prioridade, mais
 |---|---|
 | Cliente manda vetor com época errada, mas dimensão certa | Indetectável só pela forma. O cliente confere o *hash* dos pesos ao abrir a sessão, e o vigia compara com a linha de base |
 | Âncora apagada por pedido de exclusão | O conjunto ganha versão nova; adaptadores antigos ficam marcados |
-| Recodificação interrompida | Retoma pelo último segmento publicado |
+| Recodificação interrompida | Retoma do primeiro passo que falta na época nova |
 
 ## Critérios de aceitação
 

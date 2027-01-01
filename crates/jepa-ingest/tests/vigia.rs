@@ -476,3 +476,32 @@ fn jepa_0006_r9_os_lotes_que_usaram_o_trecho_sao_achados() {
     assert_eq!(batches(of(0, 0, 200)), [0, 2]);
     assert_eq!(batches(of(1, 48, 100)), [0u64; 0]);
 }
+
+#[test]
+fn jepa_0006_r10_a_segunda_janela_nao_passa_por_cima_da_pessoa() {
+    let squeeze = squeeze(DIM, 4, &mut Rng::new(8));
+    let mut b = Bench::new(4, 180);
+    b.run(GOOD, |_, _, _, _| {});
+    b.run(WINDOW, |_, _, _, z| squeeze(z));
+    b.watchdog.run_once(&*b.store).unwrap();
+    // A primeira janela ruim só levanta suspeita, e a pessoa olha uma câmera.
+    let range = |c: usize| StepRange {
+        track: b.cameras[c].0.track(b.epoch),
+        first: GOOD as u32,
+        end: (GOOD + WINDOW) as u32,
+    };
+    let of = |b: &Bench, r: StepRange| -> Vec<Health> {
+        let snap = b.store.snapshot();
+        let all = snap.segments_in(r.track, r.first..r.end);
+        all.map(|g| g.segment.health).collect()
+    };
+    let (mine, other) = (range(0), range(1));
+    assert_eq!(of(&b, mine), [Health::Suspect]);
+    let to = Health::Healthy;
+    set_health(&*b.store, &b.clock, vec![mine], to, "Ana", "é neblina").unwrap();
+    // A segunda põe as duas em quarentena, menos o que ela já decidiu.
+    b.run(WINDOW, |_, _, _, z| squeeze(z));
+    b.watchdog.run_once(&*b.store).unwrap();
+    assert_eq!(of(&b, mine), [Health::Healthy]);
+    assert_eq!(of(&b, other), [Health::Quarantined]);
+}

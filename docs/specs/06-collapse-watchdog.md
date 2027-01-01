@@ -23,9 +23,9 @@ Decisão retorna status, score, métricas, baseline, janela, confiança, reason 
 
 # Detalhamento
 
-**Estado:** rascunho; nada implementado.
+**Estado:** implementado, em `jepa-ingest` (módulo `watchdog`: janelas, medidas e regras) e `jepa-catalog` (módulo `health`: estados e decisões). Testado com dado inventado; **nenhum limite foi ajustado com dado real**.
 
-> **Proposta P7.** A saúde é por **segmento** (trecho de uma trajetória em um shard). Um shard mistura muitas fontes, e uma câmera parada não pode tirar as outras do treino.
+> **Proposta P7.** A saúde é por **segmento**: trecho contínuo de passos de uma trajetória, em uma época e papel, com um só estado de saúde. Um shard mistura muitas fontes, e uma câmera parada não pode tirar as outras do treino. Uma decisão sobre parte de um segmento o divide.
 
 ## O que cada medida enxerga
 
@@ -54,13 +54,30 @@ Simulação com vetores sintéticos de 1.024 dimensões, 8.192 amostras ([saída
 
 Assim a câmera parada aparece como fonte sem novidade, e não como colapso.
 
+A janela global junta a última janela de cada fonte, em partes iguais, e só fala do *encoder* quando:
+
+- há **pelo menos duas** fontes: em uma só, saída constante e cena parada são a mesma coisa;
+- para acusar posto baixo, **mais da metade** das fontes também caiu em relação a si mesma. O colapso atinge quase todas de uma vez. Se cada uma está como sempre esteve, o posto baixo é do que elas mostram.
+
+Consequência: em um banco de uma câmera só, o colapso chega a `suspect` e não a `quarantined`.
+
+## Onde roda
+
+O vigia **puxa**. Ele procura no catálogo os segmentos `unknown` e `recovering`, lê os blocos já confirmados, mede, e grava a decisão como mais um evento. A escrita não sabe que ele existe. Se ele parar ou travar, ela segue; se o processo cair, os segmentos continuam `unknown` no disco, e ele recomeça dali.
+
+O preço: um passo novo só fica elegível para o replay quando a janela dele fecha. Com os valores iniciais são 2.048 passos por fonte, perto de 3,5 minutos a 10 passos por segundo. Aumentar `watchdog.patches_per_step` encurta, e piora a amostra (Q2).
+
 ## Cálculo
 
-Por janela (`watchdog.window_vectors`):
+Por janela, que é de uma fonte e pode juntar muitas trajetórias curtas dela:
 
-1. **Na ingestão, O(d) por vetor:** Welford para média e variância; norma; contagem de não finitos; fração de *patches* quase iguais aos do passo anterior.
-2. **Amostra:** reservatório de vetores sorteados, limitado por passo para não pegar só vizinhos.
-3. **No fechamento, em segundo plano:** covariância exata da amostra e autovalores. Com 8.192 amostras são 8,6 bilhões de multiplicações, uma vez por janela.
+1. **Todo vetor, O(d):** soma e soma dos quadrados, descontado o primeiro vetor para não perder casas; norma; não finitos, que a entrada já contou; quanto os *patches* de um passo diferem entre si; e se o passo repete o anterior.
+2. **Amostra:** até 4 *patches* sorteados por passo, com semente tirada do próprio trecho: avaliar de novo dá a mesma amostra. Passo que repete o anterior não entra.
+3. **No fechamento:** covariância exata da amostra e autovalores.
+
+"Repete o anterior" é mudança menor que 10 % da variedade **dentro do passo**. A norma não serve de régua: em vetores longe do zero, qualquer mudança é pequena perto dela, e toda cena pareceria parada.
+
+A janela fecha quando a amostra enche; ou com 4 vezes os passos que a encheriam, se quase nada muda; ou logo, se os *patches* de cada passo são quase iguais entre si, porque aí esperar novidade não adianta. Se a fonte para, a sobra é avaliada depois de `watchdog.idle_ms`: o posto e o desvio, que pedem muitos vetores, medem-se junto com a janela anterior, e o resto só nela. A decisão diz isso.
 
 ```text
 posto_efetivo = exp( - soma_k p_k ln p_k ),   p_k = s_k / soma s    s_k = raiz dos autovalores da covariância
@@ -68,7 +85,7 @@ posto_efetivo = exp( - soma_k p_k ln p_k ),   p_k = s_k / soma s    s_k = raiz d
 
 Diferenças para o RankMe, que não devem ser esquecidas: centralizamos os dados, e medimos a saída do *encoder*. Por isso só se compara com a linha de base da mesma época, nunca com números de artigo. Com `n` amostras o posto não passa de `n-1`: a amostra precisa ser bem maior que `d`.
 
-O Welford por vetor é barato, mas não grátis; "menos de 2 % de CPU" não foi medido.
+**Medido** ([saída e comando](contas/resultado-entrada.txt)): 0,71 ms por passo de 256 vetores de 1.024, e 2,5 s por janela para o posto. Uma câmera a 10 passos por segundo custa perto de 2 % de um núcleo de 2,1 GHz; cem câmeras pedem dois núcleos.
 
 ## Estados
 
@@ -77,6 +94,7 @@ stateDiagram-v2
     [*] --> unknown
     unknown --> healthy
     unknown --> suspect
+    unknown --> quarantined
     healthy --> suspect
     suspect --> healthy
     suspect --> quarantined
@@ -87,21 +105,41 @@ stateDiagram-v2
     healthy --> retired
 ```
 
-Acrescentamos `unknown` aos cinco estados do texto inicial: dado recém-chegado ainda não foi avaliado, e chamá-lo de saudável seria mentira. Por padrão `unknown` **não** entra no replay.
+Acrescentamos `unknown` aos cinco estados do texto inicial: dado recém-chegado ainda não foi avaliado, e chamá-lo de saudável seria mentira. Por padrão `unknown` **não** entra no replay. De `unknown` se vai direto para `quarantined`: o trecho com muitos NaN, ou a segunda janela de um colapso, não precisa passar por um estado que o deixaria ser sorteado.
+
+`healthy` e `suspect` são elegíveis; `suspect` vai com a marca. Depois que uma **pessoa** decide, o vigia não mexe mais naqueles passos, a não ser que ela os devolva com `recovering`. Trecho em `recovering` curto demais para medir espera uma pessoa: medido junto com os vizinhos bons, pareceria bom.
 
 A mudança de estado é um evento novo no log. O dado não é tocado.
 
 ## Regras iniciais
 
-| Sinal | `suspect` | `quarantined` |
-|---|---|---|
-| Não finito | qualquer um | acima de 0,1 % dos vetores |
-| Posto efetivo na janela global, em relação à linha de base | abaixo de 0,70 | abaixo de 0,40 em duas janelas seguidas |
-| p5 do desvio, em relação à linha de base da fonte | abaixo de 0,50 | sozinho, nunca |
-| Norma média, em relação à linha de base | fora de 4 desvios | fora de 8 desvios, em duas janelas |
-| Passos quase repetidos | acima de 95 % | nunca: é cena parada, só reduz a prioridade |
+| Sinal | Motivo gravado | `suspect` | `quarantined` |
+|---|---|---|---|
+| Não finito | `non_finite` | qualquer um | acima de 0,1 % dos vetores |
+| Posto efetivo da fonte, em relação à linha de base dela | `low_rank` | abaixo de 0,70 | nunca |
+| O mesmo, enquanto ela não tem linha de base: em relação à da época | `low_rank` | abaixo de 0,40 | nunca |
+| Posto efetivo na janela global, em relação à linha de base da época | `low_rank` | abaixo de 0,70 | abaixo de 0,40 em duas janelas seguidas |
+| Variação entre todas as fontes, ou dentro do passo, em relação à da época | `constant_output` | abaixo de 0,05 | a global, em duas janelas seguidas |
+| p5 do desvio, em relação à linha de base da fonte | `low_spread` | abaixo de 0,50 | nunca |
+| Norma média, em relação à linha de base | `norm_shift` | fora de 4 desvios | fora de 8 desvios, em duas janelas |
+| Passos quase repetidos | `still_scene` | acima de 95 % | nunca: é cena parada |
+| Poucos vetores diferentes para medir o posto | `few_distinct` | sempre | nunca |
+| Bloco que não passa na conferência de leitura | `unreadable` | | sempre, só o trecho dele |
 
-Todos são parâmetros (`watchdog.*`), a ajustar com os testes abaixo.
+"Em duas janelas seguidas" põe **as duas** em quarentena. A primeira linha de base da época vem do conjunto de referência; a de cada fonte, da média das suas 4 primeiras janelas saudáveis. O desvio da norma nunca conta como menor que 2 % da norma: em época normalizada ele é quase zero, e arredondamento viraria alarme.
+
+| Parâmetro | Inicial |
+|---|---|
+| `watchdog.window_vectors` | 8.192, e nunca menos que o mínimo para medir |
+| `watchdog.min_samples` | 4 × d |
+| `watchdog.patches_per_step` | 4 |
+| `watchdog.max_stretch` | 4 |
+| `watchdog.repeat_tolerance` | 0,10 |
+| `watchdog.baseline_windows` | 4 |
+| `watchdog.reference_rank` | 0,05 × d: abaixo, a época não vira `active` |
+| `watchdog.idle_ms` | 5.000 |
+
+Estes valores e os da tabela de cima são hipóteses. Mudou uma regra, sobe a versão do vigia, que vai em toda decisão.
 
 ## Requisitos
 
@@ -114,19 +152,39 @@ Todos são parâmetros (`watchdog.*`), a ajustar com os testes abaixo.
 - **JEPA-0006-R7** Mudança manual DEVE registrar quem e por quê, sem apagar a decisão anterior.
 - **JEPA-0006-R8** Com menos de `watchdog.min_samples` (inicial: 4 × d) vetores, o resultado DEVE ser `unknown`.
 - **JEPA-0006-R9** Mudança de saúde depois de um sorteio DEVE valer para os próximos lotes; os lotes já entregues DEVEM ser localizáveis.
+- **JEPA-0006-R10** O vigia NÃO DEVE mudar o que uma pessoa decidiu, a menos que ela devolva o trecho a ele.
 
 ## Falhas e recuperação
 
 - Vigia parado: a escrita segue, e os segmentos ficam `unknown`. O atraso aparece em métrica.
-- Linha de base errada: registra-se outra, e os segmentos são reavaliados. As decisões antigas ficam.
+- Linha de base errada: uma pessoa registra outra e pede a reavaliação da fonte. As decisões antigas ficam.
+- Queda entre duas janelas: o que estava na memória se perde, e só atrasa. A segunda janela seguida de um colapso vira a primeira, e a linha de base de uma fonte nova recomeça a contar.
+- Bloco ilegível: o trecho dele vai para a quarentena, e o resto da fonte é avaliado.
 
 ## Critérios de aceitação
 
-- Banco de casos sintéticos: colapso total; postos 4, 12, 64 e 256; base girada; dimensões copiadas; cena parada; ruído; fonte com muitos valores estranhos. Cada um com a resposta esperada escrita antes (cobre JEPA-0006-R1, JEPA-0006-R2 e JEPA-0006-R8).
-- *Encoder* com pesos zerados em uma camada não vira época `active` (cobre JEPA-0006-R3).
-- Segmento em quarentena não aparece em 10 milhões de sorteios (cobre JEPA-0006-R5).
-- Com o vigia travado, a latência de confirmação não muda além do ruído medido (cobre JEPA-0006-R6).
-- O histórico de um segmento mostra todas as decisões, e dá a lista de lotes que o usaram (cobre JEPA-0006-R4, JEPA-0006-R7 e JEPA-0006-R9).
+Com teste, em `crates/jepa-ingest/tests/vigia.rs` e `banco.rs`:
+
+- Banco de casos sintéticos, cada um com a resposta esperada escrita antes (cobre JEPA-0006-R1, JEPA-0006-R2 e JEPA-0006-R8). Com d = 64, cinco câmeras, e o defeito começando no meio:
+
+  | Caso | Resposta |
+  |---|---|
+  | *Encoder* bom | nada é acusado |
+  | Saída constante; postos 1, 2, 8 e 16 girados, com a norma mantida | `quarantined`, e o que veio antes fica |
+  | Posto 32; metade das dimensões copiada | `suspect` |
+  | 1/16 das dimensões copiada | passa |
+  | Uma câmera parada, e depois todas | `suspect` por `still_scene`, nunca quarentena |
+  | Uma câmera com 1 % dos vetores cinquenta vezes maiores | só ela em quarentena |
+  | Ruído puro | **passa**: posto alto não é qualidade, e o teste registra o limite |
+
+- *Encoder* com uma camada zerada não vira época `active` (cobre JEPA-0006-R3).
+- Com o vigia travado em uma leitura, as câmeras continuam gravando (cobre JEPA-0006-R6).
+- O histórico de um segmento mostra todas as decisões, e dá a lista de lotes que o usaram (cobre JEPA-0006-R4, JEPA-0006-R7, JEPA-0006-R9 e JEPA-0006-R10).
+- Do passo à decisão no banco de verdade, com cifra, e a decisão volta ao reabrir (cobre JEPA-0006-R5).
+
+Em 432 mundos inventados, 3,3 milhões de passos sem defeito, nenhum foi acusado ([saída](contas/resultado-entrada.txt)). É mundo gaussiano: não diz a taxa de alarme falso com câmera de verdade.
+
+**Falta:** segmento em quarentena ausente de 10 milhões de sorteios, com o replay ligado ao catálogo; e ajustar os limites com dado real.
 
 ## Questões em aberto
 

@@ -247,3 +247,93 @@ fn o_que_a_reabertura_mostra_ja_esta_no_disco() {
         assert_eq!(visto, sobrou, "semente {seed}");
     }
 }
+
+/// Logo depois da resposta falta energia, **e** o último registro confirmado se
+/// estraga. Não sobra registro posterior que o denuncie: quem sabe dele é só a
+/// marca, e por isso ela vai ao disco antes da resposta.
+#[test]
+fn jepa_0008_r2_ultimo_confirmado_estragado_na_queda_e_recusado() {
+    for seed in 0..40 {
+        let m = Machine::new(seed);
+        let f = trabalho(&m, 1 + seed % 9);
+        m.disk.power_off();
+        m.disk.reboot(Crash::Power);
+        let (aberto, _) = ultimo_segmento(&m);
+        let fim = m.disk.peek(&aberto).unwrap().len() as u64;
+        let corpo = body(m.seed, f.mandados.len() as u64 - 1).len() as u64;
+        for at in (fim - corpo - 40..fim).step_by(3) {
+            m.disk.flip_bit(&aberto, at, (at % 8) as u8).unwrap();
+            let e = open(&m, 2000).expect_err("cortou um registro confirmado");
+            assert!(matches!(e.code(), "JEPA_E_CORRUPT" | "JEPA_E_FORMAT"));
+            m.disk.flip_bit(&aberto, at, (at % 8) as u8).unwrap();
+        }
+        // Cortado no meio, ou exatamente antes dele.
+        let copia = m.disk.peek(&aberto).unwrap();
+        for n in [fim - 1, fim - corpo, fim - corpo - 40] {
+            m.disk.truncate(&aberto, n).unwrap();
+            assert!(open(&m, 2000).is_err(), "encurtou e abriu");
+            m.env().publish(&aberto, &copia).unwrap();
+        }
+        confere(&m, &f).unwrap();
+    }
+}
+
+/// O registro **e** a marca dele, estragados juntos. Não há como distinguir de uma
+/// queda no meio da escrita dos dois, então o log abre; mas a abertura diz depois
+/// de que LSN não garante nada.
+#[test]
+fn marca_e_registro_estragados_juntos_nao_passam_em_silencio() {
+    let (mut avisos, mut recusas) = (0, 0);
+    for seed in 0..60 {
+        let m = Machine::new(seed);
+        let f = trabalho(&m, 1 + seed % 9);
+        m.disk.power_off();
+        m.disk.reboot(Crash::Power);
+        let (aberto, marca) = ultimo_segmento(&m);
+        let fim = m.disk.peek(&aberto).unwrap().len() as u64;
+        m.disk.flip_bit(&aberto, fim - 1 - seed % 30, 2).unwrap();
+        for vaga in [0, 4096] {
+            let at = vaga + seed % 48;
+            m.disk.flip_bit(&marca, at, 5).unwrap();
+            // Abrir corta e regrava a marca: cada vaga numa cópia.
+            let c = Machine::new(seed + 1000);
+            c.env().create_dir(Path::new("/banco/dados/log")).unwrap();
+            for (p, _) in m.disk.files() {
+                c.env().publish(&p, &m.disk.peek(&p).unwrap()).unwrap();
+            }
+            m.disk.flip_bit(&marca, at, 5).unwrap();
+            match Log::open(
+                c.env(),
+                Path::new("/banco/dados/log"),
+                ID,
+                LogOptions {
+                    segment_max_bytes: 2000,
+                },
+            ) {
+                Err(e) => {
+                    assert_eq!(e.code(), "JEPA_E_CORRUPT");
+                    recusas += 1;
+                }
+                Ok((log, r)) => {
+                    assert_eq!(r.unproven_after, Some(log.head()), "{r:?}");
+                    assert!(log.head().0 < f.confirmado && r.tail_cut.is_some());
+                    avisos += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        avisos > 30 && recusas > 30,
+        "{avisos} avisos, {recusas} recusas"
+    );
+}
+
+fn ultimo_segmento(m: &Machine) -> (std::path::PathBuf, std::path::PathBuf) {
+    let todos: Vec<_> = m.disk.files().into_iter().map(|(p, _)| p).collect();
+    let jpl = |p: &&std::path::PathBuf| p.extension().is_some_and(|e| e == "jpl");
+    let marca = |p: &&std::path::PathBuf| p.ends_with("durable.jpd");
+    (
+        todos.iter().filter(jpl).max().unwrap().clone(),
+        todos.iter().find(marca).unwrap().clone(),
+    )
+}

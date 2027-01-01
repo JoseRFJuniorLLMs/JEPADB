@@ -1,12 +1,17 @@
-//! A marca de durabilidade: até que byte um `fsync` já devolveu com êxito.
+//! A marca de durabilidade: até que byte um `fsync` do log já devolveu com êxito.
 //!
-//! É escrita **depois** do `fsync`, por isso pode estar atrasada, nunca adiantada.
-//! Ela mesma só vai ao disco uma vez por segundo, para não dobrar o custo de cada
-//! commit: a morte do processo não a atrasa, só um corte de energia.
+//! A ordem de uma confirmação é: `fsync` do log, marca, `fsync` da marca, resposta.
+//! Por isso **tudo o que foi respondido está coberto pela marca**, e a abertura
+//! sabe a diferença entre uma escrita que não acabou (corta) e um registro
+//! confirmado que se estragou (recusa). Sem ela, o último registro não teria quem
+//! o denunciasse: uma queda de energia e um bit trocado nele seriam um corte em
+//! silêncio.
 //!
-//! Duas vagas em setores distantes. A vaga que já está no disco nunca é reescrita
-//! antes de a outra também estar: uma queda estraga no máximo uma, e a que sobra
-//! é verdadeira.
+//! Custa um `fsync` a mais por grupo, em um arquivo que não muda de tamanho: na
+//! máquina em que se mediu, metade do tempo do `fsync` do log.
+//!
+//! Duas vagas em setores distantes, usadas uma de cada vez. Uma queda estraga no
+//! máximo a que estava sendo escrita, e a outra é a confirmação anterior.
 
 use crate::frame::u64_at;
 use jepa_types::error::IoContext;
@@ -19,7 +24,6 @@ pub const NAME: &str = "durable.jpd";
 const MAGIC: [u8; 8] = *b"JPDMARK1";
 const SLOT: usize = 48;
 const SLOTS: [u64; 2] = [0, 4096];
-const SYNC_EVERY_US: u64 = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Point {
@@ -32,9 +36,19 @@ pub struct Mark {
     file: Box<dyn File>,
     seq: u64,
     last: Point,
-    /// A vaga que com certeza está no disco.
+    /// A vaga que com certeza está no disco. A próxima escrita vai na outra.
     safe: usize,
-    synced_at: Option<u64>,
+}
+
+/// O que a marca diz ao abrir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Reading {
+    /// Até onde, com certeza, um `fsync` já devolveu.
+    pub point: Option<Point>,
+    /// Falta uma vaga que devia estar lá. Ou a queda foi no meio da escrita dela,
+    /// e ninguém recebeu resposta, ou ela se estragou, e dizia um ponto mais
+    /// adiante. Não há como saber qual.
+    pub incomplete: bool,
 }
 
 fn encode(seq: u64, p: Point) -> [u8; SLOT] {
@@ -68,12 +82,33 @@ fn newest(bytes: &[u8]) -> Option<(usize, u64, Point)> {
         .max_by_key(|(_, seq, _)| *seq)
 }
 
-/// A última marca publicada, ou `None` se não há arquivo ou as duas vagas estão
-/// ilegíveis, o que vale o mesmo: não se sabe.
-pub fn read(env: &Env, dir: &Path) -> Result<Option<Point>> {
+fn reading(bytes: &[u8]) -> Reading {
+    let Some((slot, seq, point)) = newest(bytes) else {
+        return Reading {
+            point: None,
+            incomplete: bytes.iter().any(|b| *b != 0),
+        };
+    };
+    // As vagas se alternam: ao lado da de número `seq` está a `seq - 1`. Só a
+    // primeira marca de todas tem uma vaga vazia como vizinha.
+    let other = bytes.get(SLOTS[1 - slot] as usize..).unwrap_or_default();
+    let other = other.get(..SLOT).unwrap_or(other);
+    let whole = match decode(other) {
+        Some((s, _)) => s + 1 == seq,
+        None => seq == 1 && other.iter().all(|b| *b == 0),
+    };
+    Reading {
+        point: Some(point),
+        incomplete: !whole,
+    }
+}
+
+/// A última marca publicada. Sem arquivo, ou com as duas vagas ilegíveis, não há
+/// ponto: não se sabe.
+pub fn read(env: &Env, dir: &Path) -> Result<Reading> {
     match env.read(&dir.join(NAME), 1 << 16) {
-        Ok(b) => Ok(newest(&b).map(|(_, _, p)| p)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Ok(b) => Ok(reading(&b)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Reading::default()),
         Err(e) => Err(e).ctx(|| "ler a marca de durabilidade".into()),
     }
 }
@@ -94,49 +129,39 @@ impl Mark {
             .fs
             .open(&path, OpenMode::ReadWrite)
             .ctx(|| "abrir a marca de durabilidade".into())?;
-        // O que se acabou de ler pode estar só na memória do sistema.
-        file.sync()
+        // O que se acabou de ler pode estar só na memória do sistema, dado por
+        // gravado depois de um `fsync` que falhou: escrever de novo o garante.
+        let again = || match seq {
+            0 => Ok(()),
+            _ => file.write_all_at(SLOTS[safe], &encode(seq, last)),
+        };
+        again()
+            .and_then(|()| file.sync())
             .ctx(|| "sincronizar a marca de durabilidade".into())?;
         Ok(Self {
             file,
             seq,
             last,
             safe,
-            synced_at: None,
         })
     }
 
-    /// A primeira marca de um segmento, **antes** de gravar qualquer coisa nele.
-    /// Tem de ficar no disco.
-    pub fn begin(&mut self, p: Point, now_us: u64) -> Result<()> {
-        self.write(p, now_us, true)
-            .ctx(|| "gravar a marca de durabilidade".into())
-    }
-
-    /// Só depois de um `fsync` do segmento ter devolvido com êxito. Uma falha aqui
-    /// não é falha do commit: a marca anterior continua verdadeira.
-    pub fn advance(&mut self, p: Point, now_us: u64) {
+    /// Publica `p` e espera o disco. Só depois de um `fsync` do segmento ter
+    /// devolvido com êxito até ali, e antes de responder a quem espera; e, em um
+    /// segmento novo, antes de gravar qualquer coisa nele.
+    pub fn advance(&mut self, p: Point) -> Result<()> {
         // Dois `fsync` podem acabar fora de ordem; a marca nunca recua.
-        if (p.segment, p.bytes) > (self.last.segment, self.last.bytes) {
-            let _ = self.write(p, now_us, false);
+        if (p.segment, p.bytes) <= (self.last.segment, self.last.bytes) {
+            return Ok(());
         }
-    }
-
-    fn write(&mut self, p: Point, now_us: u64, now: bool) -> std::io::Result<()> {
-        let seq = self.seq + 1;
-        let slot = 1 - self.safe;
-        self.file.write_all_at(SLOTS[slot], &encode(seq, p))?;
+        let (slot, seq) = (1 - self.safe, self.seq + 1);
+        self.file
+            .write_all_at(SLOTS[slot], &encode(seq, p))
+            .and_then(|()| self.file.sync())
+            .ctx(|| "gravar a marca de durabilidade".into())?;
         self.seq = seq;
         self.last = p;
-        if now
-            || self
-                .synced_at
-                .is_none_or(|t| now_us.saturating_sub(t) >= SYNC_EVERY_US)
-        {
-            self.file.sync()?;
-            self.safe = slot;
-            self.synced_at = Some(now_us);
-        }
+        self.safe = slot;
         Ok(())
     }
 }
@@ -146,25 +171,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vaga_rasgada_devolve_a_anterior_e_a_marca_nao_recua() {
+    fn vaga_estragada_devolve_a_anterior_e_diz_que_falta_uma() {
         let d = tempfile::tempdir().unwrap();
         let env = Env::os();
-        assert_eq!(read(&env, d.path()).unwrap(), None);
+        let ler = || read(&env, d.path()).unwrap();
+        assert_eq!(ler(), Reading::default());
         let p = |segment, bytes| Point { segment, bytes };
+        let certo = |p| Reading {
+            point: Some(p),
+            incomplete: false,
+        };
         let mut m = Mark::open(&env, d.path()).unwrap();
-        m.begin(p(3, 100), 0).unwrap();
-        m.advance(p(3, 200), 1);
-        m.advance(p(3, 150), 2);
-        m.advance(p(2, 900), 3);
-        assert_eq!(read(&env, d.path()).unwrap(), Some(p(3, 200)));
+        assert_eq!(ler(), Reading::default(), "nova, e inteira");
+        m.advance(p(3, 100)).unwrap();
+        assert_eq!(ler(), certo(p(3, 100)));
+        m.advance(p(3, 200)).unwrap();
+        m.advance(p(3, 150)).unwrap();
+        m.advance(p(2, 900)).unwrap();
+        assert_eq!(ler(), certo(p(3, 200)));
+
         let path = d.path().join(NAME);
-        let mut b = std::fs::read(&path).unwrap();
-        // Só a primeira foi ao disco, na vaga 1; a segunda está na 0.
-        b[30] ^= 1;
+        let bom = std::fs::read(&path).unwrap();
+        // A segunda está na vaga 0. Qualquer bit dela, ou ela toda zerada.
+        for i in 0..SLOT * 8 {
+            let mut b = bom.clone();
+            b[i / 8] ^= 1 << (i % 8);
+            std::fs::write(&path, &b).unwrap();
+            let r = ler();
+            assert_eq!((r.point, r.incomplete), (Some(p(3, 100)), true), "bit {i}");
+        }
+        let mut b = bom.clone();
+        b[..SLOT].fill(0);
+        b[SLOTS[1] as usize] ^= 1;
         std::fs::write(&path, &b).unwrap();
-        assert_eq!(read(&env, d.path()).unwrap(), Some(p(3, 100)));
+        assert_eq!((ler().point, ler().incomplete), (None, true));
+        // A de trás, estragada: o ponto é o mesmo, e a falta aparece.
+        let mut b = bom;
+        b[SLOTS[1] as usize + 20] ^= 1;
+        std::fs::write(&path, &b).unwrap();
+        assert_eq!((ler().point, ler().incomplete), (Some(p(3, 200)), true));
+
+        // Reabrir e avançar conserta.
         let mut m = Mark::open(&env, d.path()).unwrap();
-        m.begin(p(4, 128), 0).unwrap();
-        assert_eq!(read(&env, d.path()).unwrap(), Some(p(4, 128)));
+        m.advance(p(4, 128)).unwrap();
+        assert_eq!(ler(), certo(p(4, 128)));
     }
 }

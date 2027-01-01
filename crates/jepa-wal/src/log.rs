@@ -31,8 +31,9 @@ impl Default for LogOptions {
     }
 }
 
-/// Uma cauda que foi cortada ao abrir. Ninguém recebeu confirmação destes bytes,
-/// e mesmo assim eles ficam guardados.
+/// Uma cauda que foi cortada ao abrir: bytes que nenhuma marca de durabilidade
+/// cobre, e por isso ninguém recebeu confirmação deles. Mesmo assim ficam
+/// guardados. A única dúvida possível está em [`OpenReport::unproven_after`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TailCut {
     pub segment: PathBuf,
@@ -49,6 +50,10 @@ pub struct TailCut {
 pub struct OpenReport {
     pub created: bool,
     pub tail_cut: Option<TailCut>,
+    /// A marca de durabilidade não estava inteira. Até este LSN está tudo aqui; se
+    /// algo confirmado **depois** dele se perdeu, não há como saber. Uma queda no
+    /// meio da escrita da marca deixa o mesmo sinal, e nesse caso nada se perdeu.
+    pub unproven_after: Option<Lsn>,
 }
 
 /// O que uma conferência completa encontrou.
@@ -253,9 +258,10 @@ impl Log {
             .ctx(|| format!("criar {}", dir.display()))?;
         let mut report = OpenReport::default();
         let mut segments = list(&env, dir, &db_id)?;
-        let point = mark::read(&env, dir)?;
+        let mark::Reading { point, incomplete } = mark::read(&env, dir)?;
+        // Sem marca nenhuma também não se sabe, a não ser em um log que nasce agora.
+        let unproven = incomplete || point.is_none() && !segments.is_empty();
         let mut mark = Mark::open(&env, dir)?;
-        let now = env.clock.mono_us();
 
         if segments.is_empty() {
             if point.is_some_and(|p| p.segment > 0) {
@@ -349,15 +355,13 @@ impl Log {
         file.write_all_at(garantido as u64, &bytes[garantido..s.at])
             .and_then(|()| file.sync())
             .ctx(|| format!("garantir {} no disco", open.path.display()))?;
-        mark.begin(
-            Point {
-                segment: open.header.number,
-                bytes: s.at as u64,
-            },
-            now,
-        )?;
+        mark.advance(Point {
+            segment: open.header.number,
+            bytes: s.at as u64,
+        })?;
 
         let durable = s.next - 1;
+        report.unproven_after = unproven.then_some(Lsn(durable));
         Ok((
             Self {
                 env,
@@ -579,13 +583,10 @@ impl Log {
             .ctx(|| format!("abrir {}", novo.path.display()));
         // Daqui em diante não há volta, pelo mesmo motivo.
         let pronto = file.and_then(|f| {
-            lock(&self.mark).begin(
-                Point {
-                    segment: header.number,
-                    bytes: segment::HEADER as u64,
-                },
-                self.env.clock.mono_us(),
-            )?;
+            lock(&self.mark).advance(Point {
+                segment: header.number,
+                bytes: segment::HEADER as u64,
+            })?;
             Ok(f)
         });
         match pronto {
@@ -621,7 +622,10 @@ impl Log {
         if let Err(e) = file.sync() {
             return Err(self.die(format!("o fsync do log falhou: {e}")));
         }
-        lock(&self.mark).advance(point, self.env.clock.mono_us());
+        // Antes da resposta: é a marca que impede de cortar o que se vai confirmar.
+        if let Err(e) = lock(&self.mark).advance(point) {
+            return Err(self.die(format!("a marca de durabilidade falhou: {e}")));
+        }
         Ok(upto)
     }
 }

@@ -8,7 +8,7 @@
 
 JEPADB é um SGBD autônomo em Rust para armazenar, reconstruir, consultar e fornecer experiências latentes de arquiteturas JEPA e world models.
 
-O projeto possui workspace, crates, APIs, formatos e ciclo de release próprios. O HeraclitusDB é referência de engenharia para durabilidade, log append-only, recuperação, proveniência, índices e entrega de dados; não é dependência interna obrigatória. Todas as crates internas do JEPADB serão novas e implementadas com contratos próprios.
+O projeto tem repositório, binário, formato e API próprios. **Reaproveita o que já está pronto no HeraclitusDB** onde servir, e escreve novo onde o limite dele impedir. O que entra e o que fica de fora está sendo conferido no código, e vai virar uma spec própria.
 
 ## Princípio
 JEPA não produz apenas vetores: produz observações latentes, grades de patches, máscaras, previsões, ações, resíduos, incerteza e transições temporais. JEPADB trata esses elementos como dados nativos.

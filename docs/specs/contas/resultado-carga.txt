@@ -1,0 +1,51 @@
+Carga longa: 20 robôs gravando sem parar, com o vigia, a busca e o sorteio ligados.
+
+Quando:   2027-01-01
+Máquina:  virtual, 4 núcleos Intel Xeon a 2,1 GHz, 15 GB, ext4 em disco virtual
+Passo:    16 patches, d = 64, f32 (4 KiB), cifrado; cada envio leva 64 passos e
+          espera a resposta do disco
+Uma execução.
+
+cargo run --release -p jepa-testkit --example carga -- <pasta> 4000000
+
+| Passos | Passos/s | Resposta p50 / p99 / maior (ms) | Memória (MB) | À espera do vigia | Tabela (ms) | Índice, só o novo (ms) | Busca (ms) |
+|---|---|---|---|---|---|---|---|
+| 400640 | 21000 | 60 / 71 / 78 | 155 | 3840 | 5.0 | 1935 | 24.3 |
+| 800000 | 23142 | 60 / 73 / 95 | 312 | 38400 | 7.6 | 1983 | 31.9 |
+| 1200576 | 23198 | 60 / 72 / 81 | 436 | 37120 | 13.0 | 1967 | 58.5 |
+| 1600000 | 23169 | 60 / 79 / 91 | 557 | 5120 | 17.1 | 3093 | 85.1 |
+| 2000640 | 24692 | 61 / 72 / 79 | 678 | 34560 | 30.7 | 1901 | 92.7 |
+| 2400000 | 23375 | 60 / 75 / 97 | 797 | 5120 | 27.6 | 1883 | 111.2 |
+| 2800640 | 23427 | 60 / 71 / 79 | 913 | 37120 | 31.9 | 1886 | 155.1 |
+| 3200000 | 23498 | 60 / 73 / 83 | 1031 | 39680 | 37.7 | 1901 | 136.4 |
+| 3600512 | 23801 | 59 / 70 / 78 | 1154 | 29440 | 41.0 | 1888 | 148.6 |
+| 4000000 | 23550 | 59 / 83 / 108 | 1311 | 26880 | 63.6 | 2022 | 163.4 |
+
+gravação: 194 s
+vigia em dia 3.8 s depois: 0 passos à espera, 1960 decisões
+memória com o índice: 1311 MB
+memória sem o índice: 1311 MB
+no disco: 18501 MB
+memória com o banco fechado: 1311 MB
+abrir com checkpoint: 206 ms, e mais 0 MB
+abrir sem checkpoint: 591 ms, e mais -27 MB
+conferir tudo: 82.5 s, 0 problemas
+
+Como ler:
+- A velocidade e a resposta não mudam com o acervo: 23 mil passos por segundo no
+  começo e no fim. A resposta de 60 ms são os 50 ms de espera para juntar grupos
+  (ingest.commit_interval_ms) e a gravação.
+- A memória cresce em linha reta, perto de 320 bytes por passo, e 256 deles são o
+  vetor de resumo que a busca exata guarda. Não é vazamento: a mesma medida com
+  400 mil passos, e o alocador obrigado a devolver o que sobra
+  (MALLOC_ARENA_MAX=1 MALLOC_TRIM_THRESHOLD_=65536 MALLOC_MMAP_THRESHOLD_=32768),
+  dá 152 MB com o índice, 46 MB sem ele e 33 MB com o banco fechado. Sem isso o
+  processo segura a memória livre para usar de novo, e por isso as três linhas
+  acima dão o mesmo número.
+- A busca cresce com o acervo porque é exata: 24 ms com 400 mil, 163 ms com 4
+  milhões, em 2 linhas de execução e com a máquina gravando.
+- O vigia anda junto: a espera não cresce.
+- Conferir lê tudo: 18,5 GB em 82 s, parte deles ainda no cache do sistema.
+
+O que isto não mede: passo do tamanho de referência (512 KB), muitos dias seguidos,
+nem falta de energia de verdade.

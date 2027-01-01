@@ -113,6 +113,19 @@ O catálogo é função só do log. De tempos em tempos ele é escrito em `catal
 
 O *checkpoint* sai de um retrato imutável: gravar não para enquanto ele é escrito. No HeraclitusDB o índice mutável parava a gravação por até 30 s com 10 milhões de registros.
 
+**Medido**, com 300 mil blocos de um passo, em 1.000 trajetórias, na mesma máquina de nuvem:
+
+| O quê | Valor |
+|---|---|
+| Gravar o *checkpoint* | 132 ms, em outra linha de execução |
+| A maior espera de um `commit` nesse tempo | 18 ms |
+| Confirmar um grupo de 250 blocos, no começo e no fim | 8,8 ms e 9,6 ms (mediana) |
+| Memória do catálogo, por bloco | 340 a 450 bytes |
+| Abrir, com *checkpoint* e só com o log | 0,3 s e 1,4 s |
+| `verify` inteiro | 2,8 s |
+
+Comando: `cargo run --release -p jepa-engine --example escala -- /pasta 300000`. O catálogo inteiro mora na memória: um milhão de blocos pede perto de 450 MB.
+
 ## Chaves
 
 Cada vaga de 96 bytes leva a trajetória, o estado, a chave (cifrada com a chave mestra, se houver) e um CRC. Chave nova entra no fim do arquivo. **Destruir** reescreve o arquivo de 1.024 chaves sem ela e o troca de uma vez só: uma queda no meio não leva as vizinhas. O arquivo antigo é coberto de zeros, o que não é garantia em SSD; com chave mestra, o que sobrar lá está cifrado.

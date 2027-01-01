@@ -30,7 +30,7 @@ Pela tabela da [SPEC-010](../../docs/specs/10-testes-e-roadmap.md), a linha que 
 ## O que este resultado não prova
 
 - **O mundo é nosso, e pode não ter o que o replay precisa.** Nem o oráculo, que sabe onde está o contato, ganhou. Então, aqui, nenhuma escolha por dificuldade parece ter espaço para ajudar, e um mundo assim não consegue mostrar um ganho que exista em outro lugar.
-- **Não há dado real.** O PushT, previsto na SPEC-010, não foi usado: a página com a licença não abre da máquina em que rodamos, e sem ler a licença não baixamos.
+- **Não há dado real.** O PushT, previsto na SPEC-010, não foi usado: a rede da máquina em que rodamos recusa o endereço dele. O [plano](PLANO-PUSHT.md) já está escrito.
 - O modelo é pequeno (três redes densas), os latentes têm tamanho reduzido, e o treino é curto.
 - O experimento usa a mesma conta da crate `jepa-replay`, reescrita em Python. Não passou pelo banco.
 - Nada aqui mede o resto do JEPADB: guardar latentes com versão, recuperar depois de queda, recusar mistura de épocas, entregar janelas depressa.

@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 authors.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]
@@ -35,6 +36,7 @@ tonic = { version = "0.14", features = ["tls-ring"] }
 
 [dev-dependencies]
 jepa-testkit.workspace = true
+rcgen = "0.14"
 tempfile.workspace = true
 
 [lints]

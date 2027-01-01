@@ -66,8 +66,13 @@ impl Drop for Server {
 }
 
 fn serve(dir: &Path) -> Server {
+    serve_with(dir, &["--listen=127.0.0.1:0"])
+}
+
+fn serve_with(dir: &Path, options: &[&str]) -> Server {
     let _ = std::fs::remove_file(dir.join(ENDPOINT_FILE));
-    let child = jepadb(&["serve", dir.to_str().unwrap(), "--listen=127.0.0.1:0"])
+    let child = jepadb(&["serve", dir.to_str().unwrap()])
+        .args(options)
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
@@ -125,6 +130,45 @@ fn sobe_responde_cai_e_confere() {
     assert_eq!(s.0.wait().unwrap().code(), Some(0));
     assert!(!dir.join(ENDPOINT_FILE).exists());
     assert_eq!(ran(&["verify", d]).0, 0);
+}
+
+/// Fora da própria máquina, com certificado: sobe, responde a quem confia nele, e
+/// não a quem não confia.
+#[test]
+fn jepa_0009_r8_fora_da_maquina_so_com_certificado() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("dados");
+    fill(&dir);
+    let path = |n: &str| tmp.path().join(n).to_str().unwrap().to_owned();
+    for name in ["certo", "outro"] {
+        let made = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        std::fs::write(path(name), made.cert.pem()).unwrap();
+        std::fs::write(
+            path(&format!("{name}.key")),
+            made.signing_key.serialize_pem(),
+        )
+        .unwrap();
+    }
+    let (cert, key) = (path("certo"), path("certo.key"));
+    let mut s = serve_with(
+        &dir,
+        &["--listen=0.0.0.0:0", "--tls-cert", &cert, "--tls-key", &key],
+    );
+    let url = std::fs::read_to_string(dir.join(ENDPOINT_FILE)).unwrap();
+    assert!(url.starts_with("grpc+tls://localhost:"), "{url}");
+    let d = dir.to_str().unwrap();
+    let (code, text) = ran(&["verify", d, "--tls-cert", &cert]);
+    assert_eq!(code, 0, "{text}");
+    for other in [
+        &["verify", d][..],
+        &["verify", d, "--tls-cert", &path("outro")],
+    ] {
+        let (code, text) = ran(other);
+        assert_eq!(code, 2, "{text}");
+        assert!(!text.contains("nenhum defeito"), "{text}");
+    }
+    s.0.kill().unwrap();
 }
 
 /// O que um byte de um arquivo do banco é.

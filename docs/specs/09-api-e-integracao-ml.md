@@ -159,43 +159,42 @@ O texto do erro começa pelo código, como `JEPA_E_BUSY: fila cheia, tente de no
 
 ## Cliente Python
 
-Pacote puro, `python/jepadb`, sobre `pyarrow` e `numpy`. Não liga código Rust.
+Pacote puro, `python/jepadb`, sobre `pyarrow` e `numpy`, com licença Apache 2.0. Não liga código Rust.
 
 ```python
 import jepadb
 
-db = jepadb.connect("dados/")                      # mesma máquina: acha a porta e a senha na pasta
-ep = db.epoch(encoder="ijepa.pt", license="CC-BY-NC-4.0", grid=(16, 16), dim=1024, dtype="f16")
+db = jepadb.connect("dados/")                      # acha a porta e a senha na pasta; sobe o servidor se preciso
+ep = db.epoch("ijepa.pt", license="CC-BY-NC-4.0", grid=(16, 16), dim=1024, dtype="f16",
+              reference=encoder(cenas_variadas))   # o banco confere que o encoder não colapsou
 
 with db.record(ep, source="cam04", media="cam04.mp4") as t:
     for z, a, ts in camera:                        # z: (256, 1024)
         t.append(z, action=a, ts=ts)               # ao sair do `with`, tudo está confirmado
 
+db.settle()                                        # espera o vigia avaliar o que é novo
 for lote in db.replay(ep, window=16, context=8, batch_size=32, seed=7):
     perda, surpresa, incerteza = treinar(lote.patches, lote.actions, lote.weight)
     db.report(lote, surprise=surpresa, uncertainty=incerteza)
 ```
 
-PyTorch: `jepadb.torch.Replay` é um `IterableDataset`, com um pedaço da sequência para cada *worker* e a mesma sequência para a mesma semente. JAX: os lotes são `numpy`, e quem treina faz o `device_put`.
+**Gravar.** O `append` não espera o disco: junta os passos em mensagens de até 8 MiB, com até 4 sem resposta ao mesmo tempo, e é isso que limita a memória de quem grava. `t.confirmed` diz até onde está no disco, e `t.flush()` espera por tudo. Com `JEPA_E_BUSY`, conexão caída ou servidor reiniciado, o cliente espera e reenvia desde a última confirmação; só desiste, com erro, depois de 60 s sem avançar. Um erro no programa de quem grava não perde os passos já entregues: eles são confirmados, e a trajetória fica aberta para alguém continuar.
 
-**Sem cópia?** Do gRPC até o `numpy`, a coluna é vista sem copiar quando a mensagem chega inteira e alinhada. Da memória para a GPU há uma cópia, com memória fixada se o PyTorch pedir. Nada disso é promessa: o teste mede e relata.
+**Treinar.** Se a conexão cai no meio, o cliente pede de novo a partir do lote em que estava, com o mesmo `lsn`. Se o sorteio de depois não for o mesmo de antes, ele para com erro, e não troca a sequência calado.
 
-## Linha de comando
+**PyTorch.** `jepadb.torch.Replay` é um `IterableDataset` em que cada item já é um lote. O *worker* `k` de `n` pede os lotes `k`, `k + n`, ..., e o `DataLoader` os entrega na ordem dos números: **a sequência é a mesma com qualquer quantidade de processos**. Os processos nascem por `forkserver`: o gRPC não sobrevive ao `fork`, e uma conexão herdada assim é recusada com erro, em vez de travar.
 
-| Comando | O que faz |
-|---|---|
-| `jepadb init PASTA` | Cria um banco vazio, com a senha de acesso |
-| `jepadb serve PASTA` | Põe o banco no ar; cria se não existir. `--listen`, `--tls-cert`, `--tls-key`, `--master-key` |
-| `jepadb verify PASTA` | Confere tudo. Sai com 0 se está certo, 1 se achou defeito, 2 se não conseguiu conferir |
-| `jepadb status PASTA` | O que há no banco |
+**JAX.** Os lotes são `numpy`, e quem treina faz o `device_put`.
 
-`verify` e `status` aceitam `--json`. Com o servidor no ar, quem responde é ele. Parado, o comando abre o banco com as escritas **só na memória**: a abertura depois de uma queda conserta coisas, e quem confere não pode mudar a prova. O que se refaz sozinho, como o rodapé de um shard, sai como aviso, e não como defeito.
+**Erros.** Tudo o que vem do banco é `jepadb.JepaError`, com o código em `code`.
+
+**Sem cópia?** Do gRPC até o `numpy`, e dele até o PyTorch, a coluna é vista sem copiar quando o lote chega em uma mensagem só. As marcas de ausente se copiam, porque o Arrow guarda um bit por valor. Da memória para a GPU há uma cópia, com memória fixada se o PyTorch pedir. Nada disso é promessa: o teste mede e relata.
 
 ## Segurança
 
 O simples funciona sozinho, e o perigoso não abre sem querer.
 
-- Ao criar o banco, o servidor sorteia uma senha de acesso e a grava em `dados/token`, que só o dono do processo lê. Enquanto está no ar, grava também `dados/endpoint`, uma linha com o endereço (`grpc://127.0.0.1:7432`). O cliente na mesma máquina acha os dois pela pasta; ninguém digita nada.
+- Ao criar o banco, o servidor sorteia uma senha de acesso e a grava em `dados/token`, que só o dono do processo lê. Enquanto está no ar, grava também `dados/endpoint`, uma linha com o endereço (`grpc://127.0.0.1:7432`; com certificado, `grpc+tls://`). O cliente na mesma máquina acha os dois pela pasta; ninguém digita nada.
 - O servidor só escuta em `127.0.0.1`. Para escutar fora, exige certificado TLS; sem ele, não sobe.
 - No MVP há **uma** senha, com acesso a tudo. Usuários e permissões ficam para a SPEC-015.
 

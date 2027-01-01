@@ -87,19 +87,15 @@ Os números vêm de [dimensionamento](specs/contas/resultado-dimensionamento.txt
 
 ### D1. Licença
 
-Enquanto este repositório não tiver arquivo de licença, terceiros não recebem permissão expressa para usar, modificar ou distribuir o JEPADB, mesmo ele sendo público.
+**Decidido pelo dono em 01/01/2027: igual ao HeraclitusDB.**
 
-**A reescrita muda a pergunta.** Antes, ligar crates do HeraclitusDB (`GPL-2.0-only`) levava a GPL ao conjunto distribuído. Agora não há código de lá aqui, e a escolha fica livre: nenhuma dependência exige GPL, e o CI recusa qualquer uma que exija (`scripts/regras.py`).
+- **O banco** é [`GPL-2.0-only`](../LICENSE): quem distribuir o banco, modificado ou não, tem de oferecer o código sob a mesma licença. Vale para todas as crates, as especificações e os experimentos.
+- **Com uma [exceção](../GPL-EXCEPTION.md)** para ligar bibliotecas que só existem sob a Apache 2.0. Sem ela o banco não poderia ser distribuído com o Arrow: as crates `arrow-*`, `flatbuffers`, `prost` e `sync_wrapper` são só Apache 2.0, e as condições dela não combinam com as da GPL 2.0.
+- **O cliente Python**, em `python/`, é Apache 2.0: quem treina liga o cliente ao próprio código sem herdar a GPL.
 
-| Opção | O que muda | Contra |
-|---|---|---|
-| **a)** Apache-2.0 em tudo | Qualquer um usa e embute, com proteção de patente | Um concorrente também pode, sem devolver nada |
-| **b)** GPL-2.0 ou AGPL-3.0 no servidor, Apache-2.0 no formato e no cliente Python | Quem treina usa o cliente sem herdar nada; quem distribui o servidor abre as mudanças | Parte das empresas evita GPL e AGPL |
-| **c)** Licença comercial, ou dupla | Permite cobrar | Precisa de um titular só, e de contrato |
+As outras saídas eram Apache 2.0 em tudo, que deixaria qualquer um embutir o banco sem devolver nada, e licença dupla, que pede um titular só e contrato. Quem já recebeu uma cópia mantém a licença com que recebeu, mesmo que ela mude depois.
 
-**Pergunta ao dono:** quer que empresas possam embutir o JEPADB sem abrir o código delas? Se sim, (a). Se não, (b).
-
-Os comentários dizem de onde veio cada ideia, e nenhum arquivo foi copiado. Isto é leitura técnica, não parecer jurídico.
+A escolha foi livre: nenhum arquivo do HeraclitusDB foi copiado, e nenhuma dependência exige GPL. O CI confere as duas pontas (`scripts/regras.py`): toda crate nossa declara `GPL-2.0-only`, e toda dependência tem licença permissiva. Isto é leitura técnica, não parecer jurídico.
 
 ### D2. Uso comercial dos modelos
 
@@ -124,3 +120,15 @@ Que fontes têm pessoas, com que base legal e por quanto tempo? Recomendação: 
 ### D7. Domínio do primeiro teste
 
 Recomendação: dois. I-JEPA-Agro para época, índice, vigia e proveniência; e um conjunto com passos e ações para replay e rollout. Ver a [SPEC-010](specs/10-testes-e-roadmap.md).
+
+### D8. Replay por erro
+
+**Provisório, em 01/01/2027. O dono ainda não confirmou.** No [experimento de valor](../experimentos/valor/RESULTADO.md), escolher as janelas pelo erro treinou tão bem quanto sortear ao acaso (+0,0 %, e o plano pedia 5 %). Pela tabela da [SPEC-010](specs/10-testes-e-roadmap.md), isso manda parar a prioridade ou o projeto.
+
+Até ele decidir, seguimos com a saída mais fácil de desfazer:
+
+- O sorteio padrão é o **uniforme**. A política por prioridade continua no código, desligada, para quem a pedir.
+- O codec e a busca aproximada ficam **parados** até um teste com dados reais.
+- O resto do banco não depende disto: guardar latentes com versão, recuperar depois de queda, recusar mistura de épocas, entregar janelas.
+
+Muda se o teste com dados reais der ganho, ou se o dono escolher outra saída: seguir com o plano inteiro, ou encerrar.

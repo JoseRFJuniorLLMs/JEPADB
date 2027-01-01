@@ -120,6 +120,20 @@ A confirmação demora até `max_block_delay_ms` + `commit_interval_ms` + os doi
 - **I2.** Bloco sem evento não aparece em nenhuma leitura.
 - **I3.** Para cada época, papel, trajetória e passo há no máximo um bloco visível em cada versão do catálogo.
 
+## Medido com tudo ligado
+
+Vinte robôs gravando sem parar durante 194 s, com o vigia, a busca exata e o sorteio trabalhando juntos: 4 milhões de passos pequenos (4 KiB), cifrados, 18,5 GB. Máquina virtual de 4 núcleos, uma execução ([saída e comando](contas/resultado-carga.txt)).
+
+| | 400 mil passos | 4 milhões |
+|---|---|---|
+| Passos gravados por segundo | 21 mil | 23,5 mil |
+| Resposta ao robô, mediana e 99 % | 60 e 71 ms | 59 e 83 ms |
+| Memória do processo, com o índice de busca | 155 MB | 1.311 MB |
+| Abrir com *checkpoint* | 20 ms (medida à parte) | 206 ms |
+| Abrir sem *checkpoint* | 54 ms (medida à parte) | 591 ms |
+
+A velocidade não cai com o acervo. A memória cresce perto de 320 bytes por passo, e 256 deles são o vetor que a busca exata guarda; o resto é catálogo, e memória que o alocador segura para usar de novo. Nada disto vale para o passo de referência, de 512 KB, nem para dias seguidos: isso ainda não foi medido.
+
 ## Critérios de aceitação
 
 - Derrubar o processo em cada uma das 7 etapas, 1.000 vezes: todo passo confirmado volta, nenhum não confirmado aparece pela metade (cobre JEPA-0001-R1).

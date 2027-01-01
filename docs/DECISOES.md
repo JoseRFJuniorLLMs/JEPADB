@@ -14,13 +14,13 @@
 
 ## Ajuste do dono, 01/01/2027
 
-**Banco separado, usando o que já está pronto do HeraclitusDB.** Isto corrige as decisões 2, 3 e 11: o JEPADB continua um produto próprio, mas depende de crates do HeraclitusDB quando elas servem sem torcer o modelo do JEPA. A lista, crate por crate, está na [SPEC-011](specs/11-reaproveitamento-heraclitusdb.md).
+**Banco separado, com o código todo novo.** Pedido das 22:18 UTC: usar do HeraclitusDB tudo o que for possível, **porém reescrevendo o código do zero**. Vale sobre o ajuste da manhã do mesmo dia (H5), que mandava depender de cinco crates de lá.
 
-Leitura vigente das três:
+Leitura vigente das decisões 2, 3 e 11:
 
-- **2.** Depender de `heraclitus-log`, `-core`, `-views`, `-crypto` e `-index-vector`, presas pela tag `v6.0.0`. Do resto, só o desenho.
-- **3.** São novas as crates do que é próprio do JEPA. O log não é reescrito.
-- **11.** Os formatos do bloco, do shard e da API são próprios. O arquivo do **log** é o do HeraclitusDB.
+- **2.** O JEPADB não depende de nenhuma crate `heraclitus-*`. Aproveita de lá o desenho, os algoritmos, os testes e os defeitos já encontrados. A lista está na [SPEC-011](specs/11-reaproveitamento-heraclitusdb.md).
+- **3.** Todas as crates são novas, inclusive o log, a cifra e a busca. Não se copia nem se renomeia arquivo de lá.
+- **11.** Todos os formatos são próprios, o do log também.
 
 ## Histórico da arquitetura
 
@@ -30,7 +30,8 @@ Leitura vigente das três:
 | H2 | Motor nativo: `MANIFEST` com CRC32C, *checkpoint*, retrato em RAM, coleta por referência | Aceita como desenho | Continua valendo; muda quem implementa o log |
 | H3 | HeraclitusDB como motor único, com extensões dentro dele | Substituída | Prendia o produto ao outro |
 | H4 | Banco separado, sem nenhuma crate do HeraclitusDB | Corrigida no mesmo dia | Refazer log, recuperação e cifra: mais de 31 mil linhas só no log |
-| H5 | **Banco separado, reaproveitando o que serve** | **Vale** | Produto próprio, com um log já testado |
+| H5 | Banco separado, dependendo de cinco crates do HeraclitusDB | Substituída no mesmo dia | O dono quer o código próprio. E o que lá é geral custava aqui: 132 contra 1.074 MB/s com o tensor dentro do evento |
+| H6 | **Banco separado, código do zero, com o desenho e as lições do HeraclitusDB** | **Vale** | Log feito só para este uso, sem licença nem dependência herdada. O preço é não herdar os anos de teste: por isso o simulador de falhas vem antes do resto |
 
 ## Divergências registradas
 
@@ -46,6 +47,8 @@ Pontos em que o detalhamento discorda do texto inicial das specs. O texto inicia
 | P6 | `MASKED`: ausente ou mascarado | Só ausente ou inválido | O mascarado é o alvo do treino. Descartá-lo apaga o que se quer prever |
 | P7 | Saúde por shard | Saúde por segmento | Um shard mistura fontes; uma câmera parada não pode tirar as outras do treino |
 | P8 | Codec antes do replay | Experimento de valor e replay antes do codec | Ver a [SPEC-010](specs/10-testes-e-roadmap.md) |
+| P9 | Três políticas de confirmação: `memory`, `local_sync` e `group_sync` | Uma só: confirma depois do `fsync`, e um `fsync` serve a quem estiver esperando | Um commit só em memória pode deixar no disco um evento que nomeia um bloco que não chegou. Quem aceita perder não espera a resposta |
+| P10 | Bloco pequeno dentro do evento, grande em arquivo | Sempre em arquivo | Dois caminhos de escrita são dois jeitos de errar. O bloco pequeno custa até 4 KiB de sobra |
 
 ## Ajustes feitos nas análises de partida
 
@@ -84,19 +87,19 @@ Os números vêm de [dimensionamento](specs/contas/resultado-dimensionamento.txt
 
 ### D1. Licença
 
-O HeraclitusDB é `GPL-2.0-only`, com uma [exceção](https://github.com/JoseRFJuniorLLMs/HeraclitusDB/blob/main/GPL-EXCEPTION.md) que permite combiná-lo com software sob Apache-2.0. Um programa que **liga** crates dele e é **distribuído** segue, no conjunto, a GPL 2.0. Uso interno, sem distribuir, não aciona isso.
-
 Enquanto este repositório não tiver arquivo de licença, terceiros não recebem permissão expressa para usar, modificar ou distribuir o JEPADB, mesmo ele sendo público.
+
+**A reescrita muda a pergunta.** Antes, ligar crates do HeraclitusDB (`GPL-2.0-only`) levava a GPL ao conjunto distribuído. Agora não há código de lá aqui, e a escolha fica livre: nenhuma dependência exige GPL, e o CI recusa qualquer uma que exija (`scripts/regras.py`).
 
 | Opção | O que muda | Contra |
 |---|---|---|
-| **a)** JEPADB `GPL-2.0-only`, com a mesma exceção | Nada a resolver | Quem evita GPL não embute; não combina com código GPL-3.0 ou AGPL |
-| **b)** O autor libera as nove crates da árvore (cinco diretas e quatro arrastadas) também sob licença permissiva | O JEPADB pode ser Apache-2.0, ou comercial | Só o titular de todo o código delas pode fazer isso |
-| **c)** Servidor em GPL; formato, protocolo e cliente Python em licença permissiva | Quem treina usa o cliente sem herdar a GPL | O cliente não pode usar código de lá |
+| **a)** Apache-2.0 em tudo | Qualquer um usa e embute, com proteção de patente | Um concorrente também pode, sem devolver nada |
+| **b)** GPL-2.0 ou AGPL-3.0 no servidor, Apache-2.0 no formato e no cliente Python | Quem treina usa o cliente sem herdar nada; quem distribui o servidor abre as mudanças | Parte das empresas evita GPL e AGPL |
+| **c)** Licença comercial, ou dupla | Permite cobrar | Precisa de um titular só, e de contrato |
 
-**Perguntas ao dono:** você é o único titular dessas nove crates? O histórico do HeraclitusDB mostra commits seus e alguns assinados por ferramentas de IA; confirme se não houve outra pessoa. E quer que empresas possam embutir o JEPADB sem abrir o código delas?
+**Pergunta ao dono:** quer que empresas possam embutir o JEPADB sem abrir o código delas? Se sim, (a). Se não, (b).
 
-**Recomendação:** (b) se a resposta às duas for sim; senão (a) com (c). Isto é leitura técnica, não parecer jurídico.
+Os comentários dizem de onde veio cada ideia, e nenhum arquivo foi copiado. Isto é leitura técnica, não parecer jurídico.
 
 ### D2. Uso comercial dos modelos
 

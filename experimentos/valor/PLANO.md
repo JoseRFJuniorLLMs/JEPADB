@@ -29,11 +29,15 @@ Parte de teste: 20 % das **trajetórias**.
 |---|---|
 | A | Uniforme por passo |
 | B | Uniforme por trajetória |
-| **C** | **JEPADB:** 50 % por prioridade, 30 % dos 20 % mais recentes, 20 % de um conjunto fixo de âncoras (5 % do acervo), com peso de importância |
+| **C** | **JEPADB:** 50 % por prioridade, 30 % dos 20 % mais recentes, 20 % de todo o histórico, com peso de importância |
 | D | C sem o peso |
 | E | Só surpresa, sem mistura e sem peso |
 
-Prioridade de C e D: `(surpresa × incerteza + 0,01)^ω`, cada uma dividida pela sua média. Peso: `(1 / (N · q))^β`, com `q` a chance na mistura inteira, teto de 10, e dividido pelo valor esperado para não mudar a taxa de aprendizado.
+C é o sorteio padrão da crate `jepa-replay` (ramo `replay-busca`, commit `f601dcf`), com as contas repetidas em `numpy`:
+
+- prioridade `(min(v / teto, 1) + 0,01)^ω`, com `v = surpresa × incerteza` e `teto` no percentil 99 de `v`;
+- na parte de prioridade, uma trajetória leva no máximo 4 vezes a fatia que teria na uniforme;
+- peso `(1 / (N · q))^β`, com `q` a chance na mistura inteira, dividido pelo valor esperado para não mudar a taxa de aprendizado. Com 20 % de todo o histórico, nenhum peso passa de 5.
 
 A tabela de prioridades é refeita 8 vezes, avaliando **todo** o acervo com o modelo do momento. Isso é a melhor informação possível, e custa caro: é de propósito a versão mais favorável a C. Se nem ela ganhar, as versões baratas também não.
 
@@ -101,4 +105,4 @@ python3 experimentos/valor/experimento.py relatar experimentos/valor/resultados/
 
 ## Desvios
 
-Nenhum até aqui.
+- **01/01/2027, 22:46 UTC, antes de qualquer resultado.** A primeira versão deste plano (commit `a6715ef`) usava 5 % de âncoras fixas e peso com teto de 10. Nesse meio tempo a crate `jepa-replay` ficou pronta com outra conta, e passamos a usar a dela, que é a do produto. O piloto da primeira versão foi parado no meio e apagado sem ser lido.

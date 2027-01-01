@@ -35,16 +35,22 @@ def main():
     assert np.allclose(t, 1 / len(t), rtol=0.1), (t.min(), t.max())
 
     # C com o peso inteiro estima a média uniforme; D, sem peso, não.
-    # Sem o teto, que por desenho troca um pouco de viés por menos variância.
-    teto, x.PESO_MAX = x.PESO_MAX, 1e9
     certo = valor.mean()
     for b, beta in (("C", 1.0), ("D", 1.0)):
         _, i, w = frequencia(x.Sorteio(b, d, 1, 0.6, beta), vivos, sinal, 20000)
         est, peso = float((w * valor[i]).mean()), float(w.mean())
         print(f"{b}: média com peso {est:.4f}, certa {certo:.4f}, peso médio {peso:.4f}")
-        assert abs(peso - 1) < 0.01
+        assert abs(peso - 1) < 0.01 and w.max() < 64 / 13 + 0.01
         assert (abs(est / certo - 1) < 0.01) == (b == "C")
-    x.PESO_MAX = teto
+
+    # Uma fonte que tomaria quase toda a prioridade fica em 4 vezes a fatia dela.
+    p = np.full(n, 0.01)
+    p[d.traj == 7] = 1.0
+    f = np.bincount(d.traj, x.limitar_fontes(p, d.traj))
+    f /= f.sum()
+    fatia = np.bincount(d.traj) / n
+    assert abs(f[7] / fatia[7] - 4) < 1e-9 and np.allclose(f[:7] / fatia[:7], f[8] / fatia[8])
+    assert np.allclose(x.limitar_fontes(np.ones(n), d.traj), 1)
 
     # As cotas do lote: 30 % vêm dos recentes, fora o que os outros trouxerem de lá.
     f, _, _ = frequencia(x.Sorteio("C", d, 1, 0.6, 0.7), vivos, sinal)

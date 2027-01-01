@@ -33,10 +33,12 @@ OCULTA = 256
 PERDA = "l1"
 HORIZONTES = (1, 4, 8)
 REAVALIACOES = 8          # quantas vezes a tabela de prioridades é refeita
-COTAS = (32, 19, 13)      # prioridade, recentes, âncoras: 50/30/20 de 64
-RECENTES, ANCORAS = 0.20, 0.05
-EPS_PRIORIDADE = 0.01
-PESO_MAX = 10.0
+# O sorteio de C é o da crate jepa-replay, ramo replay-busca, commit f601dcf.
+COTAS = (32, 19, 13)      # prioridade, recentes, todo o histórico: 50/30/20 de 64
+RECENTES = 0.20           # os 20 % mais novos
+PISO = 0.01               # prioridade mínima, como fração do teto
+QUANTIL = 0.99            # valor acima deste quantil vale o mesmo que ele
+TETO_FONTE = 4.0          # na parte de prioridade, uma fonte leva no máximo 4 vezes a fatia uniforme
 TESTE = 0.20              # fração das trajetórias
 
 BRACOS = ("A", "B", "C", "D", "E", "A+", "oraculo", "juiz")
@@ -183,14 +185,41 @@ def em_pedacos(f, n, tam=4096):
 # ── sorteio ─────────────────────────────────────────────────────────────────
 
 
+def limitar_fontes(p, traj):
+    """Nenhuma fonte (aqui, trajetória) passa de TETO_FONTE vezes a fatia que teria no sorteio uniforme."""
+    fontes, onde, passos = np.unique(traj, return_inverse=True, return_counts=True)
+    massa, fatia = np.bincount(onde, p), passos / len(p)
+    livre, lugar, escala = massa.sum(), 1.0, np.ones(len(fontes))
+    presas = []
+    for f in np.argsort(-massa / fatia)[: len(fontes) - 1]:
+        if massa[f] <= TETO_FONTE * fatia[f] * livre / lugar:
+            break
+        livre -= massa[f]
+        lugar -= TETO_FONTE * fatia[f]
+        presas.append(f)
+    for f in presas:
+        escala[f] = TETO_FONTE * fatia[f] * livre / lugar / massa[f]
+    return p * escala[onde]
+
+
 class Sorteio:
     """Um braço: devolve índices (do vetor de passos) e pesos para `k` lotes."""
 
     def __init__(self, braco, dados, semente, omega, beta):
         self.b, self.dd, self.omega, self.beta = braco, dados, omega, beta
         self.r = np.random.default_rng([semente, 2, BRACOS.index(braco)])
-        # as âncoras são do conjunto, e por isso iguais em C e D
-        self.ancora = np.random.default_rng([semente, 3]).random(len(dados.z)) < ANCORAS
+
+    def prioridade(self, vivos, sinal):
+        """Chance de cada transição na parte de prioridade."""
+        s, u = (x[vivos].astype(np.float64) for x in sinal)
+        if self.b == "E":                    # o caso ingênuo: só surpresa, sem teto nenhum
+            p = s / s.max() + 1e-4
+            return p / p.sum()
+        v = s * u
+        teto = np.quantile(v, QUANTIL, method="higher")
+        p = (np.minimum(v / teto, 1.0) + PISO) ** self.omega
+        p = limitar_fontes(p, self.dd.traj[vivos])
+        return p / p.sum()
 
     def lotes(self, vivos, k, sinal):
         d, r, n = self.dd, self.r, len(vivos)
@@ -211,25 +240,20 @@ class Sorteio:
             return np.concatenate([c[r.integers(0, len(c), (k, LOTE // 2))], uniforme(LOTE - LOTE // 2)], 1), um
         if sinal is None:                    # começo: ninguém foi avaliado ainda
             return uniforme(LOTE), um
-        s, u = (x[vivos] / x[vivos].mean() for x in sinal)
-        p = ((s if self.b == "E" else s * u) + EPS_PRIORIDADE) ** self.omega
-        p = p / p.sum()
+        p = self.prioridade(vivos, sinal)
         cdf = np.cumsum(p)
         por_prioridade = lambda q: np.minimum(np.searchsorted(cdf, r.random((k, q)) * cdf[-1]), n - 1)
         if self.b == "E":
             return vivos[por_prioridade(LOTE)], um
         corte = n - max(1, round(RECENTES * n))
-        anc = np.flatnonzero(self.ancora[vivos])
         pos = np.concatenate([por_prioridade(COTAS[0]),
                               r.integers(corte, n, (k, COTAS[1])),
-                              anc[r.integers(0, len(anc), (k, COTAS[2]))]], 1)
-        # a chance de verdade é a da mistura inteira
+                              r.integers(0, n, (k, COTAS[2]))], 1)
+        # a chance de verdade é a da mistura inteira; com a parte uniforme, nenhum peso passa de 5
         c0, c1, c2 = (c / LOTE for c in COTAS)
-        q = c0 * p
+        q = c0 * p + c2 / n
         q[corte:] += c1 / (n - corte)
-        q[anc] += c2 / len(anc)
-        beta = 0.0 if self.b == "D" else self.beta
-        w = np.minimum((1.0 / (n * q)) ** beta, PESO_MAX)
+        w = (1.0 / (n * q)) ** (0.0 if self.b == "D" else self.beta)
         w /= (q * w).sum()                   # o passo de aprendizado médio fica igual ao dos outros braços
         return vivos[pos], w[pos].astype(np.float32)
 

@@ -3,6 +3,7 @@
 use crate::files::{read_shard_header, Storage};
 use jepa_format::{Block, BlockHeader};
 use jepa_types::{BlockId, BlockRef, Error, Result, ShardId};
+use std::collections::HashMap;
 
 /// Algo errado em um shard. `block` diz qual bloco, se for de um só.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +61,12 @@ impl Storage {
                     Ok(None) => {}
                     Ok(Some(f)) => {
                         c.sealed = true;
-                        for b in confirmed.iter().filter(|b| !f.blocks.contains(b)) {
+                        // Pelo lugar, e não procurando um a um: um shard pode ter
+                        // centenas de milhares de blocos.
+                        let listed: HashMap<u64, &BlockRef> =
+                            f.blocks.iter().map(|b| (b.addr.offset, b)).collect();
+                        let missing = |b: &&BlockRef| listed.get(&b.addr.offset) != Some(b);
+                        for b in confirmed.iter().filter(missing) {
                             problem(
                                 Some(b.addr.block),
                                 corrupt("o rodapé não lista este bloco como o log o descreve"),

@@ -9,6 +9,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+half.workspace = true
 jepa-types.workspace = true
 
 [lints]

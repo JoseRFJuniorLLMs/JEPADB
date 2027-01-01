@@ -23,3 +23,22 @@ Feita por outro modelo, que leu o repositório **antes** de existirem specs.
 | Quando recodificar e quando o adaptador basta | **Aceito** | [SPEC-005](specs/05-space-epoch.md) |
 | Usar o HeraclitusDB como motor único | **Superado.** O dono decidiu por banco separado que reaproveita crates | [DECISOES](DECISOES.md) |
 | *Issues* e *milestones* públicos | **Não feito.** Depende do dono | — |
+
+## Crítica 2 — 01/01/2027
+
+Feita pelo ChatGPT, a pedido do dono, sobre o `main` com `jepa-storage` recém-chegado. Leu o código e as specs; não rodou os testes.
+
+| Ponto | Resposta | Onde |
+|---|---|---|
+| 3.1. O último registro confirmado, estragado junto com uma queda de energia, pode ser cortado como cauda | **Aceito. Era defeito**, contra o JEPA-0008-R2, e um teste o mostrou. A marca de durabilidade agora vai ao disco antes da resposta | [SPEC-008](specs/08-durabilidade-e-recuperacao.md#a-marca-de-durabilidade) |
+| Teste: queda logo depois da confirmação | **Já havia**: queda em cada operação de disco, no log, nos arquivos e agora no banco inteiro | `jepa_0008_r1_queda_em_cada_operacao_do_banco` |
+| Teste: estrago do último registro confirmado | **Feito.** Falhava antes do conserto | `jepa_0008_r2_ultimo_confirmado_estragado_na_queda_e_recusado` |
+| Teste: `fsync` que falha, seguido de encerramento abrupto | **Já havia**, e tinha achado um defeito antes desta crítica | `jepa_0008_r4_...`, e `Fault::Error` em cada operação |
+| Teste: reinício, seguido de outra falta de energia | **Já havia**: toda queda do simulador cai de novo na reabertura | `crash_everywhere`, em `jepa-testkit` |
+| Teste: marca e último registro estragados juntos | **Feito.** Não dá para distinguir de uma queda no meio da escrita; a abertura passou a dizer depois de que LSN não garante nada | `marca_e_registro_estragados_juntos_nao_passam_em_silencio` |
+| 3.2. Não há cadeia completa, da entrada à entrega ao treinador | **Aceito.** O motor e o `verify` já entraram; faltam a entrada de dados, o servidor e o cliente | [README](../README.md) |
+| 3.3. Active Replay precisa provar valor, com cinco braços e o mesmo orçamento | **De acordo**, é o JEPA-0010-R1. O piloto rodou e fixou as escolhas antes da comparação | [SPEC-010](specs/10-testes-e-roadmap.md) |
+| 3.4. Falta um exemplo real com *encoder*, banco e treinador | **Aceito.** Vem depois do cliente Python | [SPEC-009](specs/09-api-e-integracao-ml.md) |
+| 4. Manter a franqueza do README | **De acordo.** Número só com medida e comando | [README](../README.md) |
+| 6. Não começar codec SQ4, índice aproximado, *rollouts* nem distribuição antes do experimento | **De acordo**, já era a regra | [SPEC-010](specs/10-testes-e-roadmap.md) |
+| Notas de 3 a 9 por área | **Registradas como opinião**, e não como medida | — |

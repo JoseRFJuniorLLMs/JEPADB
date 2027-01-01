@@ -1,0 +1,15 @@
+Catálogo com um milhão de blocos (16 milhões de passos), só em memória.
+
+Comando:  cargo run --release -p jepa-catalog --example medir_catalogo -- 1000000
+Quando:   2027-01-01
+Máquina:  virtual, 4 núcleos Intel Xeon a 2,1 GHz, 15 GB
+
+1000000 blocos de 100 câmeras, 50 por registro: 4.3 s, 234385 blocos/s
+log: 137 MB. Catálogo na memória: 322 MB, 322 bytes por bloco
+checkpoint: 141 MB em 0.20 s
+abrir do checkpoint: 0.25 s
+abrir só do log: 4.49 s
+tirar um retrato: 123 ns
+
+O catálogo aberto do checkpoint e o refeito só do log têm o mesmo hash do que
+estava na memória. O log aqui é uma lista em memória: falta somar a leitura do disco.

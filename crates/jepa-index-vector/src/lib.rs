@@ -6,7 +6,12 @@
 //! longe, e decide os finalistas em `f64`.
 //!
 //! O índice é derivado. Perdê-lo custa relê-lo dos blocos, nunca dado.
+//!
+//! No banco, são três passos: [`VectorIndex::catch_up`] põe o índice em dia com o
+//! retrato, [`VectorIndex::search`] acha os estados, e [`Allowed::follow`] traz o
+//! que veio depois de cada um.
 
+mod catalog;
 mod collection;
 mod follow;
 mod kernel;
@@ -20,6 +25,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
+pub use catalog::{Allowed, CatchUp, Unread};
 pub use follow::{follow, Continuation, Stop};
 
 /// Maior `k` aceito em uma busca.
@@ -115,7 +121,8 @@ pub struct SearchResult {
     pub metric: Metric,
     /// Versão que foi vista. Menor que a pedida só com `allow_stale`.
     pub at: Lsn,
-    /// Falso se o índice estava atrasado: pode faltar passo novo.
+    /// Falso se o índice estava atrasado ou se não conseguiu ler algum bloco
+    /// ([`VectorIndex::unread`]): pode faltar passo.
     pub complete: bool,
     /// Falso em busca com índice aproximado, que ainda não existe.
     pub exact: bool,
@@ -135,6 +142,9 @@ pub struct VectorIndex {
     options: IndexOptions,
     collections: BTreeMap<(EpochId, Role), Collection>,
     at: Lsn,
+    /// Antes desta versão falta o que já saiu da memória.
+    oldest: Lsn,
+    unread: Vec<Unread>,
 }
 
 impl VectorIndex {
@@ -148,6 +158,8 @@ impl VectorIndex {
             options,
             collections: BTreeMap::new(),
             at: Lsn::ZERO,
+            oldest: Lsn::ZERO,
+            unread: Vec::new(),
         })
     }
 
@@ -234,8 +246,10 @@ impl VectorIndex {
             .sum()
     }
 
-    /// Solta a memória do que nenhuma versão a partir de `oldest` enxerga.
+    /// Solta a memória do que nenhuma versão a partir de `oldest` enxerga. Buscar em
+    /// versão anterior passa a dar erro.
     pub fn prune(&mut self, oldest: Lsn) -> u64 {
+        self.oldest = self.oldest.max(oldest.min(self.at));
         self.collections
             .values_mut()
             .map(|c| c.keep(|r| r.retired > oldest))
@@ -267,14 +281,23 @@ impl VectorIndex {
         if q.k == 0 || q.k > MAX_K {
             return Err(Error::Invalid(format!("k precisa estar entre 1 e {MAX_K}")));
         }
-        let complete = self.at >= q.snapshot;
-        if !complete && !q.allow_stale {
+        let up_to_date = self.at >= q.snapshot;
+        if !up_to_date && !q.allow_stale {
             return Err(Error::Stale {
                 at: self.at,
                 wanted: q.snapshot,
             });
         }
         let at = q.snapshot.min(self.at);
+        if at < self.oldest {
+            return Err(Error::NotFound(format!(
+                "o índice só responde da versão {} em diante, e a pedida é a {at}",
+                self.oldest
+            )));
+        }
+        let missing =
+            |u: &Unread| (u.track.epoch, u.track.role) == (q.epoch, q.role) && u.born <= at;
+        let complete = up_to_date && !self.unread.iter().any(missing);
         let found = search::run(
             c,
             q.vector,

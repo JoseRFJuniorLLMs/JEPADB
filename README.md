@@ -81,7 +81,7 @@ flowchart TB
 ```
 
 - **Already has code and tests:** the log, the epochs (`space_epoch`) with the Procrustes fit, the Collapse Watchdog, Active Replay sampling and exact search.
-- **In progress:** data ingestion and the server.
+- **In progress:** the server and the Python client.
 - **Planned:** the 3-level codec, HNSW/DiskANN, CSR, Arrow Flight and the rollouts.
 
 What each arrow carries, and what stays outside the database, is in [SPEC-000](docs/specs/00-visao-e-principios.md#onde-o-jepadb-entra-em-um-agente).
@@ -96,8 +96,8 @@ What each arrow carries, and what stays outside the database, is in [SPEC-000](d
 | Catalog: epochs, health, adapters | `jepa-catalog` | written and tested |
 | Block files | `jepa-storage` | written; tested with a crash at every disk operation |
 | Engine: joins everything in a single commit point, and verifies all of it | `jepa-engine` | written; tested with a crash at every disk operation and with `kill -9` |
-| Collapse watchdog | `jepa-ingest` | written and tested; data ingestion is in progress |
-| Exact search and replay | `jepa-index-vector`, `jepa-replay` | written and tested; not yet connected to the engine |
+| Data ingestion and collapse watchdog | `jepa-ingest` | written and tested |
+| Exact search and replay | `jepa-index-vector`, `jepa-replay` | written and tested on the engine; not yet served over the network |
 | Server and Python client | `jepa-server` | in progress |
 | Simulated machine that fails on purpose | `jepa-testkit` | written, and used by the tests of the other crates |
 | Codec, approximate index, rollouts | — | waiting for the [value experiment](docs/specs/10-testes-e-roadmap.md#experimento-de-valor-a-pergunta-que-decide-o-projeto) |

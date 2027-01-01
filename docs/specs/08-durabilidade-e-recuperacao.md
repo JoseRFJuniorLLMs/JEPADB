@@ -1,6 +1,6 @@
 # SPEC-008 — Durabilidade e recuperação
 
-**Estado:** o log e as chaves estão escritos e testados em `jepa-wal`. A abertura do banco, o *checkpoint* e o `verify` estão em andamento em `jepa-engine`.
+**Estado:** escrita e testada. O log e as chaves estão em `jepa-wal`; a abertura do banco, o *checkpoint* e o `verify`, em `jepa-engine`.
 
 ## Objetivo
 
@@ -77,11 +77,21 @@ Exemplo: o registro 7 não confere, e o arquivo continua por mais 200 bytes.
 | `durable.jpd` diz que um `fsync` já tinha devolvido depois do 7 | **Recusa.** O 7 estava confirmado |
 | Mais à frente há um registro 8 íntegro, com `durable = 7` ou mais | **Recusa.** O 8 é testemunha de que o 7 estava no disco |
 | Há um registro 8 íntegro com `durable = 6` | **Corta.** Os dois estavam a caminho quando a energia caiu |
-| Nada depois | **Corta**, se a marca permite; sem marca, só se o quadro passa do fim do arquivo |
+| Nada depois | **Corta**: a marca diz que o 7 não foi confirmado. Se o arquivo da marca sumiu, só corta um quadro que passa do fim do arquivo |
 
 O pedaço cortado vai para `log/quarentena/` antes do corte.
 
-`durable.jpd` é escrito depois de cada `fsync`, e vai ao disco uma vez por segundo. Por isso pode estar atrasado, nunca adiantado. **O que sobra descoberto:** um bit que se estraga no último registro confirmado, no mesmo segundo em que falta energia, é tratado como cauda. O pedaço fica na quarentena e a abertura avisa.
+#### A marca de durabilidade
+
+`durable.jpd` diz até que byte do log um `fsync` já devolveu. Ela vai ao disco **antes da resposta**: `fsync` do log, marca, `fsync` da marca, resposta. Tudo o que foi respondido está coberto por ela.
+
+Exemplo: o banco respondeu que gravou o registro 7, que é o último. Falta energia, e um bit dele se troca. Não há registro 8 que o denuncie. A marca diz que o 7 estava no disco, e a abertura recusa, com o arquivo e o byte.
+
+São duas vagas em setores distantes, usadas uma de cada vez e numeradas. Se uma não se lê, ou não é a vizinha da outra, a abertura usa a que sobrou e devolve `unproven_after`: **até este LSN está tudo aqui; se algo confirmado depois dele se perdeu, não há como saber**. É o que acontece se a marca e o último registro se estragam juntos. Uma queda no meio da escrita da marca deixa o mesmo sinal, sem ter perdido nada, e por isso é aviso e não recusa.
+
+**Custo medido.** A marca não muda de tamanho, e o `fsync` dela leva metade do tempo do `fsync` do log: 0,05 ms contra 0,10 ms (mediana de 2.000, três vezes, em um disco virtual `ext4` de nuvem). No `commit` inteiro, com o bloco, a diferença some no ruído: mediana de 0,38 e 0,43 ms com a marca, 0,34 e 0,42 ms sem. Em disco lento a proporção pode ser maior: meça com `cargo run --release -p jepa-engine --example medir -- /pasta`. Por isso não há modo sem ela.
+
+Até 01/01/2027 a marca ia ao disco uma vez por segundo, e o exemplo acima era cortado com um aviso, contra o JEPA-0008-R2. A [crítica 2](../REVISOES.md#crítica-2--01012027) apontou.
 
 ### Ao reabrir: ler não é ter no disco
 
@@ -91,7 +101,7 @@ Por isso a abertura **escreve de novo** tudo o que a marca não garante, e só e
 
 ## A escrita
 
-A ordem está na [SPEC-001](01-arquitetura.md#ordem-exata-da-escrita). Há uma política só: **a resposta vem depois do `fsync`**, e um `fsync` serve a todos os que esperam. As três políticas do texto inicial viraram esta ([P9](../DECISOES.md#divergências-registradas)).
+A ordem está na [SPEC-001](01-arquitetura.md#ordem-exata-da-escrita). Há uma política só: **a resposta vem depois do `fsync`** dos blocos, do log e da marca, e cada um serve a todos os que esperam. As três políticas do texto inicial viraram esta ([P9](../DECISOES.md#divergências-registradas)).
 
 ## Catálogo e *checkpoint*
 
@@ -103,6 +113,19 @@ O catálogo é função só do log. De tempos em tempos ele é escrito em `catal
 
 O *checkpoint* sai de um retrato imutável: gravar não para enquanto ele é escrito. No HeraclitusDB o índice mutável parava a gravação por até 30 s com 10 milhões de registros.
 
+**Medido**, com 300 mil blocos de um passo, em 1.000 trajetórias, na mesma máquina de nuvem:
+
+| O quê | Valor |
+|---|---|
+| Gravar o *checkpoint* | 132 ms, em outra linha de execução |
+| A maior espera de um `commit` nesse tempo | 18 ms |
+| Confirmar um grupo de 250 blocos, no começo e no fim | 8,8 ms e 9,6 ms (mediana) |
+| Memória do catálogo, por bloco | 340 a 450 bytes |
+| Abrir, com *checkpoint* e só com o log | 0,3 s e 1,4 s |
+| `verify` inteiro | 2,8 s |
+
+Comando: `cargo run --release -p jepa-engine --example escala -- /pasta 300000`. O catálogo inteiro mora na memória: um milhão de blocos pede perto de 450 MB.
+
 ## Chaves
 
 Cada vaga de 96 bytes leva a trajetória, o estado, a chave (cifrada com a chave mestra, se houver) e um CRC. Chave nova entra no fim do arquivo. **Destruir** reescreve o arquivo de 1.024 chaves sem ela e o troca de uma vez só: uma queda no meio não leva as vizinhas. O arquivo antigo é coberto de zeros, o que não é garantia em SSD; com chave mestra, o que sobrar lá está cifrado.
@@ -111,8 +134,8 @@ A chave mestra fica **fora** da pasta do banco. Uma cópia da pasta sem ela não
 
 ## Requisitos
 
-- **JEPA-0008-R1** A resposta de sucesso DEVE vir depois do `fsync` dos blocos e do `fsync` do evento que os nomeia, nesta ordem.
-- **JEPA-0008-R2** Estrago em registro confirmado DEVE impedir a abertura, ou a leitura dele. NÃO DEVE ser cortado nem pulado.
+- **JEPA-0008-R1** A resposta de sucesso DEVE vir depois do `fsync` dos blocos, do `fsync` do evento que os nomeia e do `fsync` da marca que o cobre, nesta ordem.
+- **JEPA-0008-R2** Estrago em registro confirmado DEVE impedir a abertura, ou a leitura dele. NÃO DEVE ser cortado nem pulado. Se a marca de durabilidade também se estragou, a abertura DEVE dizer depois de que LSN não garante nada.
 - **JEPA-0008-R3** Nenhuma queda PODE impedir o banco de abrir. Só o que nenhum `fsync` tinha devolvido DEVE ser cortado, com cópia guardada e aviso.
 - **JEPA-0008-R4** Depois de um `fsync` que falhou, a instância NÃO DEVE aceitar escrita, mesmo que o seguinte responda que sim. As leituras continuam.
 - **JEPA-0008-R5** Escrita que falha no meio DEVE ser desfeita. Se não der para desfazer, vale o R4.
@@ -145,7 +168,7 @@ A chave mestra fica **fora** da pasta do banco. Uma cópia da pasta sem ela não
 ## Critérios de aceitação
 
 - Queda, erro e disco cheio em **cada** operação de disco, com queda outra vez na reabertura: o confirmado volta, o não confirmado some inteiro (cobre JEPA-0008-R1, JEPA-0008-R3, JEPA-0008-R5, JEPA-0008-R8 e JEPA-0008-R10).
-- Cada bit do que foi confirmado, trocado um de cada vez: a abertura ou a leitura recusa (cobre JEPA-0008-R2).
+- Cada bit do que foi confirmado, trocado um de cada vez, também no último registro e logo depois de uma queda de energia: a abertura ou a leitura recusa. Com a marca estragada junto, recusa ou avisa (cobre JEPA-0008-R2).
 - `fsync` que falha uma vez e depois responde que sim (cobre JEPA-0008-R4).
 - *Checkpoint* estragado, apagado, e de outro banco: o catálogo sai igual ao reaplicado do zero (cobre JEPA-0008-R6).
 - O processo morre, o banco reabre, e só então falta a energia (cobre JEPA-0008-R7).

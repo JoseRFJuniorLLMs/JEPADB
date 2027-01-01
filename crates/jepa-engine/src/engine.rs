@@ -59,6 +59,9 @@ pub struct OpenReport {
     pub created: bool,
     /// O pedaço de escrita não confirmada que foi cortado do log, se havia.
     pub tail_cut: Option<TailCut>,
+    /// A marca de durabilidade do log não estava inteira: se algo confirmado depois
+    /// deste LSN se perdeu, não há como saber. Veja [`jepa_wal::OpenReport`].
+    pub unproven_after: Option<Lsn>,
     /// *Checkpoints* que não serviram, e por quê.
     pub rejected_checkpoints: Vec<String>,
     pub catalog: jepa_catalog::OpenReport,
@@ -216,6 +219,7 @@ impl Engine {
         let report = OpenReport {
             created,
             tail_cut: log_report.tail_cut,
+            unproven_after: log_report.unproven_after,
             rejected_checkpoints,
             keys: keys_report,
             missing_keys,

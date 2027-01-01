@@ -83,8 +83,8 @@ flowchart TB
 1. Validar forma, tipo, época, máscaras e números não finitos.
 2. Acrescentar os blocos ao shard aberto da época e papel, com checksum.
 3. Sincronizar os arquivos tocados, um `fsync` por arquivo e por grupo.
-4. Gravar **um** evento `JepaCommit` com os endereços e *hashes* de todos os blocos do grupo.
-5. Esperar o log confirmar em disco.
+4. Gravar **um** registro no log com os endereços e *hashes* de todos os blocos do grupo. Um registro é uma transação: vale inteiro ou não existe.
+5. Esperar o disco confirmar o log, e a marca que diz até onde ele foi confirmado ([SPEC-008](08-durabilidade-e-recuperacao.md#a-marca-de-durabilidade)).
 6. Publicar o novo retrato do catálogo.
 7. Responder ao cliente.
 

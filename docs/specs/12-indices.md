@@ -50,15 +50,29 @@ De um achado, o leitor lê o passo e até `horizon` seguintes. O passo `t+1` tra
 
 O trecho **para** no horizonte, no fim do que o leitor pode ver, ou em um buraco de captura, e diz qual foi. Não pula o buraco: a transição que ninguém viu não é inventada.
 
+**Medido** no banco inteiro, lendo do disco com o cache vazio ([saída](contas/resultado-busca.txt), M1), uma execução:
+
+| O que se lê | p50 | a pior de 30 |
+|---|---|---|
+| 16 passos, resumo e ação | 0,27 ms | 1,4 ms |
+| 16 passos, com os *patches* (8,9 MB) | 17 ms | 31 ms |
+| O passo seguinte, com os *patches* | 2,5 ms | 6,4 ms |
+
+Com 1 milhão de vetores, o tempo é quase todo da busca: dez achados com os 16 passos seguintes, em resumo e ação, somam uns 3 ms aos 160. Quem decide ao vivo deve pedir primeiro isso, e os *patches* só do trecho escolhido.
+
 É o que aconteceu, não prova de causa.
 
 ## Versão do catálogo
 
 Cada vetor guarda o LSN em que entrou e o em que saiu. A busca diz a versão que quer, e vê o que existia nela, mesmo com o índice mais adiantado.
 
-Com o índice atrasado, a busca dá `JEPA_E_STALE`, ou responde avisando, se quem pediu aceitar. Como acrescentar um vetor é só copiar, o normal é pôr o índice em dia antes de buscar.
+**Pôr em dia** é o primeiro passo de toda busca. O índice lê no log o que entrou e saiu depois da última versão que viu, e busca os resumos novos onde o retrato diz que eles estão: a compactação pode ter trocado os blocos no meio do caminho. Sem nada novo, não lê nada. Quem prefere não esperar recebe `JEPA_E_STALE`, ou uma resposta com aviso, se aceitar.
 
-O índice **não é gravado**. Ao abrir o banco, ele é refeito dos resumos, que ficam no começo de cada bloco e têm checksum próprio.
+O índice **não é gravado**. Ao abrir o banco, ele é refeito dos resumos, que ficam no começo de cada bloco e têm checksum próprio: 0,19 ms por bloco nesta máquina, ou uns 3 minutos para 1 milhão de blocos, se o ritmo se mantiver. Daí em diante ele só responde daquela versão para a frente: pedir uma anterior dá erro, e não uma lista com falta.
+
+**Bloco que não se consegue ler não para o resto.** Fica anotado, com o motivo, e é tentado de novo na próxima vez. Até lá a busca responde e diz que não está completa.
+
+**Quem pode aparecer** também sai do retrato: trechos com saúde boa, que aconteceram de verdade, e o que mais se quiser filtrar, como a fonte. O trecho que vem depois de um achado usa a mesma lista, e para onde ela acaba.
 
 ## Índice aproximado: depois, e com condição
 
@@ -90,19 +104,22 @@ Não precisa de índice no MVP. O catálogo acha o bloco pelo passo, e o *patch*
 - **JEPA-0012-R7** Reaplicar o log NÃO DEVE duplicar vetor, e um bloco DEVE entrar inteiro ou não entrar.
 - **JEPA-0012-R8** Apagar uma trajetória DEVE tirar os vetores dela da memória, em todas as épocas e versões.
 - **JEPA-0012-R9** De um achado DEVE dar para ler os passos seguintes, com a ação. O trecho DEVE parar em buraco ou no que o leitor não pode ver, e dizer por quê.
+- **JEPA-0012-R10** Bloco que não se consegue ler NÃO DEVE parar a busca nem sumir em silêncio: a resposta DEVE dizer que não está completa, e o índice DEVE dizer quais passos faltam e por quê.
+- **JEPA-0012-R11** Versão de que o índice já não tem tudo DEVE dar erro.
 
 ## Falhas
 
 | Falha | Resposta |
 |---|---|
 | Índice perdido ou duvidoso | Refaz dos blocos. Custa tempo, nunca dado |
-| Resumo com NaN ou de tamanho errado | O bloco não entra, e o erro diz o passo |
+| Resumo ilegível, com NaN ou de tamanho errado | O bloco não entra, e o erro diz o passo. A busca segue, e avisa |
 | Consulta nula, com cosseno | `JEPA_E_INVALID`: vetor nulo não tem direção |
 
 ## Critérios de aceitação
 
 - 400 acervos sorteados, nos três `dtype` e nas duas métricas, com empates, filtros, saídas e valores perto dos limites de `f32`: resposta igual à da varredura lenta (cobre JEPA-0012-R2 e JEPA-0012-R6).
 - 6.000 vetores que diferem menos que o erro da conta rápida saem na ordem certa (cobre JEPA-0012-R2).
+- 200 acervos sorteados no catálogo de verdade, com compactação, quarentena, troca de época, trajetória apagada e bloco ilegível: o índice posto em dia aos poucos responde igual ao refeito de uma vez, e igual à conta do teste, na versão de agora e nas antigas (cobre JEPA-0012-R6, JEPA-0012-R7, JEPA-0012-R8, JEPA-0012-R10 e JEPA-0012-R11).
 - Os demais requisitos têm um teste cada, com o número no nome.
 
 ## Questões em aberto

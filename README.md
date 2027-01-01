@@ -6,7 +6,7 @@
 
 **Joint-Embedding Predictive Database:** a memória viva do que um modelo JEPA entendeu, com o tempo, as ações e o que o surpreendeu.
 
-> **Estado: em construção.** O motor está sendo escrito; ainda não há versão para usar, nem benchmark. Todo número de desempenho aqui é conta, medida de outra peça ou hipótese, e está dito qual.
+> **Estado: em construção.** O código entra aqui no `main` à medida que compila e passa nos testes. Ainda não há versão para usar, nem benchmark. Todo número de desempenho aqui é conta, medida de outra peça ou hipótese, e está dito qual.
 
 ## Em 30 segundos
 
@@ -96,6 +96,7 @@ O que cada seta leva, e o que fica fora do banco, está na [SPEC-000](docs/specs
 | Entrada e vigia de colapso | `jepa-ingest` | em andamento |
 | Busca exata e replay | `jepa-index-vector`, `jepa-replay` | escritos e testados; falta ligar ao motor |
 | Servidor e cliente Python | `jepa-server` | em andamento |
+| Máquina simulada, que falha de propósito | `jepa-testkit` | escrita, e usada pelos testes das outras |
 | Codec, índice aproximado, *rollouts* | — | esperam o [experimento de valor](docs/specs/10-testes-e-roadmap.md#experimento-de-valor-a-pergunta-que-decide-o-projeto) |
 
 ```bash

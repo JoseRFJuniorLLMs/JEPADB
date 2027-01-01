@@ -73,6 +73,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jepa-testkit"
+version = "0.1.0"
+dependencies = [
+ "jepa-types",
+]
+
+[[package]]
 name = "jepa-types"
 version = "0.1.0"
 dependencies = [

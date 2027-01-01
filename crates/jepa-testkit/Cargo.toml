@@ -1,0 +1,15 @@
+[package]
+name = "jepa-testkit"
+description = "Dado sintético com resposta conhecida e uma máquina que falha de propósito, para testar o JEPADB"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+jepa-types.workspace = true
+
+[lints]
+workspace = true

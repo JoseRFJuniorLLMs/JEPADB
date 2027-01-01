@@ -5,8 +5,9 @@
 //! tabela dá o mesmo lote em qualquer lugar. E a probabilidade devolvida é
 //! exatamente a que foi usada, não uma aproximação dela.
 
-use crate::input::{AnchorRange, SegmentInput, SignalBlock, SignalKey, SourceId, SpaceKey};
+use crate::input::{AnchorRange, SegmentInput, SignalBlock, SpaceKey};
 use crate::policy::{Delivery, PriorityRule, ReplayPolicy, Target, SHARE_TOTAL};
+use jepa_catalog::{SignalKey, SourceId};
 use jepa_types::{Error, Lsn, Result, TrajectoryId};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -175,7 +176,7 @@ pub struct ReplayTable {
 /// Sinais de uma tabela, todos da mesma chave.
 #[derive(Clone, Copy, Debug)]
 pub struct Signals<'a> {
-    pub key: SignalKey,
+    pub key: &'a SignalKey,
     pub blocks: &'a [SignalBlock<'a>],
 }
 
@@ -241,7 +242,7 @@ impl ReplayTable {
         let mut table = Self {
             space,
             snapshot,
-            signal_key: signals.map(|s| s.key),
+            signal_key: signals.map(|s| s.key.clone()),
             policy,
             largest_group: groups.iter().map(|g| g.windows).max().unwrap_or(0),
             runs,
@@ -451,7 +452,7 @@ impl ReplayTable {
         h.update(&[self.space.role.code()]);
         h.update(&self.snapshot.0.to_le_bytes());
         h.update(&self.policy.id());
-        match self.signal_key {
+        match &self.signal_key {
             None => {
                 h.update(&[0]);
             }
@@ -459,7 +460,8 @@ impl ReplayTable {
                 h.update(&[1]);
                 h.update(&k.bundle.0.to_le_bytes());
                 h.update(&k.horizon.to_le_bytes());
-                h.update(&k.mask_policy.to_le_bytes());
+                h.update(&(k.mask_policy.len() as u64).to_le_bytes());
+                h.update(k.mask_policy.as_bytes());
             }
         }
         h.update(&(self.runs.len() as u64).to_le_bytes());
@@ -467,7 +469,7 @@ impl ReplayTable {
         for r in &self.runs {
             for v in [
                 r.trajectory.0,
-                r.source.0,
+                u64::from(r.source.0),
                 u64::from(r.first_step),
                 r.windows,
                 r.recent_from,

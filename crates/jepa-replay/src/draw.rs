@@ -1,8 +1,8 @@
 //! Sorteio de lotes. Cada lote é função só da tabela, da semente e do número dele.
 
-use crate::input::SourceId;
 use crate::policy::{Delivery, SHARE_TOTAL};
 use crate::table::{Component, ReplayTable, WindowRef};
+use jepa_catalog::SourceId;
 use jepa_types::{Error, Result, TrajectoryId};
 use std::ops::Range;
 

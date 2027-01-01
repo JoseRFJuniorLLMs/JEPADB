@@ -113,6 +113,12 @@ O `table_id` é o BLAKE3 de tudo isso. O expoente `omega` usa a biblioteca matem
 
 Não é preciso guardar os lotes entregues. Com o `table_id`, a semente e quantos foram, o banco refaz o sorteio e diz **quais lotes usaram um trecho** que depois entrou em quarentena.
 
+A entrega também pode ir para o catálogo, com os passos de cada lote: é o caminho que responde sem ter de refazer a tabela.
+
+## De onde a tabela sai
+
+Do **retrato do catálogo**, e de mais nada: segmentos e saúde, buracos, o commit de cada bloco, a origem da trajetória. Os valores medidos vêm do log, com a chave pedida; onde duas anotações se cruzam, vale a mais nova. Reabrir o banco na mesma versão dá a mesma tabela.
+
 ## Quando a tabela muda
 
 Sinal novo, trecho novo ou mudança de saúde só valem na **próxima** tabela. Montar uma custa pouco: 1,4 s para 9,85 milhões de janelas, e 41 MiB (V3). Sortear um lote de 256 leva 0,24 ms. Os números são de uma máquina virtual de 4 núcleos, uma execução.
@@ -149,6 +155,7 @@ Todos entram na identidade da política (`policy_id`).
 - **JEPA-0007-R9** Trecho em quarentena ou `unknown` NÃO DEVE entrar. Trajetória imaginada só entra a pedido.
 - **JEPA-0007-R10** No modo de pré-treino, o lote DEVE conter só janelas com mídia de origem e DEVE proibir a entrega de latentes.
 - **JEPA-0007-R11** Dado um trecho, o banco DEVE listar os lotes de uma tabela que o usaram.
+- **JEPA-0007-R12** DEVE dar para ler, ao lado de um trecho, o que se mediu em cada passo dele, com uma só chave. Passo que ninguém mediu DEVE vir como não medido, e nunca como zero.
 
 ## Falhas
 
@@ -166,6 +173,7 @@ Todos entram na identidade da política (`policy_id`).
 - A soma `q·w·valor` sobre todo o acervo é a média do acervo até a 12ª casa (cobre JEPA-0007-R4).
 - Um lote guardado no teste sai igual para sempre (cobre JEPA-0007-R5).
 - TV ruidosa com surpresa dez vezes maior leva menos de 2 % da parte de prioridade (cobre JEPA-0007-R6).
+- Em 150 acervos sorteados, com buracos, compactação, quarentena, anotações cruzadas e trajetórias apagadas, a tabela tirada do catálogo é idêntica à que o teste monta passo a passo (cobre JEPA-0007-R1, JEPA-0007-R7 e JEPA-0007-R9).
 - Os demais requisitos têm um teste cada, com o número no nome.
 
 ## Questões em aberto

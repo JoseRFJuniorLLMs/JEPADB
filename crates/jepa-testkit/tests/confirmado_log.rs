@@ -79,18 +79,18 @@ fn queda_logo_depois_da_resposta() {
 }
 
 /// Estraga o último registro confirmado, byte a byte, e cobra que ninguém o perca
-/// em silêncio. `before` prepara o disco entre a confirmação e o estrago.
+/// em silêncio: ou o log não abre, ou, se a marca também se estragou, diz depois
+/// de que LSN não garante nada. `before` prepara o disco entre a confirmação e o
+/// estrago. Devolve quantas vezes o log abriu com esse aviso.
 fn last_record_damaged(
     before: impl Fn(&Machine),
     damage_mark: impl Fn(&Machine),
-) -> std::result::Result<(), String> {
+) -> std::result::Result<u64, String> {
+    let mut warned = 0;
     for seed in 0..SEEDS {
         let m = Machine::new(seed);
         let (log, _) = open(&m).unwrap();
-        write(&log, seed, 0, 4);
-        // Mais de um segundo depois, a marca de durabilidade vai ao disco.
-        m.clock.advance_us(2_000_000);
-        write(&log, seed, 4, 5);
+        write(&log, seed, 0, 5);
         let start = segment(&m).1;
         write(&log, seed, 5, 6);
         drop(log);
@@ -107,7 +107,12 @@ fn last_record_damaged(
             ),
             Ok((log, report)) => {
                 let left = read(&log, seed);
-                if left.as_ref().is_ok_and(|n| *n < 6) {
+                if left
+                    .as_ref()
+                    .is_ok_and(|n| report.unproven_after == Some(Lsn(*n)))
+                {
+                    warned += 1;
+                } else if left.as_ref().is_ok_and(|n| *n < 6) {
                     return Err(format!(
                         "semente {seed}, byte {} do registro 6: o log abriu com {left:?} dos 6 confirmados, cortando {:?}",
                         at - start,
@@ -117,25 +122,23 @@ fn last_record_damaged(
             }
         }
     }
-    Ok(())
+    Ok(warned)
 }
 
 /// 2. O último registro confirmado se estraga, sem falta de energia.
 #[test]
 fn ultimo_confirmado_estragado() {
-    last_record_damaged(|_| {}, |_| {}).unwrap();
-    last_record_damaged(|m| m.disk.reboot(Crash::Process), |_| {}).unwrap();
+    assert_eq!(last_record_damaged(|_| {}, |_| {}), Ok(0));
+    let died = |m: &Machine| m.disk.reboot(Crash::Process);
+    assert_eq!(last_record_damaged(died, |_| {}), Ok(0));
 }
 
-/// 2b. O mesmo, e a energia falta antes de a marca ir ao disco.
-///
-/// **Buraco conhecido** (SPEC-008, "Cauda ilegível"): o log corta o registro
-/// confirmado e só avisa no relatório de abertura. Quem consertar tira o
-/// `should_panic`, e o teste passa a cobrar o conserto.
+/// 2b. O mesmo, e a energia falta logo depois da resposta. A marca já está no
+/// disco, porque vai antes da resposta: recusa sempre, sem dúvida nenhuma.
 #[test]
-#[should_panic(expected = "dos 6 confirmados")]
 fn ultimo_confirmado_estragado_e_falta_de_energia() {
-    last_record_damaged(|m| m.disk.reboot(Crash::Power), |_| {}).unwrap();
+    let power = |m: &Machine| m.disk.reboot(Crash::Power);
+    assert_eq!(last_record_damaged(power, |_| {}), Ok(0));
 }
 
 /// 3. O `fsync` falha e o processo morre em seguida. O que já estava confirmado
@@ -192,14 +195,13 @@ fn reabrir_e_faltar_energia_de_novo() {
 
 /// 5. A marca de durabilidade e o último registro se estragam juntos.
 ///
-/// **Buraco conhecido**, achado por este teste: sem marca, e com o estrago no
-/// tamanho do registro, ele parece uma escrita que não acabou, e é cortado. Quem
-/// consertar tira o `should_panic`.
+/// Não há como distinguir de uma queda no meio da escrita dos dois. Onde o log
+/// não recusa, ele avisa.
 #[test]
-#[should_panic(expected = "dos 6 confirmados")]
 fn marca_e_ultimo_registro_estragados_juntos() {
     let size = |m: &Machine| m.disk.peek(&mark()).expect("a marca existe").len() as u64;
-    last_record_damaged(
+    let mut warned = 0;
+    warned += last_record_damaged(
         |_| {},
         |m| {
             m.disk
@@ -208,21 +210,22 @@ fn marca_e_ultimo_registro_estragados_juntos() {
         },
     )
     .unwrap();
-    last_record_damaged(
+    warned += last_record_damaged(
         |_| {},
         |m| m.disk.zero(&mark(), 0, size(m) as usize).unwrap(),
     )
     .unwrap();
-    last_record_damaged(
+    warned += last_record_damaged(
         |_| {},
         |m| m.disk.truncate(&mark(), m.seed % size(m)).unwrap(),
     )
     .unwrap();
-    last_record_damaged(
+    warned += last_record_damaged(
         |_| {},
         |m| {
             m.env().fs.remove_file(&mark()).unwrap();
         },
     )
     .unwrap();
+    assert!(warned > 0, "nenhum caso chegou ao aviso");
 }

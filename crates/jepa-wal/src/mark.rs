@@ -95,7 +95,7 @@ fn reading(bytes: &[u8]) -> Reading {
     let other = other.get(..SLOT).unwrap_or(other);
     let whole = match decode(other) {
         Some((s, _)) => s + 1 == seq,
-        None => seq == 1 && other.iter().all(|b| *b == 0),
+        None => seq == 1 && other.len() == SLOT && other.iter().all(|b| *b == 0),
     };
     Reading {
         point: Some(point),

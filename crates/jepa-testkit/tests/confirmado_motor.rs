@@ -220,8 +220,8 @@ fn last_file(m: &Machine, ext: &str) -> (PathBuf, u64) {
 }
 
 /// 2. O último registro confirmado se estraga: no log, ou no arquivo de blocos. O
-/// banco recusa abrir, ou abre e **diz** o que se perdeu; nunca responde com outra
-/// coisa nem finge que está tudo bem.
+///    banco recusa abrir, ou abre e **diz** o que se perdeu; nunca responde com outra
+///    coisa nem finge que está tudo bem.
 #[test]
 fn ultimo_confirmado_estragado() {
     for seed in 0..SEEDS {
@@ -284,7 +284,7 @@ fn block_ref(db: &Engine, t: Track, k: usize) -> BlockRef {
 }
 
 /// 3. Um `fsync` falha, e o processo morre em seguida. O que foi confirmado antes
-/// fica, e o banco não confirma mais nada até reabrir.
+///    fica, e o banco não confirma mais nada até reabrir.
 #[test]
 fn fsync_que_falha_e_morte_do_processo() {
     for seed in 0..SEEDS {

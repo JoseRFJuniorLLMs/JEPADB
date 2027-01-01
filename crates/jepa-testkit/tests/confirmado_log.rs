@@ -139,7 +139,7 @@ fn ultimo_confirmado_estragado_e_falta_de_energia() {
 }
 
 /// 3. O `fsync` falha e o processo morre em seguida. O que já estava confirmado
-/// fica; o que a reabertura mostrar resiste à próxima falta de energia.
+///    fica; o que a reabertura mostrar resiste à próxima falta de energia.
 #[test]
 fn fsync_que_falha_e_morte_do_processo() {
     for seed in 0..SEEDS {
@@ -167,7 +167,7 @@ fn fsync_que_falha_e_morte_do_processo() {
 }
 
 /// 4. Falta energia, o banco reabre, e falta energia de novo, várias vezes, com e
-/// sem escrita no meio.
+///    sem escrita no meio.
 #[test]
 fn reabrir_e_faltar_energia_de_novo() {
     for seed in 0..SEEDS {

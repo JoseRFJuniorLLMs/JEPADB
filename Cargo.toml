@@ -45,3 +45,5 @@ opt-level = 3
 # mais, e o CI roda em `dev`.
 [profile.dev.package.jepa-catalog]
 opt-level = 2
+[profile.dev.package.jepa-ingest]
+opt-level = 2

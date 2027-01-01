@@ -14,8 +14,8 @@ use crate::health::{Actor, Baseline, Decision, Health, StepRange};
 use crate::ids::{AdapterId, AnchorSetId, EventRef, SourceId, TrackKey};
 use jepa_types::limits::{BLOCK_ALIGN, MAX_STEPS_PER_BLOCK};
 use jepa_types::{
-    BlockRef, BundleId, BundleSpec, EpochId, EpochSpec, Error, Lsn, Result, Role, ShardId,
-    TrajectoryId,
+    BlockRef, BundleId, BundleSpec, EpochId, EpochSpec, Error, EventLog, Lsn, Result, Role,
+    ShardId, TrajectoryId,
 };
 use std::ops::Range;
 use std::sync::Arc;
@@ -114,6 +114,13 @@ pub struct Segment {
     pub last_lsn: Lsn,
     /// Toda decisão que tocou nele, em ordem.
     pub decisions: Vec<EventRef>,
+}
+
+impl Segment {
+    /// Espera uma janela do vigia.
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.health, Health::Unknown | Health::Recovering)
+    }
 }
 
 /// Um segmento com o que o replay precisa para escolher.
@@ -231,7 +238,7 @@ pub struct DeliveryInfo {
     pub at: EventRef,
 }
 
-type StepKey = (TrackKey, u32);
+pub(crate) type StepKey = (TrackKey, u32);
 pub(crate) type BaselineKey = (EpochId, Role, Option<SourceId>);
 
 /// O catálogo inteiro em um instante. Clonar copia ponteiros.
@@ -258,7 +265,9 @@ pub struct Snapshot {
     pub(crate) adapters: CowMap<AdapterId, Arc<Adapter>>,
     pub(crate) annotations: CowMap<(TrackKey, u32, EventRef), Arc<AnnotationInfo>>,
     pub(crate) deliveries: CowMap<EventRef, Arc<DeliveryInfo>>,
-    // Os três abaixo saem dos de cima; não vão para o *checkpoint*.
+    // Os de baixo saem dos de cima; não vão para o *checkpoint*.
+    /// Segmentos que esperam o vigia: `unknown` e `recovering`.
+    pub(crate) waiting: CowMap<StepKey, ()>,
     pub(crate) epoch_by_print: CowMap<[u8; 32], EpochId>,
     pub(crate) source_by_name: CowMap<String, SourceId>,
     pub(crate) trajectory_by_key: CowMap<(SourceId, String), TrajectoryId>,
@@ -652,12 +661,12 @@ impl Snapshot {
     /// Passos novos entram no segmento do fim se ele ainda não foi avaliado.
     fn extend_segment(&mut self, track: TrackKey, steps: Range<u32>) {
         let last = self.segments.last_le(&(track, u32::MAX));
-        if let Some((&(t, first), g)) = last {
+        if let Some((&(t, _), g)) = last {
             if t == track && g.end == steps.start && g.decisions.is_empty() {
                 let mut g = (**g).clone();
                 g.end = steps.end;
                 g.last_lsn = self.lsn;
-                self.segments.insert((track, first), Arc::new(g));
+                self.put_segment(track, g);
                 return;
             }
         }
@@ -669,7 +678,17 @@ impl Snapshot {
             last_lsn: self.lsn,
             decisions: Vec::new(),
         };
-        self.segments.insert((track, steps.start), Arc::new(g));
+        self.put_segment(track, g);
+    }
+
+    fn put_segment(&mut self, track: TrackKey, g: Segment) {
+        let k = (track, g.first);
+        if g.is_waiting() {
+            self.waiting.insert(k, ());
+        } else {
+            self.waiting.remove(&k);
+        }
+        self.segments.insert(k, Arc::new(g));
     }
 
     fn replaced(&mut self, track: &TrackKey, remove: &[u32], add: &[BlockRef]) -> Result<()> {
@@ -780,6 +799,7 @@ impl Snapshot {
         }
         for first in of_track(&self.segments, track).collect::<Vec<_>>() {
             self.segments.remove(&(track, first));
+            self.waiting.remove(&(track, first));
         }
         for first in of_track(&self.gaps, track).collect::<Vec<_>>() {
             self.gaps.remove(&(track, first));
@@ -874,7 +894,7 @@ impl Snapshot {
             p.health = h;
             p.decisions.push(self.at);
         }
-        self.segments.insert((track, p.first), Arc::new(p));
+        self.put_segment(track, p);
     }
 
     fn lsn_of(&self, track: TrackKey, step: u32) -> Lsn {
@@ -1275,6 +1295,13 @@ impl Snapshot {
             .map(|(k, g)| self.view(k, g))
     }
 
+    /// Os segmentos que esperam o vigia, por época, papel, trajetória e passo.
+    pub fn waiting(&self) -> impl Iterator<Item = SegmentView<'_>> {
+        self.waiting
+            .keys()
+            .map(|k| self.view(k, self.segments.get(k).expect("tirado junto")))
+    }
+
     pub fn shard(&self, id: ShardId) -> Option<Shard> {
         self.shards.get(&id).copied()
     }
@@ -1331,6 +1358,28 @@ impl Snapshot {
             index: 0,
         };
         self.deliveries.iter_from(&from).map(|(_, d)| &**d)
+    }
+
+    /// As entregas que usaram algum destes passos: é como se acham os lotes que já
+    /// saíram com um trecho que depois foi para a quarentena. Os trechos de cada
+    /// entrega são lidos do log.
+    pub fn deliveries_using(&self, log: &dyn EventLog, r: &StepRange) -> Result<Vec<DeliveryInfo>> {
+        // Ninguém entrega um passo antes de ele ser confirmado.
+        let from = self.segments_in(r.track, r.first..r.end);
+        let Some(from) = from.map(|g| g.segment.first_lsn).min() else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for info in self.deliveries(from) {
+            let Event::ReplayDelivered(d) = read_event(log, info.at)? else {
+                return Err(Error::Corrupt(format!("{:?} não é uma entrega", info.at)));
+            };
+            let uses = |x: &StepRange| x.track == r.track && x.first < r.end && r.first < x.end;
+            if d.ranges.iter().any(uses) {
+                out.push(info.clone());
+            }
+        }
+        Ok(out)
     }
 
     /// Os passos de `track` que ainda faltam na época nova. É por aqui que uma

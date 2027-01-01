@@ -283,6 +283,8 @@ Os valores são escolha inicial, e não medida.
 
 Com 256 *patches*, d = 1.024 e 2 bytes: 524.288 bytes por passo; 18,87 GB por hora e por fluxo; 2,05 TB por bilhão de *patches*. Cabeçalhos e colunas fixas somam cerca de 2,3 kB por passo, ou 0,4 %. Mais em [dimensionamento](contas/resultado-dimensionamento.txt).
 
+Medido uma vez, em uma máquina virtual de 4 núcleos: 722 MB/s gravando com um `fsync` por bloco, onde o disco sozinho dava 1,0 GB/s, e mediana de 0,74 ms para ler um passo de 512 KiB que não estava na memória. Comando e números em [resultado](contas/resultado-storage.txt).
+
 ## Critérios de aceitação
 
 - Ida e volta com propriedades aleatórias em todas as combinações de `dtype`, codec, grade e dimensão (cobre JEPA-0003-R1, JEPA-0003-R4 e JEPA-0003-R9).

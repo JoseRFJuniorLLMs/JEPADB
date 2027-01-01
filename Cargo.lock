@@ -230,6 +230,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jepa-replay"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "jepa-types",
+]
+
+[[package]]
 name = "jepa-testkit"
 version = "0.1.0"
 dependencies = [

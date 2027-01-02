@@ -16,6 +16,7 @@ jepa-types.workspace = true
 
 [dev-dependencies]
 jepa-testkit.workspace = true
+jepa-wal.workspace = true
 
 [lints]
 workspace = true

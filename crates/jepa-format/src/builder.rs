@@ -2,11 +2,12 @@
 //! (JEPA-0004-R9).
 
 use crate::bytes::*;
+use crate::cipher::Parts;
 use crate::header::*;
+use crate::invalid;
 use crate::levels::{self, levels_len, Level};
 use crate::num::{check_finite, push_f32, to_f32};
 use crate::order::PatchOrder;
-use crate::{corrupt, invalid};
 use jepa_types::io::Entropy;
 use jepa_types::limits::{MAX_BLOCK_BYTES, MAX_STEPS_PER_BLOCK};
 use jepa_types::{
@@ -229,7 +230,9 @@ impl BlockBuilder {
         let start = align_up(self.payloads.len() as u64, PART_ALIGN) as usize;
         // Cabe, com todos os patches presentes? Antes de copiar qualquer coisa.
         let (cheio, _) = h.payload_len(h.num_patches);
-        let total = BLOCK_HEADER_LEN as u64 + layout.meta_len + start as u64 + cheio + TAG_LEN;
+        // Cifrar pode acrescentar a cada parte a etiqueta e mais um enchimento.
+        let cifra = TAG_LEN + PART_ALIGN * (n_passos as u64 + 1);
+        let total = BLOCK_HEADER_LEN as u64 + layout.payloads + start as u64 + cheio + cifra;
         if total > MAX_BLOCK_BYTES {
             return Err(Error::too_large("bloco", total, MAX_BLOCK_BYTES));
         }
@@ -387,9 +390,10 @@ impl BlockBuilder {
         self.close(None)
     }
 
-    /// Fecha o bloco cifrado com a chave da trajetória, e com um *nonce* novo.
-    /// Repetir o *nonce* com a mesma chave revela o conteúdo; com 96 bits de
-    /// acaso, 2^32 blocos por trajetória dão uma chance em 2^33.
+    /// Fecha o bloco cifrado com a chave da trajetória, cada parte com a sua
+    /// etiqueta, e com um *nonce* sorteado. Repetir um *nonce* com a mesma chave
+    /// revela o conteúdo: com 2^28 blocos de 16 passos, que enchem uma trajetória,
+    /// a chance de isso acontecer uma vez é perto de 2^-36.
     pub fn finish_sealed(
         self,
         cipher: &dyn BlockCipher,
@@ -410,53 +414,55 @@ impl BlockBuilder {
 
     fn close(mut self, seal: Option<(&dyn BlockCipher, [u8; 12])>) -> Result<EncodedBlock> {
         let mut h = self.header(self.entries.len() as u16);
+        h.encrypted = seal.is_some();
         let layout = h.layout()?;
         let ts = self.entries.iter().map(|e| e.ts_capture_us);
         h.min_ts_capture_us = ts.clone().min().unwrap_or_default();
         h.max_ts_capture_us = ts.max().unwrap_or_default();
-        let body_len = layout.meta_len as usize + self.payloads.len();
-        h.body_len = body_len as u64;
 
-        // Em claro o corpo já nasce no lugar dele, atrás do cabeçalho.
-        let base = if seal.is_none() { BLOCK_HEADER_LEN } else { 0 };
-        let mut out = Vec::with_capacity(base + body_len + TAG_LEN as usize);
-        out.resize(base, 0);
+        // Onde cada payload fica no corpo. Em claro, o último não leva enchimento.
+        let mut de = Vec::with_capacity(self.entries.len());
+        let mut livre = layout.payloads;
         for e in &mut self.entries {
-            e.payload_offset += layout.meta_len;
-            out.extend_from_slice(&e.encode());
-        }
-        for (at, part) in [
-            (layout.summaries, &self.summaries),
-            (layout.actions, &self.actions),
-            (layout.proprio, &self.proprio),
-            (layout.meta_len, &self.payloads),
-        ] {
-            out.resize(base + at as usize, 0);
-            out.extend_from_slice(part);
+            de.push(std::mem::replace(&mut e.payload_offset, livre) as usize);
+            livre += h.part_len(e.payload_len as u64);
+            h.body_len = match h.encrypted {
+                true => livre,
+                false => e.payload_offset + e.payload_len as u64,
+            };
         }
 
-        let bytes = match seal {
-            None => {
-                let meta = &out[base..base + layout.meta_len as usize];
-                h.meta_crc32c = crc32c::crc32c(meta);
-                out[..base].copy_from_slice(&h.encode());
-                out
-            }
-            Some((cipher, nonce)) => {
-                h.encrypted = true;
-                h.nonce = nonce;
-                h.body_len += TAG_LEN;
-                let head = h.encode();
-                cipher.seal(&nonce, &head[..HEADER_AAD_LEN], &mut out)?;
-                [&head[..], &out].concat()
-            }
+        let mut bytes = vec![0u8; h.total_len() as usize];
+        let (head, body) = bytes.split_at_mut(BLOCK_HEADER_LEN);
+        let mut put = |at: u64, part: &[u8]| {
+            body[at as usize..][..part.len()].copy_from_slice(part);
         };
-        if bytes.len() as u64 != h.total_len() {
-            return Err(corrupt(
-                "bloco novo",
-                "a cifra devolveu um tamanho inesperado",
-            ));
+        put(layout.summaries, &self.summaries);
+        put(layout.actions, &self.actions);
+        put(layout.proprio, &self.proprio);
+        for (i, (e, de)) in self.entries.iter().zip(de).enumerate() {
+            put((i * STEP_ENTRY_LEN) as u64, &e.encode());
+            put(
+                e.payload_offset,
+                &self.payloads[de..de + e.payload_len as usize],
+            );
         }
+        match seal {
+            None => h.meta_crc32c = crc32c::crc32c(&body[..layout.payloads as usize]),
+            Some((cipher, nonce)) => {
+                h.nonce = nonce;
+                let mut parts = Parts::new(cipher, &h);
+                let (fixa, mut resto) = body.split_at_mut(layout.payloads as usize);
+                parts.seal(0, fixa)?;
+                for (i, e) in self.entries.iter().enumerate() {
+                    let n = h.part_len(e.payload_len as u64) as usize;
+                    let (payload, depois) = resto.split_at_mut(n);
+                    parts.seal(i + 1, payload)?;
+                    resto = depois;
+                }
+            }
+        }
+        head.copy_from_slice(&h.encode());
         Ok(EncodedBlock {
             hash: *blake3::hash(&bytes).as_bytes(),
             gaps: gaps(&self.entries),

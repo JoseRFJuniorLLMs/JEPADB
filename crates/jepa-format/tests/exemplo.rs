@@ -19,7 +19,10 @@ fn pasta() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/exemplo")
 }
 
-fn monta(dtype: Dtype) -> Vec<u8> {
+/// A chave do exemplo cifrado, para o Rust e para o Python.
+const CHAVE: Cifra = Cifra(*b"chave de exemplo, 32 bytes certo");
+
+fn monta(dtype: Dtype, cifrar: bool) -> Vec<u8> {
     let (mut s, passos) = variado(dtype);
     let h = ShardHeader {
         shard: ShardId::new(1_767_225_600_000_000, [dtype.code(); 10]),
@@ -32,7 +35,10 @@ fn monta(dtype: Dtype) -> Vec<u8> {
     for i in 0..2u32 {
         s.block = BlockId::new(1_767_225_600_000_000, [i as u8; 10]);
         s.first_step = i * passos.len() as u32;
-        let b = bloco(s, &passos);
+        let b = match cifrar {
+            true => bloco_cifrado(s, &passos, &CHAVE, 0xa0 + i as u8),
+            false => bloco(s, &passos),
+        };
         arquivo.resize(arquivo.len().next_multiple_of(4096), 0);
         refs.push(b.block_ref(BlockAddr {
             shard: h.shard,
@@ -96,7 +102,7 @@ fn le(arquivo: &[u8]) -> String {
     for r in &f.blocks {
         let bytes = &arquivo[r.addr.offset as usize..(r.addr.offset + r.addr.len) as usize];
         assert_eq!(*blake3::hash(bytes).as_bytes(), r.addr.hash);
-        let b = Block::open(bytes.to_vec(), None).unwrap();
+        let b = Block::open(bytes.to_vec(), Some(&CHAVE)).unwrap();
         b.verify().unwrap();
         let h = b.header();
         let cols = h.num_patches / h.grid_rows;
@@ -163,24 +169,32 @@ fn le(arquivo: &[u8]) -> String {
 
 #[test]
 fn jepa_0003_r6_exemplo_lido_igual_por_rust_e_python() {
-    for dtype in Dtype::ALL {
-        let caminho = pasta().join(format!("exemplo-{dtype}.jps"));
-        let de_hoje = monta(*dtype);
+    let casos = Dtype::ALL.iter().map(|t| (t.to_string(), *t, false));
+    for (nome, dtype, cifrar) in casos.chain([("cifrado".into(), Dtype::Bf16, true)]) {
+        let caminho = pasta().join(format!("exemplo-{nome}.jps"));
+        let de_hoje = monta(dtype, cifrar);
         if std::env::var_os("JEPA_GRAVAR_EXEMPLO").is_some() {
             std::fs::write(&caminho, &de_hoje).unwrap();
         }
         let guardado = std::fs::read(&caminho).unwrap();
-        assert!(guardado == de_hoje, "{dtype}: o formato mudou");
+        assert!(guardado == de_hoje, "{nome}: o formato mudou");
 
         let python = Command::new("python3")
             .arg("-I")
             .arg(pasta().join("ler_shard.py"))
             .arg(&caminho)
+            .arg(
+                CHAVE
+                    .0
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
+            )
             .env("PYTHONIOENCODING", "utf-8")
             .output()
             .expect("este teste precisa do python3");
         let erro = String::from_utf8_lossy(&python.stderr);
-        assert!(python.status.success(), "{dtype}: {erro}");
+        assert!(python.status.success(), "{nome}: {erro}");
         pretty_igual(&String::from_utf8(python.stdout).unwrap(), &le(&guardado));
     }
 }

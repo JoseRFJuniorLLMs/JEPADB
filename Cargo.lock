@@ -1015,6 +1015,7 @@ dependencies = [
  "jepa-format",
  "jepa-testkit",
  "jepa-types",
+ "jepa-wal",
 ]
 
 [[package]]

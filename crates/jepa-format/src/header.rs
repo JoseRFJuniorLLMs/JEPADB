@@ -1,5 +1,5 @@
 //! O cabeçalho do bloco (128 bytes, sempre em claro), a tabela de passos e a
-//! conta de onde fica cada parte do corpo. SPEC-003, "Bloco latente (formato 1)".
+//! conta de onde fica cada parte do corpo. SPEC-003, "Bloco latente (formato 2)".
 
 use crate::bytes::*;
 use crate::levels::{levels_len, ref_mode_len};
@@ -7,17 +7,18 @@ use crate::order::PatchOrder;
 use crate::{corrupt, invalid, unknown};
 use jepa_types::limits::{MAX_BLOCK_BYTES, MAX_LATENT_DIM, MAX_STEPS_PER_BLOCK};
 use jepa_types::{BlockId, BundleId, Dtype, EpochId, Error, Result, Role, TrajectoryId};
-use std::ops::Range;
 
 pub const BLOCK_MAGIC: [u8; 4] = *b"JPB1";
-pub const BLOCK_VERSION: u16 = 1;
+/// A 1 cifrava o corpo com uma etiqueta só. Nunca saiu em versão do banco, e não se lê.
+pub const BLOCK_VERSION: u16 = 2;
 pub const BLOCK_HEADER_LEN: usize = 128;
 pub const STEP_ENTRY_LEN: usize = 64;
-/// Bytes que a cifra acrescenta ao corpo: a etiqueta do Poly1305.
+/// Bytes da etiqueta do Poly1305, no fim de cada parte cifrada.
 pub const TAG_LEN: u64 = 16;
 
-/// Quanto do cabeçalho a cifra autentica: tudo antes da soma.
-pub const HEADER_AAD_LEN: usize = 124;
+/// O que a soma do cabeçalho cobre, e a cifra autentica com cada parte: tudo
+/// antes da própria soma.
+pub const HEADER_SUM_AT: usize = 124;
 
 const FLAG_ENCRYPTED: u8 = 1;
 
@@ -36,10 +37,11 @@ pub struct BlockHeader {
     pub action_dim: u16,
     pub proprio_dim: u16,
     pub block: BlockId,
-    /// Como está no arquivo, com a etiqueta da cifra.
+    /// Como está no arquivo, com as etiquetas da cifra.
     pub body_len: u64,
     pub min_ts_capture_us: i64,
     pub max_ts_capture_us: i64,
+    /// Sorteado por bloco. Cada parte usa o seu, derivado deste: ver `cipher.rs`.
     pub nonce: [u8; 12],
     /// Vetores de resumo por passo. O primeiro é o da cena.
     pub scene_count: u16,
@@ -47,7 +49,7 @@ pub struct BlockHeader {
     /// bloco se lê em ordem de linha sem consultar a época.
     pub grid_rows: u16,
     /// Da parte fixa do corpo (tudo antes do primeiro payload), em bloco em
-    /// claro. Zero em bloco cifrado: a etiqueta da cifra já a cobre, e a soma
+    /// claro. Zero em bloco cifrado: a etiqueta da parte já a cobre, e a soma
     /// revelaria algo do conteúdo.
     pub meta_crc32c: u32,
 }
@@ -79,8 +81,8 @@ impl BlockHeader {
         put_u16(&mut b, 100, self.scene_count);
         put_u16(&mut b, 102, self.grid_rows);
         put_u32(&mut b, 104, self.meta_crc32c);
-        let crc = crc32c::crc32c(&b[..HEADER_AAD_LEN]);
-        put_u32(&mut b, HEADER_AAD_LEN, crc);
+        let crc = crc32c::crc32c(&b[..HEADER_SUM_AT]);
+        put_u32(&mut b, HEADER_SUM_AT, crc);
         b
     }
 
@@ -97,7 +99,7 @@ impl BlockHeader {
         }
         // A soma vem antes da versão: um bit trocado na versão é corrupção, e
         // não um formato novo.
-        if crc32c::crc32c(&b[..HEADER_AAD_LEN]) != u32_at(b, HEADER_AAD_LEN) {
+        if crc32c::crc32c(&b[..HEADER_SUM_AT]) != u32_at(b, HEADER_SUM_AT) {
             return Err(corrupt(W, "crc32c não confere"));
         }
         let (versao, tamanho) = (u16_at(b, 4), u16_at(b, 6));
@@ -116,7 +118,7 @@ impl BlockHeader {
         if b[41] != 0 || u32_at(b, 36) != 0 {
             return Err(unknown(W, format!("codec {}", b[41])));
         }
-        if b[43] & !FLAG_ENCRYPTED != 0 || !all_zero(&b[108..HEADER_AAD_LEN]) {
+        if b[43] & !FLAG_ENCRYPTED != 0 || !all_zero(&b[108..HEADER_SUM_AT]) {
             return Err(unknown(W, "campo reservado em uso"));
         }
         let h = Self {
@@ -142,10 +144,7 @@ impl BlockHeader {
             meta_crc32c: u32_at(b, 104),
         };
         let layout = h.layout().map_err(|e| corrupt(W, e))?;
-        let extra = if h.encrypted { TAG_LEN } else { 0 };
-        if h.body_len < layout.meta_len + extra
-            || h.body_len > MAX_BLOCK_BYTES - BLOCK_HEADER_LEN as u64
-        {
+        if h.body_len < layout.payloads || h.body_len > MAX_BLOCK_BYTES - BLOCK_HEADER_LEN as u64 {
             return Err(corrupt(W, format!("body_len {} impossível", h.body_len)));
         }
         if h.min_ts_capture_us > h.max_ts_capture_us {
@@ -164,7 +163,7 @@ impl BlockHeader {
 
     /// Cabeçalho mais parte fixa: o que se lê para saber onde está cada passo.
     pub fn head_len(&self) -> Result<u64> {
-        Ok(BLOCK_HEADER_LEN as u64 + self.layout()?.meta_len)
+        Ok(BLOCK_HEADER_LEN as u64 + self.layout()?.payloads)
     }
 
     /// A ordem dos *patches* deste bloco.
@@ -173,9 +172,10 @@ impl BlockHeader {
         PatchOrder::morton(self.grid_rows, cols).ok_or_else(|| invalid("grade do bloco", "vazia"))
     }
 
-    /// O corpo depois de decifrado.
-    pub fn plain_body_len(&self) -> u64 {
-        self.body_len - if self.encrypted { TAG_LEN } else { 0 }
+    /// Do começo de uma parte de `len` bytes até o da seguinte. Cifrada, a parte
+    /// inclui o enchimento e acaba na etiqueta: todo byte do corpo é autenticado.
+    pub(crate) fn part_len(&self, len: u64) -> u64 {
+        align_up(len + if self.encrypted { TAG_LEN } else { 0 }, PART_ALIGN)
     }
 
     /// Um passo depois do último. Cabe em `u64` mesmo no fim da faixa.
@@ -235,9 +235,9 @@ impl BlockHeader {
         let summaries = align_up(s * STEP_ENTRY_LEN as u64, PART_ALIGN);
         let actions = align_up(summaries + s * summary_step, PART_ALIGN);
         let proprio = align_up(actions + s * action_step, PART_ALIGN);
-        let meta_len = align_up(proprio + s * proprio_step, PART_ALIGN);
-        if meta_len > MAX_BLOCK_BYTES {
-            return Err(Error::too_large(W, meta_len, MAX_BLOCK_BYTES));
+        let payloads = self.part_len(proprio + s * proprio_step);
+        if payloads > MAX_BLOCK_BYTES {
+            return Err(Error::too_large(W, payloads, MAX_BLOCK_BYTES));
         }
         Ok(Layout {
             summaries,
@@ -246,7 +246,7 @@ impl BlockHeader {
             action_step,
             proprio,
             proprio_step,
-            meta_len,
+            payloads,
         })
     }
 
@@ -271,7 +271,8 @@ pub struct Layout {
     pub action_step: u64,
     pub proprio: u64,
     pub proprio_step: u64,
-    pub meta_len: u64,
+    /// Onde a parte fixa acaba e o primeiro payload começa.
+    pub payloads: u64,
 }
 
 pub(crate) const STEP_KEYFRAME: u16 = 1;
@@ -339,12 +340,6 @@ impl StepEntry {
         }
     }
 
-    /// Onde está o payload, contado do começo do bloco.
-    pub fn in_block(&self) -> Range<u64> {
-        let de = BLOCK_HEADER_LEN as u64 + self.payload_offset;
-        de..de + self.payload_len as u64
-    }
-
     pub fn has_action(&self) -> bool {
         self.flags & STEP_HAS_ACTION != 0
     }
@@ -382,7 +377,8 @@ pub(crate) fn read_steps(h: &BlockHeader, layout: &Layout, meta: &[u8]) -> Resul
     const W: &str = "tabela de passos";
     let erro = |i: usize, d: &str| corrupt(W, format!("linha {i}: {d}"));
     let mut passos = Vec::with_capacity(h.step_count as usize);
-    let (mut fim, mut min, mut max) = (layout.meta_len, i64::MAX, i64::MIN);
+    let (mut livre, mut fim) = (layout.payloads, layout.payloads);
+    let (mut min, mut max) = (i64::MAX, i64::MIN);
     for (i, b) in meta
         .chunks_exact(STEP_ENTRY_LEN)
         .take(h.step_count as usize)
@@ -420,11 +416,17 @@ pub(crate) fn read_steps(h: &BlockHeader, layout: &Layout, meta: &[u8]) -> Resul
             return Err(erro(i, "resumo da fonte e sem resumo ao mesmo tempo"));
         }
         let (len, _) = h.payload_len(e.n_absolute);
-        if e.payload_offset != align_up(fim, PART_ALIGN) || e.payload_len as u64 != len {
+        if e.payload_offset != livre || e.payload_len as u64 != len {
             return Err(erro(i, "endereço do payload não fecha"));
         }
-        fim = e.payload_offset + len;
-        if fim > h.plain_body_len() {
+        livre += h.part_len(len);
+        // Em claro o corpo acaba no último byte do último payload.
+        fim = if h.encrypted {
+            livre
+        } else {
+            e.payload_offset + len
+        };
+        if fim > h.body_len {
             return Err(erro(i, "payload passa do fim do corpo"));
         }
         min = min.min(e.ts_capture_us);
@@ -434,7 +436,7 @@ pub(crate) fn read_steps(h: &BlockHeader, layout: &Layout, meta: &[u8]) -> Resul
     if passos.len() != h.step_count as usize {
         return Err(corrupt(W, "tabela mais curta que o número de passos"));
     }
-    if fim != h.plain_body_len() {
+    if fim != h.body_len {
         return Err(corrupt(W, "sobram bytes depois do último passo"));
     }
     if (min, max) != (h.min_ts_capture_us, h.max_ts_capture_us) {

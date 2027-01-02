@@ -165,6 +165,7 @@ Todos entram na identidade da política (`policy_id`).
 - **JEPA-0007-R10** No modo de pré-treino, o lote DEVE conter só janelas com mídia de origem e DEVE proibir a entrega de latentes.
 - **JEPA-0007-R11** Dado um trecho, o banco DEVE listar os lotes de uma tabela que o usaram.
 - **JEPA-0007-R12** DEVE dar para ler, ao lado de um trecho, o que se mediu em cada passo dele, com uma só chave. Passo que ninguém mediu DEVE vir como não medido, e nunca como zero.
+- **JEPA-0007-R13** Se um trecho sai do replay no meio de um treino, os lotes seguintes DEVEM vir da tabela sem ele, com a chance e o peso dela, e do tamanho pedido.
 
 ## Falhas
 

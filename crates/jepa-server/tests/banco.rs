@@ -3,6 +3,7 @@
 mod comum;
 
 use comum::*;
+use jepa_catalog::{decode_record, Actor, Event};
 use jepa_server::db::Database;
 use jepa_server::windows::{Content, WindowRow};
 use jepa_testkit::{crash_everywhere, CrashPlan, Machine};
@@ -258,7 +259,7 @@ fn jepa_0009_r6_a_mesma_semente_repete_os_lotes() {
 /// apagada: a partir daí nada deles sai, e os lotes continuam inteiros e seguidos.
 /// Quem retoma o treino em outro processo recebe os mesmos.
 #[test]
-fn jepa_0006_r9_o_treino_em_andamento_larga_o_que_saiu() {
+fn jepa_0006_r9_jepa_0007_r13_o_treino_em_andamento_larga_o_que_saiu() {
     for media_only in [false, true] {
         let (m, db) = machine(40);
         let (e, ids) = filled(&db);
@@ -341,7 +342,7 @@ fn set(db: &Database, epoch: u32, trajectory: u64, steps: std::ops::Range<u32>, 
 /// A ordem de apagar: por nome ou por número, com ou sem o que foi imaginado a
 /// partir dela, repetida, e com alguém ainda gravando.
 #[test]
-fn apagar_uma_trajetoria() {
+fn jepa_0008_r13_apagar_uma_trajetoria() {
     let (m, db) = machine(41);
     let (e, ids) = filled(&db);
     let imagined = |db: &Database, key: &str, from: u64| {
@@ -387,11 +388,21 @@ fn apagar_uma_trajetoria() {
     let track = db.open_track(&o, &shape, STEPS).unwrap();
 
     // `camera-1` tem pessoas: cifrada, não sobra byte que se leia.
+    let asked = m.env().clock.wall_us();
     let v = erase(&db, json!({"source": "camera-1", "key": "t1"})).unwrap();
     assert_eq!(v["trajectory"], ids[1]);
     assert_eq!(v["erased"], json!([ids[1]]));
     assert_eq!(v["imagined_left"], json!([child, grandchild]));
     assert_eq!(v["clear_bytes_left"], 0);
+    // O log diz quem mandou e quando.
+    let lsn = jepa_types::Lsn(v["lsn"].as_u64().unwrap());
+    let (kind, bytes) = db.engine().log().read_one(lsn).unwrap();
+    let Event::TrajectoryErased { actor, at_us, .. } = &decode_record(kind, &bytes).unwrap()[0]
+    else {
+        panic!("o último registro não é o da exclusão")
+    };
+    assert_eq!(*actor, Actor::Person("Ana".into()));
+    assert!((asked..=m.env().clock.wall_us()).contains(at_us));
     let steps = inputs(&world(4), 1, Dtype::F16);
     let more = vec![(STEPS, steps[0].1.clone())];
     assert_eq!(

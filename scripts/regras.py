@@ -93,9 +93,11 @@ def main():
         texto = f.read_text("utf-8")
         if f.suffix == ".rs" and re.search(r"\bunsafe\s*(\{|fn|impl|trait)", texto):
             erros.append(f"{f.relative_to(RAIZ)}: unsafe")
-        for spec, rs in re.findall(r"(?:fn|def) \w*?jepa_(\d{4})((?:_r\d+)+)", texto):
-            for r in re.findall(r"\d+", rs):
-                citados.setdefault(f"JEPA-{spec}-R{r}", f.relative_to(RAIZ))
+        # Um teste pode citar mais de uma spec: jepa_0006_r9_jepa_0007_r13_...
+        for nome in re.findall(r"(?:fn|def) (\w*jepa_\d{4}_r\d+\w*)", texto):
+            for spec, rs in re.findall(r"jepa_(\d{4})((?:_r\d+)+)", nome):
+                for r in re.findall(r"\d+", rs):
+                    citados.setdefault(f"JEPA-{spec}-R{r}", f.relative_to(RAIZ))
     avisos = []
     for r in sorted(set(citados) - specs):
         # Spec ainda sem nenhum requisito numerado: o teste chegou antes do texto.

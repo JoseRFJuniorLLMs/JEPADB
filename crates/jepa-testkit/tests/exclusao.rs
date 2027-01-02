@@ -412,7 +412,9 @@ fn erased_end_to_end(master: bool) {
     }
     let clear: Vec<Vec<u8>> = pieces(&m, &old[2]);
     let all_clear = [clear.clone(), pieces(&m, &old[3])].concat();
-    assert!(clear.iter().all(|p| on_disk(&m, &[p.clone()]) == 1));
+    assert!(clear
+        .iter()
+        .all(|p| on_disk(&m, std::slice::from_ref(p)) == 1));
     let keys: Vec<Vec<u8>> = (0..2).map(|i| key_on_disk(&m, s.tracks[i])).collect();
     assert_eq!(on_disk(&m, &keys[..1]), 1);
 
@@ -456,7 +458,7 @@ fn erased_end_to_end(master: bool) {
     assert!(out.len() >= 2, "{} blocos saíram do disco", out.len());
     assert!(left.iter().all(|b| shared.contains(&b.addr.shard)));
     for (b, piece) in old[2].iter().zip(&clear) {
-        let there = on_disk(&m, &[piece.clone()]) > 0;
+        let there = on_disk(&m, std::slice::from_ref(piece)) > 0;
         assert_eq!(there, left.contains(b), "{b:?}");
     }
 
@@ -528,12 +530,12 @@ fn key_on_disk(m: &Machine, t: TrajectoryId) -> Vec<u8> {
 }
 
 #[test]
-fn apagada_nao_sai_por_lado_nenhum() {
+fn jepa_0008_r12_apagada_nao_sai_por_lado_nenhum() {
     erased_end_to_end(true);
 }
 
 #[test]
-fn apagada_nao_sai_por_lado_nenhum_sem_chave_mestra() {
+fn jepa_0008_r12_apagada_nao_sai_por_lado_nenhum_sem_chave_mestra() {
     erased_end_to_end(false);
 }
 

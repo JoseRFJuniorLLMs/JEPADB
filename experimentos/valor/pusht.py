@@ -38,6 +38,12 @@ MEXEU = 0.03                                  # fração dos pixels do bloco que
 # ── dados ───────────────────────────────────────────────────────────────────
 
 
+def da_cor(ims, cor, folga):
+    """Que pixels têm esta cor. Aos pedaços: o acervo inteiro em inteiros maiores não cabe na memória."""
+    return np.concatenate([np.abs(p.astype(np.int16) - np.array(cor, np.int16)).max(-1) < folga
+                           for p in np.array_split(ims, max(1, len(ims) // 512))])
+
+
 def preparar(pasta, saida, licenca, versao):
     """Lê a pasta do LeRobot, na arrumação de um arquivo por demonstração (v2) ou de várias por
     arquivo (v3). Nas duas, a ordem dos nomes é a das demonstrações."""
@@ -51,19 +57,22 @@ def preparar(pasta, saida, licenca, versao):
     t = pa.concat_tables([pq.read_table(f, columns=["observation.state", "action", "episode_index", "frame_index"])
                           for f in sorted((pasta / "data").rglob("*.parquet"))], promote_options="permissive")
     t = t.sort_by([("episode_index", "ascending"), ("frame_index", "ascending")])
-    ims = []
+    estado, acao = (np.stack(t[c].to_pylist()).astype(np.float32) for c in ("observation.state", "action"))
+    ep = t["episode_index"].to_numpy()
+    ims, n = np.empty((len(ep), LADO, LADO, 3), np.uint8), 0
     for f in sorted((pasta / "videos").rglob("*.mp4")):
         with av.open(str(f)) as v:
-            ims += [im.to_ndarray(format="rgb24") for im in v.decode(video=0)]
-    ims, estado, acao = np.stack(ims), *(np.stack(t[c].to_pylist()).astype(np.float32) for c in ("observation.state", "action"))
-    ep = t["episode_index"].to_numpy()
-    if not len(ims) == len(ep) == info["total_frames"] or ims.shape[1:] != (LADO, LADO, 3):
-        raise SystemExit(f"vieram {ims.shape} e {len(ep)} linhas, e o conjunto diz ter {info['total_frames']} quadros")
+            for im in v.decode(video=0):
+                if n < len(ims):
+                    ims[n] = im.to_ndarray(format="rgb24")      # outro tamanho de quadro dá erro aqui
+                n += 1
+    if not n == len(ep) == info["total_frames"]:
+        raise SystemExit(f"vieram {n} quadros e {len(ep)} linhas, e o conjunto diz ter {info['total_frames']}")
     # quadro e linha são do mesmo instante? O círculo azul tem de estar onde a linha diz.
     y, x_ = np.mgrid[0:LADO, 0:LADO] + 0.5
-    azul = np.abs(ims.astype(np.int16) - np.array([65, 105, 225])).max(-1) < 50
+    azul = da_cor(ims, [65, 105, 225], 50)
     visto = azul.sum((1, 2)) >= 5
-    c = np.stack([(azul * k).sum((1, 2)) / np.maximum(azul.sum((1, 2)), 1) for k in (x_, y)], 1)
+    c = np.stack([np.einsum("nij,ij->n", azul, k) / np.maximum(azul.sum((1, 2)), 1) for k in (x_, y)], 1)
     longe = np.hypot(*(c - estado * LADO / TELA).T)[visto]
     print(f"empurrador visto em {100 * visto.mean():.0f} % dos quadros, a {np.median(longe):.2f} pixel de onde a tabela diz "
           f"(99 %: {np.quantile(longe, 0.99):.2f})")
@@ -77,10 +86,10 @@ def bloco_mexeu(ims, estado, ep):
     """A transição t -> t+1 mudou o bloco de lugar? Vê-se pela cor dele, cinza-azulado, longe
     do empurrador: passar na frente do bloco também muda os pixels dele."""
     y, x_ = np.mgrid[0:LADO, 0:LADO] + 0.5
-    v = ims.astype(np.int16)
-    bloco = np.abs(v - np.array([119, 136, 153])).max(-1) < 40
-    px = estado * LADO / TELA
-    longe = np.hypot(x_[None] - px[:, 0, None, None], y[None] - px[:, 1, None, None]) > 6
+    bloco = da_cor(ims, [119, 136, 153], 40)
+    px = (estado * LADO / TELA).astype(np.float32)[:, :, None, None]
+    x_, y = x_.astype(np.float32), y.astype(np.float32)
+    longe = (x_ - px[:, 0]) ** 2 + (y - px[:, 1]) ** 2 > 36
     mudou = ((bloco[1:] ^ bloco[:-1]) & longe[1:] & longe[:-1]).sum((1, 2)) / np.maximum(bloco[:-1].sum((1, 2)), 1)
     return np.r_[(mudou > MEXEU) & (ep[1:] == ep[:-1]), False]
 

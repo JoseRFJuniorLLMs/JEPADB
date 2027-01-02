@@ -158,11 +158,24 @@ def rodar(semente, esc, jx):
             "recentes": feitos[1].recentes}
 
 
+class SorteioPorRobo(x.Sorteio):
+    """O sorteio do experimento, de arquivo, só com o teto por fonte de `SorteioNoBanco`."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.dd = copy.copy(self.dd)
+        self.dd.traj = self.dd.traj % ROBOS
+
+
 def operario():
     jx = x.preparar_jax()
     for linha in sys.stdin:
-        _, s, lr, o, b, _ = json.loads(linha)
-        print(json.dumps(rodar(s, {"lr": lr, "omega": o, "beta": b}, jx)), flush=True)
+        cen, s, lr, o, b, _ = json.loads(linha)
+        if cen["nome"] == "sem_banco":
+            l = x.rodar(cen, s, lr, o, b, BRACOS, jx, None, SorteioPorRobo)
+        else:
+            l = rodar(s, {"lr": lr, "omega": o, "beta": b}, jx)
+        print(json.dumps(l), flush=True)
 
 
 def relatar(arquivo):
@@ -193,13 +206,15 @@ def main():
     r = s.add_parser("rodar")
     r.add_argument("--sementes", type=x.sementes, default=range(1, 21))
     r.add_argument("--saida", required=True)
+    r.add_argument("--sem-banco", action="store_true", help="de arquivo, só com o teto por robô: separa o efeito dele")
     s.add_parser("relatar").add_argument("arquivo")
     s.add_parser("operario")
     a = p.parse_args()
     os.environ.setdefault("JEPADB_BIN", str(x.RAIZ / "target/release/jepadb"))
     if a.cmd == "rodar":
         esc = json.loads((Path(__file__).parent / "resultados/escolha.json").read_text())
-        x.em_paralelo(x.trabalhos_rodar("referencia", a.sementes, esc), a.saida, __file__)
+        cen = {**x.cenario("referencia"), **({"nome": "sem_banco"} if a.sem_banco else {})}
+        x.em_paralelo([(cen, s, esc["lr"], esc["omega"], esc["beta"], BRACOS) for s in a.sementes], a.saida, __file__)
     elif a.cmd == "relatar":
         relatar(a.arquivo)
     else:

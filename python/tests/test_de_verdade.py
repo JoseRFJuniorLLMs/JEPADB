@@ -5,6 +5,7 @@
 
 import os
 import signal
+import time
 from pathlib import Path
 
 import numpy as np
@@ -231,3 +232,19 @@ def test_apagada_nao_volta_por_lugar_nenhum(db):
     with pytest.raises(jepadb.JepaError, match="JEPA_E_SHREDDED"):
         db.read(t.trajectory, ep)
     assert db.erase(t.trajectory, person="teste")["erased"] == [t.trajectory]  # repetir é seguro
+
+
+def test_a_fonte_que_faz_pausa_nao_segura_os_ultimos_passos(db):
+    ep = nova_epoca(db, pesos=b"pesos de quem faz pausa")
+    z = passos(9, 5)[0]
+    esperando = lambda: db.status()["steps_by_health"].get("unknown", 0)
+    antes = esperando()
+    with db.record(ep, source="camera da pausa") as t:
+        for volta in (1, 2):  # a segunda pausa também conta
+            for x in z:
+                t.append(x)
+            fim = time.monotonic() + 5
+            while (chegou := esperando() - antes) < 5 * volta and time.monotonic() < fim:
+                time.sleep(0.02)
+            assert chegou == 5 * volta  # sem `flush`
+    assert np.array_equal(db.read(t.trajectory, ep).index, np.arange(10))

@@ -647,7 +647,7 @@ def a_conta(acha, gerar):
     video = passada("video, so decodificar") + encoder
     print("\n## a conta toda, em segundos\n\n| Caminho | Antes de treinar | Cada passada | 1 | 10 | 100 | Empata com o vídeo em |")
     print("|---|---|---|---|---|---|---|")
-    for nome in ("vídeo", *ARQUIVOS):
+    for nome in ("vídeo", *(n for n in ARQUIVOS if acha("ler", "grande", n))):
         antes, cada, empata = 0.0, video, ""
         if nome != "vídeo":
             espera = sum(x["segundos"] for x in acha("espera do vigia", "grande", nome))

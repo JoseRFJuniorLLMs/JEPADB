@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 import warnings
@@ -24,6 +25,8 @@ MESSAGE_BYTES = 8 << 20
 MESSAGE_STEPS = 128
 # Mensagens enviadas e ainda sem confirmação. É o que limita a memória do cliente.
 IN_FLIGHT = 4
+# Quanto um passo espera por companhia antes de sair.
+LINGER_S = 0.2
 
 
 def connect(where, *, token=None, ca=None):
@@ -701,7 +704,9 @@ class Recorder:
         self._buffer = []        # passos ainda não enviados
         self._pending = deque()  # lotes enviados e sem confirmação: (fim, lote)
         self._sent = 0           # quantos de _pending já foram nesta chamada
-        self._since = None
+        self._lock = threading.RLock()  # quem grava, e o prazo do passo sozinho
+        self._timer = None
+        self._failed = None             # erro de um envio feito pelo prazo
         self._per_message = _per_message(epoch)
         self.trajectory = opened["trajectory"]
         self.next_step = start
@@ -717,7 +722,8 @@ class Recorder:
         `action` é a ação que **chegou** a este passo. `ts` é o relógio da fonte em
         microssegundos; sem ele, vale o desta máquina.
 
-        Não espera o disco. Para saber o que está garantido, `flush()`.
+        Não espera o disco. O passo sai daqui em até 0,2 s, também se for o último antes
+        de uma pausa. Para saber o que está garantido, `flush()`.
         """
         e = self._epoch
         if patches is not None:
@@ -732,21 +738,44 @@ class Recorder:
         vec = [None if v is None else wire.to_numpy(v).astype(np.float32).reshape(-1) for v in (action, proprio)]
         # Cópia: a câmera costuma reusar a mesma memória no próximo quadro.
         patches = None if patches is None else np.array(patches)
-        index = self.next_step
-        self._buffer.append(wire.Step(index, ts, patches, absent, summary, *vec))
-        self.next_step += 1
-        now = time.monotonic()
-        self._since = self._since or now
-        if len(self._buffer) >= self._per_message or now - self._since > 1:
-            self._ship()
-            self._settle(IN_FLIGHT)
-        return index
+        with self._lock:
+            self._raise_failed()
+            index = self.next_step
+            self._buffer.append(wire.Step(index, ts, patches, absent, summary, *vec))
+            self.next_step += 1
+            if len(self._buffer) >= self._per_message:
+                self._ship()
+                self._settle(IN_FLIGHT)
+            elif self._timer is None:
+                self._timer = threading.Timer(LINGER_S, self._late)
+                self._timer.daemon = True
+                self._timer.start()
+            return index
+
+    def _late(self):
+        """Passou o prazo sem a mensagem encher: manda o que há. Sem isto, a fonte que
+        faz uma pausa deixaria os últimos passos só na memória dela."""
+        with self._lock:
+            if self._timer is not threading.current_thread():
+                return  # a mensagem encheu, ou a gravação acabou, enquanto se esperava a vez
+            try:
+                self._ship()
+                self._settle(IN_FLIGHT)
+            except Exception as e:
+                self._failed = e
+
+    def _raise_failed(self):
+        if self._failed is not None:
+            e, self._failed = self._failed, None
+            raise e
 
     def flush(self):
         """Espera até todo passo juntado estar no disco do servidor."""
-        self._ship()
-        self._settle(0)
-        return self.confirmed
+        with self._lock:
+            self._raise_failed()
+            self._ship()
+            self._settle(0)
+            return self.confirmed
 
     def close(self):
         """Confirma tudo e fecha a trajetória. O `with` faz isto sozinho."""
@@ -754,7 +783,7 @@ class Recorder:
             self.flush()
             self._db._act("close_trajectory", {k: self._head[k] for k in ("trajectory", "writer_token")})
         finally:
-            self._hang_up()
+            self._stop()
 
     def __enter__(self):
         return self
@@ -768,6 +797,11 @@ class Recorder:
             if not issubclass(kind, JepaError):
                 self.flush()
         finally:
+            self._stop()
+
+    def _stop(self):
+        with self._lock:
+            self._timer = None
             self._hang_up()
 
     def _settle(self, limit):
@@ -777,10 +811,13 @@ class Recorder:
         self._db._patiently(lambda: self._drain(limit), self._timeout, lambda: self.confirmed, waited)
 
     def _ship(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
         if self._buffer:
             e = self._epoch
             self._pending.append((self.next_step, wire.steps_batch(self._buffer, e.patches, e.dim, e.dtype)))
-            self._buffer, self._since = [], None
+            self._buffer = []
 
     def _drain(self, limit):
         """Envia o que falta e lê respostas até sobrarem no máximo `limit` lotes sem confirmação.

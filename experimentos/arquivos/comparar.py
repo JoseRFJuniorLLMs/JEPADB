@@ -620,7 +620,7 @@ def rodar(op):
     for c in (GRANDE, PEQUENO):
         if c["nome"] not in op.partes:
             continue
-        if c is PEQUENO:
+        if c is PEQUENO or op.sem_video:
             dados = list(ruido(c))
         else:
             dados = gerar(op, c, nova, anota)
@@ -753,6 +753,8 @@ if __name__ == "__main__":
     a.add_argument("--vezes", type=int, default=3)
     a.add_argument("--partes", nargs="+", default=["queda", "gravadores", "grande", "pequeno"])
     a.add_argument("--caminhos", nargs="+", default=list(ARQUIVOS), choices=list(ARQUIVOS))
+    a.add_argument("--sem-video", action="store_true", help="vetores sorteados também nos passos grandes: ninguém comprime, e o "
+                   "conteúdo não muda a conta")
     a.add_argument("--ensaio", action="store_true", help="poucos dados, só para ver se roda; os números não valem")
     a = s.add_parser("relatar")
     a.add_argument("arquivo")

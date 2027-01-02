@@ -14,6 +14,8 @@
 
 **O que o JEPADB tem a mais aqui é não depender de alguém lembrar.** O script empata porque foi escrito com cuidado. Sem uma linha, a que olha se o arquivo ainda existe, o treino seguiu com as trajetórias apagadas até o fim da medida. Sem a pasta por modelo, metade das janelas veio do modelo errado. Nos dois casos sem nenhum erro na tela.
 
+**Depois desta medida** entraram no `main` duas mudanças que ela não pega: a fonte curta chega ao treino (PR 7), e o treino pode pedir os passos que o vigia ainda não julgou (`include_unjudged`). As linhas do JEPADB sobre a espera precisam ser medidas de novo.
+
 Medido em 2 de janeiro de 2027, no commit `82c5927`, 4 núcleos Xeon de 2,1 GHz, 15 GB. Medidas cruas em [resultados/bruto.jsonl](resultados/bruto.jsonl). Mediana, com a menor e a maior de três. Todo lote foi conferido: janela de uma fonte só, passos em ordem, nenhum pela metade, nos dois caminhos.
 
 ## 1. Gravar e treinar ao mesmo tempo
@@ -68,7 +70,7 @@ Somando as três vezes:
 ## O que não dá para concluir
 
 - Nada sobre quem grava em outra máquina: o script precisaria de uma pasta em rede.
-- Nada sobre o que o vigia evita. A próxima medida justa é uma fonte que passa a mandar vetor estragado: quantos chegam ao treino em cada caminho, e quanto isso custa ao modelo.
+- Nada sobre o que o vigia evita. A próxima medida justa é uma fonte que passa a mandar vetor estragado. O [plano](../vetor_estragado/PLANO.md) está escrito; falta medir.
 
 ## Repetir
 

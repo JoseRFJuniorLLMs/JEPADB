@@ -136,6 +136,18 @@ again = list(db.replay(ep, window=8, context=4, batch_size=32, batches=10, seed=
 assert (again[-1].patches == batch.patches).all()
 ```
 
+**To learn while the robot is still moving**, do not wait for the watchdog. It judges a source that keeps recording only every 2,048 steps or so, which is minutes at 10 steps per second. With `include_unjudged=True`, a step can be drawn as soon as it is on disk:
+
+```python
+with db.record(ep, source="robot-4") as t:
+    for z, action in drive(50):
+        t.append(z, action=action)
+    t.flush()                                # on disk, and the recording goes on
+    fresh = next(db.replay(ep, window=8, batch_size=32, include_unjudged=True))
+```
+
+The price is that a broken encoder may reach your model before the watchdog rejects those steps. From then on they are left out, even in the middle of a run.
+
 With PyTorch, `jepadb.torch.Replay` delivers tensors and runs in several workers: see [the client's page](../python/README.md#train).
 
 **Sampling is uniform by default, and that is what we recommend.** In our [experiment](../experimentos/valor/RESULTADO.md), choosing windows by the model's error did not train a better one.

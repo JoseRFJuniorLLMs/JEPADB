@@ -5,6 +5,7 @@
 
 import os
 import signal
+import threading
 import time
 from pathlib import Path
 
@@ -102,6 +103,54 @@ def test_o_que_o_treino_mede_muda_o_sorteio(db, cheio):
     # O peso desfaz o viés: a fatia pesada volta a ser a do acervo.
     pesada = np.mean(lote.weight * (lote.trajectory == lote.trajectory.min()))
     assert pesada == pytest.approx(197 / 1191, abs=0.04)
+
+
+def test_quem_perdeu_a_vez_sabe_na_hora(db, pasta):
+    """Outro cliente assume a gravação. Quem espera o `flush` recebe o erro, e não fica preso."""
+    ep = nova_epoca(db)
+    z, _ = passos(1, 3)
+    t = db.record(ep, source="revezada", key="a", without_people=True)
+    t.append(z[0], ts=0)
+    t.flush()
+    with jepadb.connect(pasta) as outro:
+        novo = outro.record(ep, source="revezada", key="a", without_people=True)
+        t.append(z[1], ts=1)
+        desde = time.monotonic()
+        with pytest.raises(jepadb.JepaError, match="JEPA_E_FENCED"):
+            t.flush()
+        assert time.monotonic() - desde < 5
+        for i in range(2):  # o que já está gravado vem igual, e é aceito
+            novo.append(z[i], ts=i)
+        novo.close()
+        assert novo.confirmed == 2
+
+
+def test_servidor_mudo_nao_prende_quem_grava(tmp_path, pasta, monkeypatch):
+    """A rede some sem avisar, ou o servidor congela: o TCP segue aberto, e ninguém responde."""
+    monkeypatch.setattr(jepadb.client, "ALIVE_S", 1)
+    db = jepadb.connect(tmp_path / "b")
+    ep = nova_epoca(db)
+    z, _ = passos(1, 20)
+    t = db.record(ep, source="cam", key="a", without_people=True, timeout=2)
+    t.append(z[0], ts=0)
+    assert t.flush() == 1
+    os.kill(db._server.pid, signal.SIGSTOP)
+    saiu = []
+
+    def espera():
+        t.append(z[1], ts=1)
+        with pytest.raises(jepadb.JepaError, match="JEPA_E_UNREACHABLE"):
+            t.flush()
+        saiu.append(True)
+
+    fio = threading.Thread(target=espera, daemon=True)
+    fio.start()
+    fio.join(25)
+    os.kill(db._server.pid, signal.SIGCONT)
+    assert saiu, "o cliente ficou preso"
+    # O servidor volta a responder, e o passo que esperava é gravado.
+    assert t.flush() == 2
+    t.close()
 
 
 def test_o_que_foi_confirmado_sobrevive_ao_kill_9(tmp_path, pasta):
@@ -284,3 +333,34 @@ def test_quem_treinou_com_a_gravacao(db):
     assert db.trained_on(t.trajectory, start=40) == {}  # passos que não existem
     db.erase(t.trajectory, person="teste")
     assert db.trained_on(t.trajectory) == antes
+
+
+def test_treinar_ao_vivo_sem_esperar_o_vigia(db):
+    """A fonte nem parou de gravar, e o treino já usa o que chegou. O que o vigia reprova sai."""
+    ep = nova_epoca(db, pesos=b"ao vivo")
+    z, a = passos(11, 60)
+    with db.record(ep, source="ao vivo", key="a") as t:
+        for i in range(40):
+            t.append(z[i], action=a[i] if i else None, ts=i)
+        t.flush()
+        pedido = {"window": 4, "batch_size": 64, "batches": 2, "seed": 3}
+        with pytest.raises(jepadb.JepaError, match="include_unjudged"):
+            next(db.replay(ep, **pedido))
+        lotes = list(db.replay(ep, **pedido, include_unjudged=True))
+        assert lotes[0].meta["windows"] == "37"
+        for b in lotes:
+            for k, de in enumerate(b.first_step):
+                assert np.array_equal(b.patches[k], z[de:de + 4])
+        for i in range(40, 60):
+            t.append(z[i], action=a[i], ts=i)
+        t.flush()
+        assert next(db.replay(ep, **pedido, include_unjudged=True)).meta["windows"] == "57"
+
+        # No meio do treino, o trecho de 10 a 49 é reprovado. O treino segue, sem ele.
+        treino = db.replay(ep, **{**pedido, "batches": 200}, include_unjudged=True)
+        next(treino)
+        db._act("set_health", {"epoch": ep.id, "trajectory": t.trajectory, "from": 10, "to": 50,
+                               "health": "quarantined", "person": "teste", "why": "vetor ruim"})
+        *_, ultimo = treino
+        assert set(ultimo.first_step) <= {*range(7), *range(50, 57)}
+        assert next(db.replay(ep, **pedido, include_unjudged=True)).meta["windows"] == "14"

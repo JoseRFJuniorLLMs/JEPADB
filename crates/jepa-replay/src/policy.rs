@@ -1,5 +1,6 @@
 //! Política de replay: tudo o que muda o sorteio, em um só lugar e com identidade.
 
+use jepa_catalog::Health;
 use jepa_types::{Error, Result};
 
 /// Denominador das fatias da mistura.
@@ -89,6 +90,9 @@ pub struct ReplayPolicy {
     /// Corte do peso. Cortar traz viés, e o lote diz quantos foram cortados.
     pub max_weight: Option<f64>,
     pub include_imagined: bool,
+    /// Também o que o vigia ainda não julgou: treinar ao vivo, sem esperar por ele. Se
+    /// depois ele reprovar, o trecho sai da tabela, e os lotes que o usaram estão no log.
+    pub include_unjudged: bool,
     pub delivery: Delivery,
 }
 
@@ -115,6 +119,7 @@ impl ReplayPolicy {
             beta: 1.0,
             max_weight: None,
             include_imagined: false,
+            include_unjudged: false,
             delivery: Delivery::Latents,
         }
     }
@@ -241,7 +246,16 @@ impl ReplayPolicy {
         b.push(self.target as u8);
         b.push(u8::from(self.include_imagined));
         b.push(self.delivery as u8);
+        // Só quando vale, para a identidade das outras políticas não mudar.
+        if self.include_unjudged {
+            b.push(1);
+        }
         b
+    }
+
+    /// Um trecho com esta saúde entra na tabela?
+    pub fn admits(&self, health: Health) -> bool {
+        health.is_eligible() || (self.include_unjudged && health == Health::Unknown)
     }
 
     /// Identidade da política, para gravar junto do lote.

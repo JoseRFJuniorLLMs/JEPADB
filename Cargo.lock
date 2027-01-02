@@ -998,6 +998,7 @@ dependencies = [
  "jepa-testkit",
  "jepa-types",
  "jepa-wal",
+ "prost",
  "rcgen",
  "serde",
  "serde_json",

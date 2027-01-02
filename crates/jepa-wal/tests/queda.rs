@@ -232,7 +232,7 @@ fn queda_em_cada_operacao_das_chaves() {
 /// Depois de o processo morrer, o que sobrou pode estar só na memória do sistema.
 /// Ao reabrir, o log responde por isso: tem de garantir antes de mostrar.
 #[test]
-fn o_que_a_reabertura_mostra_ja_esta_no_disco() {
+fn jepa_0008_r7_o_que_a_reabertura_mostra_ja_esta_no_disco() {
     for seed in 0..200 {
         let m = Machine::new(seed);
         let log = open(&m, 2000).unwrap();

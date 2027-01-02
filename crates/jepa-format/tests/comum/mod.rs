@@ -3,7 +3,7 @@
 
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce, Tag};
-use jepa_format::{Block, BlockBuilder, BlockHead, BlockSpec, EncodedBlock};
+use jepa_format::{Block, BlockBuilder, BlockHead, BlockSpec, EncodedBlock, BLOCK_HEADER_LEN};
 use jepa_types::io::Entropy;
 use jepa_types::{
     BlockCipher, BlockId, BundleId, Dtype, EpochId, Error, NonFinite, Result, Role, StepInput,
@@ -167,4 +167,23 @@ pub fn variado(dtype: Dtype) -> (BlockSpec, Vec<StepInput>) {
     passos[3].summary = Some(numeros(&mut rng, 5, dtype));
     passos[3].action_in = None;
     (s, passos)
+}
+
+/// Refaz todas as somas de um bloco em claro que alguém mexeu.
+pub fn conserta_somas(b: &mut [u8], cabeca: usize, tabela: usize) {
+    // Payload de cada passo, parte fixa e cabeçalho, nesta ordem.
+    for t in 0..tabela {
+        let e = BLOCK_HEADER_LEN + t * 64;
+        let at = u64::from_le_bytes(b[e + 16..e + 24].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(b[e + 24..e + 28].try_into().unwrap()) as usize;
+        let de = BLOCK_HEADER_LEN.saturating_add(at);
+        if let Some(p) = b.get(de..de.saturating_add(len)) {
+            let crc = crc32c::crc32c(p);
+            b[e + 60..e + 64].copy_from_slice(&crc.to_le_bytes());
+        }
+    }
+    let crc = crc32c::crc32c(&b[BLOCK_HEADER_LEN..cabeca]);
+    b[104..108].copy_from_slice(&crc.to_le_bytes());
+    let crc = crc32c::crc32c(&b[..124]);
+    b[124..128].copy_from_slice(&crc.to_le_bytes());
 }

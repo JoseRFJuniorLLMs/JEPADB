@@ -378,7 +378,8 @@ impl Database {
                     Stop::Gap => "gap",
                 },
             ),
-            // Um bloco ruim não leva os outros achados junto, e não some calado.
+            // Um bloco ruim, ou apagado depois da busca, não leva os outros achados
+            // junto, e não some calado.
             Err(_) => (Vec::new(), "unreadable"),
         };
         for s in &steps {

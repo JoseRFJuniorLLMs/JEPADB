@@ -6,7 +6,7 @@ Escrito em 01/01/2027, 23:55 UTC, **antes** de ter os dados na máquina e de rod
 
 ```
 python3 teste_pusht.py
-python3 pusht.py preparar PASTA --saida quadros.npz
+python3 pusht.py preparar PASTA --saida quadros.npz --licenca mit --versao COMMIT
 python3 pusht.py encoder quadros.npz --saida latentes/
 python3 pusht.py validar quadros.npz latentes/
 python3 pusht.py piloto latentes/ --saida resultados/pusht-piloto.jsonl

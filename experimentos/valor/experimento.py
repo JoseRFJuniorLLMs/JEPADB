@@ -345,6 +345,8 @@ def rodar(cen, semente, lr, omega, beta, bracos=BRACOS, jx=None, dados=None):
         "s_total": round(time.time() - t0, 1), "s_treino": round(t_treino, 1), "s_sinais": round(t_sinais, 1),
         "erro": {b: {g: [float(np.nanmean(erros[b][m][:, h - 1])) for h in HORIZONTES] for g, m in grupos.items()}
                  for b in bracos},
+        # previsões que saíram do mundo: a realimentação cresce sozinha, e uma só muda a média
+        "disparou": {b: int((erros[b] > 2).any(1).sum()) for b in bracos},
         "copia": {g: [float(np.nanmean(copia[m][:, k])) for k in range(len(HORIZONTES))] for g, m in grupos.items()},
     }
     return linha
@@ -441,9 +443,35 @@ def em_paralelo(trabalhos, saida, programa=__file__):
         raise SystemExit(f"execuções que pararam no meio: {paradas}")
 
 
-def ler(caminhos):
-    linhas = [json.loads(l) for c in caminhos for l in Path(c).read_text().splitlines()]
-    return [l for l in linhas if "erro" in l]
+ORIGEM = ("cpu", "nucleos", "so", "python", "numpy", "jax", "commit", "comando")
+
+
+def conferir(linhas, bracos=None):
+    """Resultado que não diz de onde veio não vira relatório (JEPA-0010-R2). Devolve as máquinas."""
+    maquinas = []
+    for n, l in enumerate(linhas, 1):
+        if "maquina" in l:
+            falta = [k for k in ORIGEM if not l["maquina"].get(k)]
+            maquinas.append(l["maquina"])
+        else:
+            falta = [k for k in ("cenario", "semente", "erro", "copia") if k not in l]
+            falta += [f"o braço {b}" for b in bracos or () if b not in l.get("erro", {})]
+            if not maquinas:
+                falta.append("a máquina em que rodou")
+        if falta:
+            raise SystemExit(f"linha {n} do resultado: falta {', '.join(falta)}")
+    return maquinas
+
+
+def ler(caminhos, bracos=None):
+    todas = []
+    for c in caminhos:
+        linhas = [json.loads(l) for l in Path(c).read_text().splitlines()]
+        for m in conferir(linhas, bracos):
+            if bracos:
+                print("Medido em " + "; ".join(f"{k}: {m[k]}" for k in ORIGEM) + ".")
+        todas += [l for l in linhas if "erro" in l]
+    return todas
 
 
 def principal(l, b, g="tudo"):
@@ -482,7 +510,7 @@ def intervalo(x):
 
 
 def relatar(caminhos):
-    ls = ler(caminhos)
+    ls = ler(caminhos, BRACOS)
     pct = lambda x: f"{100 * x:+.1f} %".replace(".", ",")
     for nome in [c for c in CENARIOS if any(l["cenario"] == c for l in ls)]:
         g = sorted((l for l in ls if l["cenario"] == nome), key=lambda l: l["semente"])

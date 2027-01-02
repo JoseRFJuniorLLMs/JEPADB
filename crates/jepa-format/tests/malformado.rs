@@ -19,24 +19,6 @@ fn pico_virtual() -> u64 {
     l.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() * 1024
 }
 
-fn conserta_somas(b: &mut [u8], cabeca: usize, tabela: usize) {
-    // Payload de cada passo, parte fixa e cabeçalho, nesta ordem.
-    for t in 0..tabela {
-        let e = BLOCK_HEADER_LEN + t * 64;
-        let at = u64::from_le_bytes(b[e + 16..e + 24].try_into().unwrap()) as usize;
-        let len = u32::from_le_bytes(b[e + 24..e + 28].try_into().unwrap()) as usize;
-        let de = BLOCK_HEADER_LEN.saturating_add(at);
-        if let Some(p) = b.get(de..de.saturating_add(len)) {
-            let crc = crc32c::crc32c(p);
-            b[e + 60..e + 64].copy_from_slice(&crc.to_le_bytes());
-        }
-    }
-    let crc = crc32c::crc32c(&b[BLOCK_HEADER_LEN..cabeca]);
-    b[104..108].copy_from_slice(&crc.to_le_bytes());
-    let crc = crc32c::crc32c(&b[..124]);
-    b[124..128].copy_from_slice(&crc.to_le_bytes());
-}
-
 /// Cifra (ou abre) as partes de um bloco, com o que a SPEC-003 diz e sem usar o
 /// código da crate. O cabeçalho é o que estiver em `b`, estragado ou não.
 fn partes(b: &mut [u8], onde: &[Range<usize>], chave: &Cifra, cifrar: bool) {

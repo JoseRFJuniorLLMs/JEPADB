@@ -288,7 +288,7 @@ fn jepa_0012_r2_numeros_minusculos_nao_enganam_a_conta_rapida() {
 }
 
 #[test]
-fn jepa_0012_r1_espacos_nunca_se_misturam() {
+fn jepa_0012_r1_jepa_0000_r2_jepa_0005_r5_espacos_nunca_se_misturam() {
     let mut ix = index(1, 1);
     let s = spec(2, Dtype::F32, Metric::L2);
     ix.open_space(E1, ROLE, &s).unwrap();
@@ -302,9 +302,16 @@ fn jepa_0012_r1_espacos_nunca_se_misturam() {
     ix.insert_block(Lsn(1), &other, &[step(0, Dtype::F32, &[1.0, 1.0])])
         .unwrap();
     ix.advance(Lsn(1));
-    let got = ix.search(&query(&[1.0, 1.0], 10, 1)).unwrap();
-    assert_eq!(got.hits.len(), 1);
-    assert_eq!(got.hits[0].at.trajectory, TrajectoryId(1));
+    // A mesma cena nas duas épocas: cada busca responde por uma só, e diz qual.
+    for (epoch, trajectory) in [(E1, 1), (EpochId(2), 2)] {
+        let q = Query {
+            epoch,
+            ..query(&[1.0, 1.0], 10, 1)
+        };
+        let got = ix.search(&q).unwrap();
+        assert_eq!((got.epoch, got.hits.len()), (epoch, 1));
+        assert_eq!(got.hits[0].at.trajectory, TrajectoryId(trajectory));
+    }
 
     let code = |epoch, role, vector: &[f32]| {
         let q = Query {

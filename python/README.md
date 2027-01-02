@@ -71,7 +71,9 @@ data.refresh(policy="jepadb")
 
 ## Against plain files
 
-We [measured it](../experimentos/arquivos/RESULTADO.md) on a 4-core CPU, with the same vectors, windows and precision. For a finished dataset that nobody is still writing, **files win**: memory-mapped `.npy` delivered 2,032 windows per second and JEPADB 315 (197 kB steps, warm cache), and JEPADB was the slowest to write. Every way of storing vectors beat decoding video and running the encoder again on each pass; JEPADB paid for itself on the second one. That page does not measure what files do not do: training while recording, erasing, searching.
+We [measured it](../experimentos/arquivos/RESULTADO.md) on a 4-core CPU, with the same vectors, windows and precision. For a finished dataset that nobody is still writing, **files win**: memory-mapped `.npy` delivered 2,032 windows per second and JEPADB 315 (197 kB steps, warm cache), and JEPADB was the slowest to write. Every way of storing vectors beat decoding video and running the encoder again on each pass; JEPADB paid for itself on the second one. 
+
+We also [measured](../experimentos/ao_vivo/RESULTADO.md) what files do not do by themselves, against a careful 78-line script. Recording while training: the script won again, and a new step could be sampled after 0.1 s, against 16 s in JEPADB, which waits for the collapse watchdog. Erasing during training and switching encoders: a tie on the result. The script gets there only if its author remembers each case, and nothing warns when one is forgotten.
 
 ## Read and search
 

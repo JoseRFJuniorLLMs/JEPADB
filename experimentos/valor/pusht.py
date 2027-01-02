@@ -204,13 +204,13 @@ def treinar_encoder(ims, a, ep, treino, semente, passos=PASSOS_ENCODER):
     return z, hashlib.sha256(pesos).hexdigest()
 
 
-def encoders(quadros, saida, passos):
+def encoders(quadros, saida, passos, partes):
     q = np.load(quadros)
     ims, ep, parte = q["ims"], q["ep"], parte_de(q["ep"])
     a = 2.0 * q["acao"] / TELA - 1.0
     saida = Path(saida)
     saida.mkdir(parents=True, exist_ok=True)
-    for p in range(PARTES):
+    for p in partes:
         z, pesos = treinar_encoder(ims, a, ep, parte != p, p, passos)
         np.savez(saida / f"parte{p}.npz", z=z, a=a, ep=ep, parte=parte, teste=parte == p, mexeu=bloco_mexeu(ims, q["estado"], ep),
                  estado=q["estado"], pesos=pesos, licenca=q["licenca"], versao=q["versao"])
@@ -387,13 +387,15 @@ def main():
             c.add_argument("--versao", required=True, help="o commit do conjunto que foi baixado")
         if nome == "encoder":
             c.add_argument("--passos", type=int, default=PASSOS_ENCODER)
+            c.add_argument("--partes", type=lambda s: [int(p) for p in s.split(",")], default=range(PARTES),
+                           help="quais divisões; uma por processo aproveita melhor os núcleos")
         if nome == "validar":
             c.add_argument("--jepadb", default=str(x.RAIZ / "target/release/jepadb"))
     a = p.parse_args()
     if a.cmd == "preparar":
         preparar(a.pasta, a.saida, a.licenca, a.versao)
     elif a.cmd == "encoder":
-        encoders(a.quadros, a.saida, a.passos)
+        encoders(a.quadros, a.saida, a.passos, a.partes)
     elif a.cmd == "validar":
         sys.exit(0 if validar(a.quadros, a.latentes, a.jepadb) else 1)
     elif a.cmd == "piloto":

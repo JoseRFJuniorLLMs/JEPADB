@@ -68,7 +68,7 @@ class Juntos:
         self.soma("gravadas")
 
     def treina(self, db, ep, r):
-        ja_foram, pedidas = set(self.apagadas), len(self.pedidas)
+        ja_foram = set(self.apagadas)
         try:
             for b in db.replay(ep, window=4, batch_size=32, batches=5, seed=int(r.integers(1 << 30))):
                 for k, (n, de) in enumerate(zip(b.trajectory, b.first_step)):
@@ -79,7 +79,8 @@ class Juntos:
                 self.soma("lotes")
         except jepadb.TableChanged:
             # O servidor caiu, e a tabela refeita já não tem o que se apagou. Sem exclusão, seria defeito.
-            assert len(self.pedidas) > pedidas
+            # O pedido pode ser de antes deste treino, ainda sem resposta quando ele começou.
+            assert self.pedidas - ja_foram
         except jepadb.JepaError as e:
             if e.code not in ("JEPA_E_NOT_FOUND", "JEPA_E_INVALID"):  # ainda não há janela avaliada
                 raise

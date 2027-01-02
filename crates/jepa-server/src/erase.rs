@@ -1,12 +1,13 @@
-//! Apagar uma trajetória, e devolver ao disco o que ninguém cita mais.
+//! Apagar uma trajetória, dizer que treinos a usaram, e devolver ao disco o que
+//! ninguém cita mais.
 
 use crate::api;
-use crate::db::{lock, Database};
+use crate::db::{hex, lock, Database};
 use jepa_catalog::{Actor, Origin, Snapshot};
 use jepa_engine::Engine;
-use jepa_types::{Error, Result, TrajectoryId};
+use jepa_types::{Error, Lsn, Result, TrajectoryId};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -24,7 +25,7 @@ impl Database {
             return Err(Error::Invalid("diga quem mandou apagar".into()));
         }
         let s = self.engine().snapshot();
-        let id = which(&s, o)?;
+        let id = which(&s, o.trajectory, &o.source, &o.key)?;
         let imagined = imagined_from(&s, id);
         let again = s.trajectory_or(id).is_err();
         let clear: Vec<_> = {
@@ -72,10 +73,60 @@ impl Database {
             "lsn": s.lsn().0,
         }))
     }
+
+    /// Que treinos levaram a trajetória, em qualquer época e papel, e em que lotes.
+    ///
+    /// Quem entrega anota até 64 lotes de uma vez, com os passos de todos juntos: a
+    /// trajetória está em **algum** lote de cada trecho, e em nenhum fora deles.
+    pub fn trained_on(&self, o: &api::TrainedOn) -> Result<Value> {
+        let s = self.engine().snapshot();
+        let id = which(&s, o.trajectory, &o.source, &o.key)?;
+        let to = o.to.unwrap_or(u32::MAX);
+        if o.from >= to {
+            return Err(Error::Invalid(format!("de {} a {to} não há passo", o.from)));
+        }
+        let found = s.deliveries_where(self.engine().log(), |r| {
+            r.track.trajectory == id && r.first < to && o.from < r.end
+        })?;
+        // Um treino que perdeu a conexão pede de novo os mesmos lotes.
+        let mut runs: BTreeMap<[u8; 16], (Lsn, BTreeMap<u64, u64>)> = BTreeMap::new();
+        for d in found {
+            let (_, batches) = runs.entry(d.run).or_insert((d.at.lsn, BTreeMap::new()));
+            let end = batches.entry(d.first_batch).or_default();
+            *end = (*end).max(d.first_batch.saturating_add(d.batches.into()));
+        }
+        let mut runs: Vec<_> = runs.into_iter().collect();
+        runs.sort_unstable_by_key(|(run, (first, _))| (*first, *run));
+        Ok(json!({
+            "trajectory": id.0,
+            "runs": runs
+                .into_iter()
+                .map(|(run, (_, b))| json!({"run": hex(&run), "batches": joined(b)}))
+                .collect::<Vec<_>>(),
+            "lsn": s.lsn().0,
+        }))
+    }
 }
 
-fn which(s: &Snapshot, o: &api::EraseTrajectory) -> Result<TrajectoryId> {
-    match (o.trajectory, &o.source, &o.key) {
+/// Trechos `[primeiro, depois do último]` em ordem, com os que se tocam juntos.
+fn joined(ranges: BTreeMap<u64, u64>) -> Vec<[u64; 2]> {
+    let mut out: Vec<[u64; 2]> = Vec::new();
+    for (first, end) in ranges {
+        match out.last_mut() {
+            Some(last) if first <= last[1] => last[1] = last[1].max(end),
+            _ => out.push([first, end]),
+        }
+    }
+    out
+}
+
+fn which(
+    s: &Snapshot,
+    number: Option<u64>,
+    source: &Option<String>,
+    key: &Option<String>,
+) -> Result<TrajectoryId> {
+    match (number, source, key) {
         (Some(t), None, None) => {
             let id = TrajectoryId(t);
             // Apagada também serve: repetir termina o que falhou.

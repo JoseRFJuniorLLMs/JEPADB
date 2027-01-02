@@ -402,6 +402,89 @@ fn jepa_0006_r9_jepa_0007_r13_o_treino_em_andamento_larga_o_que_saiu() {
     }
 }
 
+/// Quem treinou com esta trajetória: a resposta bate com os lotes que saíram, por
+/// trecho de passos, e é a mesma depois de apagar a trajetória e de reabrir o banco.
+#[test]
+fn jepa_0006_r9_o_servidor_diz_que_lotes_levaram_a_trajetoria() {
+    let (m, db) = machine(41);
+    let (e, ids) = filled(&db);
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    // `a` perde a conexão e repete dois lotes; `b` pega um a cada três. Nos testes se
+    // anota de três em três lotes, e um por um quando eles não são seguidos.
+    let (mut left, mut groups) = (Vec::new(), Vec::new());
+    for (run, first, count, stride) in [(&a, 0, 9, 1), (&a, 7, 8, 1), (&b, 1, 6, 3)] {
+        let o = json!({"run": run, "first_batch": first, "batches": count, "stride": stride, "batch_size": 2});
+        let got = batches(&db, &replay_order(e, o)).unwrap();
+        let numbers: Vec<u64> = got.iter().map(|rows| rows[0].batch).collect();
+        let together = if stride == 1 { 3 } else { 1 };
+        groups.extend(numbers.chunks(together).map(|g| (run, g.to_vec())));
+        left.extend(got.into_iter().flatten().map(|w| (run, w)));
+    }
+    let check = |db: &Database| {
+        let mut nobody = 0;
+        for (t, from) in ids
+            .iter()
+            .flat_map(|t| (0..STEPS).step_by(5).map(move |s| (*t, s)))
+        {
+            let to = from + 2;
+            let o = order(json!({"trajectory": t, "from": from, "to": to}));
+            let v = db.trained_on(&o).unwrap();
+            let used = |run: &String, batch: &u64| {
+                left.iter().any(|(r, w)| {
+                    (*r, &w.batch, w.trajectory) == (run, batch, t)
+                        && w.first_step < to
+                        && from < w.first_step + 4
+                })
+            };
+            let runs = v["runs"].as_array().unwrap();
+            nobody += usize::from(runs.is_empty());
+            for (run, batch) in (0..25).flat_map(|i| [(&a, i), (&b, i)]) {
+                let mut said = runs.iter().filter(|r| r["run"] == **run).flat_map(|r| {
+                    let ranges = r["batches"].as_array().unwrap();
+                    ranges.iter().map(|x| x[0].as_u64()..x[1].as_u64())
+                });
+                let mut with_it = groups
+                    .iter()
+                    .filter(|(r, g)| *r == run && g.iter().any(|b| used(run, b)));
+                assert_eq!(
+                    said.any(|x| x.contains(&Some(batch))),
+                    with_it.any(|(_, g)| g.contains(&batch)),
+                    "trajetória {t}, passo {from}, treino {run}, lote {batch}: {v}"
+                );
+            }
+        }
+        assert!(nobody > 0, "todo trecho saiu: a semente não serve");
+    };
+    check(&db);
+    let by_name = order(json!({"source": "camera-1", "key": "t1"}));
+    let whole = db.trained_on(&by_name).unwrap();
+    assert_eq!(whole["trajectory"], ids[1]);
+    assert_eq!(whole["runs"][0]["run"], a, "na ordem em que começaram");
+
+    erase(&db, json!({"trajectory": ids[1]})).unwrap();
+    check(&db);
+    db.close().unwrap();
+    let db = open(m.env(), Path::new(DIR)).unwrap();
+    check(&db);
+    let by_number = order(json!({"trajectory": ids[1]}));
+    assert_eq!(db.trained_on(&by_number).unwrap()["runs"], whole["runs"]);
+
+    for (bad, code) in [
+        (json!({"trajectory": 99}), "JEPA_E_NOT_FOUND"),
+        (
+            json!({"source": "camera-1", "key": "t1"}),
+            "JEPA_E_NOT_FOUND",
+        ),
+        (
+            json!({"trajectory": ids[0], "from": 3, "to": 3}),
+            "JEPA_E_INVALID",
+        ),
+    ] {
+        let e = db.trained_on(&order(bad.clone())).unwrap_err();
+        assert_eq!(e.code(), code, "{bad}");
+    }
+}
+
 fn erase(db: &Database, more: serde_json::Value) -> Result<serde_json::Value> {
     let mut o = more;
     o["person"] = json!("Ana");

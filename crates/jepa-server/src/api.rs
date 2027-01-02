@@ -310,6 +310,23 @@ pub struct EraseTrajectory {
     pub with_imagined: bool,
 }
 
+/// Que lotes de treino levaram esta trajetória, ou só os passos de `from` até antes
+/// de `to`. Vale também pelo número de uma já apagada.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrainedOn {
+    #[serde(default)]
+    pub trajectory: Option<u64>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub from: u32,
+    #[serde(default)]
+    pub to: Option<u32>,
+}
+
 /// Muda a saúde de um trecho à mão. Fica registrado quem foi e por quê.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

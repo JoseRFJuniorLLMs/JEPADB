@@ -312,6 +312,29 @@ def test_a_fonte_que_faz_pausa_nao_segura_os_ultimos_passos(db):
     assert np.array_equal(db.read(t.trajectory, ep).index, np.arange(10))
 
 
+def test_quem_treinou_com_a_gravacao(db):
+    """Também depois de apagada, que é quando mais se pergunta."""
+    ep = nova_epoca(db, pesos=b"pesos de quem pergunta")
+    for k in "abc":
+        with db.record(ep, source="camera de quem pergunta", key=k) as t:
+            for z in passos(ord(k), 40)[0]:
+                t.append(z)
+    db.settle()
+    usou, run = set(), None
+    for lote in db.replay(ep, window=4, context=2, batch_size=2, batches=200, seed=1):
+        run = lote.meta["run"]
+        if t.trajectory in lote.trajectory:
+            usou.add(lote.index)
+    assert usou
+    antes = db.trained_on(source="camera de quem pergunta", key="c")
+    assert list(antes) == [run]
+    dito = {i for de, ate in antes[run] for i in range(de, ate)}
+    assert usou <= dito <= set(range(200))
+    assert db.trained_on(t.trajectory, start=40) == {}  # passos que não existem
+    db.erase(t.trajectory, person="teste")
+    assert db.trained_on(t.trajectory) == antes
+
+
 def test_treinar_ao_vivo_sem_esperar_o_vigia(db):
     """A fonte nem parou de gravar, e o treino já usa o que chegou. O que o vigia reprova sai."""
     ep = nova_epoca(db, pesos=b"ao vivo")

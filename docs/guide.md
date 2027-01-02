@@ -168,9 +168,14 @@ Three short programs put all of this together, each with a question to answer: [
 
 ## Erase
 
+Which training runs had this recording, and in which batches? Ask by name before erasing it, or by its number at any time, also after:
+
 ```python
+db.trained_on(source="robot-1", key="day-2")             # {run: [(first, one past the last), ...]}
 db.erase(source="robot-1", key="day-2", person="Ana")    # there is no undo
 ```
+
+`run` is the one in `batch.meta["run"]`. The server takes note of up to 64 batches at a time, so the recording is in some batch of each range, and in none outside them.
 
 When it returns, no read, search or batch brings that trajectory, and the key that opened it is destroyed. Batches already on their way to the trainer may still hold it. **Copies of the folder that you made before still have the key**, and the original video is not in the database: erase those yourself.
 

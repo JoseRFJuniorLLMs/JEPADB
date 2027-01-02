@@ -209,6 +209,14 @@ fn name(n: u32) -> String {
     format!("{n:010}{EXT}")
 }
 
+/// Cobre de zeros antes de apagar: só o nome sumir deixaria as chaves no disco.
+fn wipe(env: &Env, path: &Path) -> std::io::Result<()> {
+    let f = env.fs.open(path, OpenMode::ReadWrite)?;
+    f.write_all_at(0, &vec![0; f.len()?.min(MAX_FILE) as usize])?;
+    f.sync()?;
+    env.fs.remove_file(path)
+}
+
 impl KeyStore {
     pub fn open(
         env: Env,
@@ -218,10 +226,15 @@ impl KeyStore {
     ) -> Result<(Self, KeyStoreReport)> {
         let what = || format!("abrir as chaves em {}", dir.display());
         env.create_dir(dir).ctx(what)?;
-        let mut files: Vec<u32> = env
-            .fs
-            .read_dir(dir)
-            .ctx(what)?
+        let entradas = env.fs.read_dir(dir).ctx(what)?;
+        // O arquivo de uma troca que uma queda interrompeu também tem chaves.
+        let meio = format!("{EXT}.tmp");
+        for e in &entradas {
+            if e.path.to_str().is_some_and(|n| n.ends_with(&meio)) {
+                wipe(&env, &e.path).ctx(what)?;
+            }
+        }
+        let mut files: Vec<u32> = entradas
             .iter()
             .filter_map(|e| {
                 let n = e.path.file_name()?.to_str()?.strip_suffix(EXT)?;
@@ -292,8 +305,14 @@ impl KeyStore {
             keys.slot = SLOTS as u16;
         } else {
             // As últimas chaves podem estar só na memória do sistema, e depois de
-            // um `fsync` que falhou ele as dá por gravadas: escreve de novo.
-            env.publish(&dir.join(name(keys.file)), &ultimo).ctx(what)?;
+            // um `fsync` que falhou ele as dá por gravadas: escreve de novo. No
+            // mesmo lugar, porque um arquivo trocado deixaria no disco uma cópia
+            // das chaves que ninguém mais alcança para destruir.
+            let path = dir.join(name(keys.file));
+            let f = env.fs.open(&path, OpenMode::ReadWrite).ctx(what)?;
+            f.write_all_at(0, &ultimo)
+                .and_then(|()| f.sync())
+                .ctx(what)?;
         }
         Ok((
             Self {
@@ -491,7 +510,7 @@ impl KeyStore {
         // O arquivo temporário de uma troca que falhou também tem chaves.
         if publicado.is_err() {
             let tmp = self.dir.join(format!("{}.tmp", name(p.file)));
-            let _ = self.env.fs.remove_file(&tmp);
+            let _ = wipe(&self.env, &tmp);
         }
         publicado.ctx(what)?;
         if let Some(x) = k.places.get_mut(&t.0) {
@@ -660,5 +679,40 @@ mod tests {
             assert_eq!(r.live, 7);
             (1..8).for_each(|t| drop(selar(&k, t)));
         }
+    }
+
+    /// Destruir a chave alcança toda cópia que este programa fez dela. Cada
+    /// arquivo trocado continua no disco até o sistema escrever por cima, e aqui
+    /// um segundo nome o segura para se poder olhar.
+    #[test]
+    fn jepa_0008_r8_nenhuma_copia_da_chave_fica_para_tras() {
+        let d = tempfile::tempdir().unwrap();
+        let fora = tempfile::tempdir().unwrap();
+        let p = d.path().join(name(1));
+        let (k, _) = open(d.path(), None).unwrap();
+        k.create(&ids(1..4)).unwrap();
+        drop(k);
+        let at = HEADER + SLOT + 24;
+        let chave = std::fs::read(&p).unwrap()[at..at + 32].to_vec();
+        // Cada abertura, e uma queda que deixou um arquivo pela metade.
+        for i in 0..3 {
+            std::fs::hard_link(&p, fora.path().join(format!("velho{i}"))).unwrap();
+            drop(open(d.path(), None).unwrap());
+        }
+        let meio = d.path().join(format!("{}.tmp", name(1)));
+        std::fs::copy(&p, &meio).unwrap();
+        std::fs::hard_link(&meio, fora.path().join("meio")).unwrap();
+
+        let (k, _) = open(d.path(), None).unwrap();
+        k.destroy(TrajectoryId(2)).unwrap();
+        for pasta in [d.path(), fora.path()] {
+            for e in std::fs::read_dir(pasta).unwrap() {
+                let e = e.unwrap().path();
+                let b = std::fs::read(&e).unwrap();
+                let tem = b.windows(32).any(|w| w == chave);
+                assert!(!tem, "a chave destruída está em {}", e.display());
+            }
+        }
+        (1..4).filter(|t| *t != 2).for_each(|t| drop(selar(&k, t)));
     }
 }

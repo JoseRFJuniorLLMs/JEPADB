@@ -3,6 +3,7 @@
 
 use half::slice::HalfFloatSliceExt;
 use jepa_types::Metric;
+use std::hint::black_box;
 
 /// Somas parciais independentes. O compilador põe várias em uma instrução só,
 /// e a ordem das contas é sempre a mesma.
@@ -112,6 +113,19 @@ impl<'a> Prepared<'a> {
 }
 
 impl Data {
+    /// Pede à memória o vetor `row`, lendo um número de cada linha de cache: os
+    /// pedidos saem juntos, e ele já chegou quando a conta for usá-lo. Em `f32` a
+    /// conta é curta, e a memória não dá mais que ela pede: aí só atrapalharia.
+    pub(crate) fn ask(&self, row: usize, dim: usize) {
+        const LINE: usize = 64 / 2;
+        let at = (row * dim..).step_by(LINE).take(dim.div_ceil(LINE));
+        black_box(match self {
+            Self::Bf16(v) => at.map_while(|i| v.get(i)).fold(0, |a, x| a ^ x),
+            Self::F16(v) => at.map_while(|i| v.get(i)).fold(0, |a, x| a ^ x.to_bits()),
+            Self::F32(_) => 0,
+        });
+    }
+
     fn get(&self, i: usize) -> f64 {
         match self {
             Self::Bf16(v) => f64::from(from_bf16(v[i])),
@@ -148,7 +162,9 @@ fn square(a: f32, b: f32) -> f32 {
     (a - b) * (a - b)
 }
 
-#[inline(always)]
+/// Uma função para cada tipo e medida: dentro de uma grande, o compilador junta só
+/// dois números por instrução, e a varredura leva o dobro.
+#[inline(never)]
 fn sum<T: Copy>(
     q: &[f32],
     v: &[T],

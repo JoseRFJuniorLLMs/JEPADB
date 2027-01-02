@@ -139,7 +139,9 @@ fn jepa_0012_r2_r6_a_busca_bate_com_a_varredura_lenta() {
         // passo e vetor -> (entrada, saída, números)
         let mut truth: BTreeMap<StepRef, (u64, u64, Vec<f64>)> = BTreeMap::new();
         let mut lsn = 0;
-        for t in 0..1 + g.below(5) {
+        // Uma rodada em cada vinte enche várias páginas do índice.
+        let many = if round % 20 == 0 { 300 } else { 1 };
+        for t in 0..many + g.below(5) {
             let mut first = 0u32;
             for _ in 0..1 + g.below(3) {
                 lsn += 1;
@@ -236,7 +238,7 @@ fn jepa_0012_r2_r6_a_busca_bate_com_a_varredura_lenta() {
 /// Muitos vetores quase iguais, com diferença menor que o erro da conta rápida.
 #[test]
 fn jepa_0012_r2_vizinhos_quase_empatados_saem_na_ordem_certa() {
-    let (dim, n) = (1024usize, 6000u32);
+    let (dim, n) = (1024usize, 3000u32);
     let mut g = Rng::new(5);
     let base: Vec<f32> = (0..dim)
         .map(|_| g.below(1000) as f32 / 500.0 - 1.0)
@@ -244,21 +246,62 @@ fn jepa_0012_r2_vizinhos_quase_empatados_saem_na_ordem_certa() {
     let mut ix = index(1, 4);
     ix.open_space(E1, ROLE, &spec(dim as u32, Dtype::F32, Metric::Cosine))
         .unwrap();
-    let mut truth = Vec::new();
+    let mut all: Vec<Vec<f32>> = Vec::new();
     for s in 0..n {
         let mut v = base.clone();
         let at = g.below(dim as u64) as usize;
         v[at] += g.below(1000) as f32 * 1e-6;
-        let d: Vec<f64> = v.iter().map(|&x| f64::from(x)).collect();
-        truth.push((distance(Metric::Cosine, &base, &d), s));
         ix.insert_block(Lsn(1), &block(1, s, 1), &[step(s, Dtype::F32, &v)])
             .unwrap();
+        all.push(v);
     }
     ix.advance(Lsn(1));
-    truth.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let got = ix.search(&query(&base, 50, 1)).unwrap();
-    let got: Vec<(f64, u32)> = got.hits.iter().map(|h| (h.distance, h.at.step)).collect();
-    assert_eq!(got, truth[..50]);
+    // A própria base, e vetores guardados nas pontas das páginas de 1.024.
+    for q in [&base, &all[1023], &all[1024]] {
+        let wide = |v: &Vec<f32>| v.iter().map(|&x| f64::from(x)).collect::<Vec<_>>();
+        let mut truth: Vec<(f64, u32)> = all
+            .iter()
+            .zip(0..)
+            .map(|(v, s)| (distance(Metric::Cosine, q, &wide(v)), s))
+            .collect();
+        truth.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for k in [1, 3, 50] {
+            let got = ix.search(&query(q, k, 1)).unwrap();
+            let got: Vec<(f64, u32)> = got.hits.iter().map(|h| (h.distance, h.at.step)).collect();
+            assert_eq!(got, truth[..k]);
+        }
+    }
+}
+
+/// Um acervo em que só o último de cada página está perto: pular a página errada o perderia.
+#[test]
+fn jepa_0012_r2_o_unico_perto_de_cada_pagina_e_achado() {
+    for (dtype, metric) in [
+        (Dtype::Bf16, Metric::Cosine),
+        (Dtype::F16, Metric::L2),
+        (Dtype::F32, Metric::L2),
+    ] {
+        let mut ix = index(1, 3);
+        ix.open_space(E1, ROLE, &spec(4, dtype, metric)).unwrap();
+        for s in 0..5 * 1024u32 {
+            let near = s % 1024 == 1023;
+            let v = if near {
+                [1.0, 0.0, 0.0, 0.125 * (s / 1024) as f32]
+            } else {
+                // Cada vez mais longe: sem empate, a página perdida faz falta.
+                [-1.0, 1.0, 0.0, 1e-2 * s as f32]
+            };
+            ix.insert_block(Lsn(1), &block(1, s, 1), &[step(s, dtype, &v)])
+                .unwrap();
+        }
+        ix.advance(Lsn(1));
+        for k in 1..=5 {
+            let got = ix.search(&query(&[1.0, 0.0, 0.0, 0.0], k, 1)).unwrap();
+            let got: Vec<u32> = got.hits.iter().map(|h| h.at.step).collect();
+            let want: Vec<u32> = (1..=k as u32).map(|p| p * 1024 - 1).collect();
+            assert_eq!(got, want, "{dtype} {metric}");
+        }
+    }
 }
 
 /// Números tão pequenos que `f32` perde casas: a conta rápida não pode decidir.

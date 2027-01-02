@@ -124,11 +124,20 @@ O *checkpoint* sai de um retrato imutável: gravar não para enquanto ele é esc
 | Abrir, com *checkpoint* e só com o log | 0,3 s e 1,4 s |
 | `verify` inteiro | 2,8 s |
 
-Comando: `cargo run --release -p jepa-engine --example escala -- /pasta 300000`. O catálogo inteiro mora na memória: um milhão de blocos pede perto de 450 MB.
+Com **1 milhão de blocos**, largado sem fechar e com o cache do disco vazio, abrir leva:
+
+| Arquivos de blocos | Com *checkpoint* | Só com o log |
+|---|---|---|
+| 4 | 1,0 s | 5,8 s |
+| 8.000 | 2,1 s | 6,9 s |
+
+Com o bloco de referência, de 8 MB, um milhão deles são perto de 8.000 arquivos de 1 GB, e a abertura lê o começo e o fim de cada um. Aqui cada arquivo tem 512 KiB: em arquivo de 1 GB o sistema pode ler um pouco mais para achar o fim, e isso não foi medido.
+
+Comando: `cargo run --release -p jepa-engine --example escala -- /pasta 300000`, e `1000000 8000` no fim para a segunda tabela. O catálogo inteiro mora na memória: um milhão de blocos pede perto de 450 MB.
 
 ## Chaves
 
-Cada vaga de 96 bytes leva a trajetória, o estado, a chave (cifrada com a chave mestra, se houver) e um CRC. Chave nova entra no fim do arquivo. **Destruir** reescreve o arquivo de 1.024 chaves sem ela e o troca de uma vez só: uma queda no meio não leva as vizinhas. O arquivo antigo é coberto de zeros, o que não é garantia em SSD; com chave mestra, o que sobrar lá está cifrado.
+Cada vaga de 96 bytes leva a trajetória, o estado, a chave (cifrada com a chave mestra, se houver) e um CRC. Chave nova entra no fim do arquivo. **Destruir** reescreve o arquivo de 1.024 chaves sem ela e o troca de uma vez só: uma queda no meio não leva as vizinhas. O arquivo antigo é coberto de zeros, o que não é garantia em SSD; com chave mestra, o que sobrar lá está cifrado. Nenhum outro passo deixa cópia para trás: reabrir regrava o último arquivo no mesmo lugar, e o que uma queda deixou pela metade é coberto de zeros antes de ser apagado.
 
 A chave mestra fica **fora** da pasta do banco. Uma cópia da pasta sem ela não abre nenhum bloco cifrado. Uma cópia antiga da pasta **com** ela ainda traz as chaves que foram destruídas depois: apagar de verdade inclui as cópias ([D6](../DECISOES.md#d6-dado-pessoal)).
 

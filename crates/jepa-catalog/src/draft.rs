@@ -78,7 +78,8 @@ impl Draft {
     /// Registra uma época, ou acha a que já é deste espaço.
     ///
     /// O nome não conta: pesos iguais são a mesma época, e pesos diferentes são
-    /// outra, mesmo com nome igual.
+    /// outra, mesmo com nome igual. Com outra licença ou outra permissão de perda é
+    /// erro: quem pediu não pode achar que vale a dele.
     pub fn epoch(&mut self, name: &str, spec: &EpochSpec) -> Result<EpochId> {
         if let Some(e) = self.snap.epoch_of(spec) {
             let licenses = |s: &EpochSpec| {
@@ -92,6 +93,15 @@ impl Draft {
                     "estes pesos já são a época {}, com outra licença: {:?}",
                     e.id,
                     licenses(&e.spec)
+                )));
+            }
+            if e.spec.lossy_allowed != spec.lossy_allowed {
+                let de = |x| if x { "com" } else { "sem" };
+                return Err(Error::Conflict(format!(
+                    "estes pesos já são a época {}, {} perda permitida, e o pedido é {}",
+                    e.id,
+                    de(e.spec.lossy_allowed),
+                    de(spec.lossy_allowed)
                 )));
             }
             return Ok(e.id);

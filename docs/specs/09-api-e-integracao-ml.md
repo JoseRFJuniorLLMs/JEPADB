@@ -247,6 +247,7 @@ Os da busca estão na [SPEC-012](12-indices.md).
 - Cliente que pede um acervo inteiro e não lê: a memória do servidor fica no teto (cobre JEPA-0009-R10).
 - Um bit trocado em cada tipo de arquivo faz o `verify` falhar e dizer onde (cobre JEPA-0009-R12).
 - Dois arquivos de pesos diferentes com o mesmo nome dão épocas diferentes (cobre JEPA-0009-R13).
+- Pela rede, a busca devolve os mesmos achados da conta direta em `f64`, com os passos seguintes iguais aos do `read`; vetor com os pesos de outro modelo é recusado; passo aprovado agora aparece na busca seguinte (cobre JEPA-0009-R14).
 
 ## Questões em aberto
 

@@ -108,7 +108,7 @@ O MVP são as fases 0 a 3.
 - **JEPA-0010-R3** Meta DEVE ser escrita como meta, e medida como medida.
 - **JEPA-0010-R4** Comparação com outro sistema DEVE usar os mesmos dados, precisão e máquina, e a configuração recomendada pelo outro sistema.
 - **JEPA-0010-R5** Conjunto de dados e modelo DEVEM ter licença conferida na fonte e anotada antes do uso.
-- **JEPA-0010-R6** Cada requisito DEVE ter ao menos um teste que o cite pelo ID.
+- **JEPA-0010-R6** Cada requisito DEVE ter ao menos um teste que o cite pelo ID. O que não tem DEVE estar em `scripts/regras.py` com o motivo: é conferido ali mesmo, é regra de trabalho, ou espera uma fase que não começou. O CI recusa o que não estiver em lugar nenhum.
 
 ## Metas a medir
 

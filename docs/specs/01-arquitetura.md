@@ -111,6 +111,9 @@ Reenviar depois de uma queda é seguro: se o passo já existe com o mesmo conte�
 | `ingest.commit_interval_ms` | 50 | Espera máxima para juntar blocos em um commit |
 | `ingest.max_block_delay_ms` | 200 | Espera máxima de um passo dentro do bloco |
 | `ingest.queue_max_bytes` | 256 MiB | Teto da fila; cerca de 50 s de um fluxo de referência |
+| `ingest.max_block_steps` | 16 | Passos em um bloco |
+| `ingest.max_block_bytes` | 32 MiB | O bloco fecha antes de passar disto |
+| `ingest.max_group_bytes` | 64 MiB | O que um commit leva de uma vez; com isto na fila, ele não espera o intervalo |
 
 A confirmação demora até `max_block_delay_ms` + `commit_interval_ms` + os dois `fsync`. É a janela de perda numa queda, e só atinge passos **não confirmados**.
 

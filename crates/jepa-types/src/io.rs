@@ -353,6 +353,26 @@ impl Clock for OsClock {
 mod tests {
     use super::*;
 
+    /// Lição do HeraclitusDB: uma cópia restaurada deixou a chave legível a outras
+    /// contas da máquina.
+    #[test]
+    fn arquivo_e_pasta_nascem_fechados_para_outras_contas() {
+        use std::os::unix::fs::PermissionsExt;
+        let a = std::env::temp_dir().join(format!("jepa-modo-{}", std::process::id()));
+        let b = a.join("b");
+        let env = Env::os();
+        env.create_dir(&b).unwrap();
+        env.publish(&b.join("publicado"), b"x").unwrap();
+        drop(env.fs.open(&b.join("criado"), OpenMode::Create).unwrap());
+        drop(env.fs.open(&b.join("novo"), OpenMode::CreateNew).unwrap());
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&a), mode(&b)), (0o700, 0o700));
+        for f in ["publicado", "criado", "novo"] {
+            assert_eq!(mode(&b.join(f)), 0o600, "{f}");
+        }
+        std::fs::remove_dir_all(&a).unwrap();
+    }
+
     #[test]
     fn arquivo_real_vai_e_volta() {
         let pasta = std::env::temp_dir().join(format!("jepa-io-{}", std::process::id()));

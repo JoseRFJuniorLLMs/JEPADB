@@ -1,12 +1,13 @@
 //! A escrita, a leitura e a abertura.
 
+use crate::backup::{CATALOG, KEYS, LOCK, LOG, SHARDS};
 use crate::checkpoint::Checkpoints;
 use crate::identity::Identity;
 use jepa_catalog::{Actor, CommittedBlock, Draft, Event, Snapshot, TrackKey, RECORD_KIND};
 use jepa_format::{Block, BlockHeader, EncodedBlock};
 use jepa_storage::{Storage, Writer};
 use jepa_types::error::IoContext;
-use jepa_types::io::{Clock, Env, File, OpenMode};
+use jepa_types::io::{Env, File, OpenMode};
 use jepa_types::limits::MAX_BLOCKS_PER_COMMIT;
 use jepa_types::{
     BlockAddr, BlockCipher, BlockReader, BlockRef, Error, EventLog, Lsn, Result, ShardId, StepData,
@@ -141,7 +142,7 @@ pub(crate) struct Db {
 
     created_us: i64,
     db_id: [u8; 16],
-    clock: Arc<dyn Clock>,
+    pub(crate) env: Env,
     /// A trava do banco: vale enquanto o arquivo estiver aberto.
     _lock: Box<dyn File>,
 }
@@ -170,7 +171,7 @@ impl Engine {
     pub fn open(env: Env, dir: &Path, options: Options) -> Result<(Self, OpenReport)> {
         env.create_dir(dir)
             .ctx(|| format!("criar {}", dir.display()))?;
-        let trava = dir.join("LOCK");
+        let trava = dir.join(LOCK);
         let what = || format!("travar {}", trava.display());
         let guard = env.fs.open(&trava, OpenMode::Create).ctx(what)?;
         if !guard.try_lock().ctx(what)? {
@@ -180,19 +181,15 @@ impl Engine {
             )));
         }
 
-        let log_dir = dir.join("log");
+        let log_dir = dir.join(LOG);
         let (id, created) = Identity::open(&env, dir, &log_dir)?;
-        let (keys, keys_report) = KeyStore::open(
-            env.clone(),
-            &dir.join("chaves"),
-            id.db_id,
-            options.master_key,
-        )?;
+        let (keys, keys_report) =
+            KeyStore::open(env.clone(), &dir.join(KEYS), id.db_id, options.master_key)?;
         let (log, log_report) = Log::open(env.clone(), &log_dir, id.db_id, options.log)?;
 
         let checkpoints = Checkpoints::open(
             env.clone(),
-            &dir.join("catalogo"),
+            &dir.join(CATALOG),
             id.db_id,
             options.checkpoints_kept,
         )?;
@@ -215,7 +212,7 @@ impl Engine {
             }
         }
 
-        let storage = Storage::open(env.clone(), &dir.join("shards"), options.storage)?;
+        let storage = Storage::open(env.clone(), &dir.join(SHARDS), options.storage)?;
         let recovery = storage.recover(snapshot.blocks().map(|b| b.block))?;
         let writer = storage.writer()?;
 
@@ -249,7 +246,7 @@ impl Engine {
             broken: OnceLock::new(),
             created_us: id.created_us,
             db_id: id.db_id,
-            clock: env.clock.clone(),
+            env,
             _lock: guard,
         });
         let worker = options.background.then(|| {
@@ -336,7 +333,7 @@ impl Engine {
                 _ => d.push(Event::TrajectoryErased {
                     trajectory,
                     actor: actor.clone(),
-                    at_us: self.db.clock.wall_us(),
+                    at_us: self.db.env.clock.wall_us(),
                 }),
             })?;
         // Da primeira vez já foi; aqui é para quem repete.
@@ -370,6 +367,18 @@ impl Engine {
     /// Gravação e leitura continuam enquanto isto roda, e não esperam por ele.
     pub fn compact(&self, min_dead: f64) -> Result<crate::Compacted> {
         crate::compact::run(&self.db, min_dead)
+    }
+
+    /// Copia o banco inteiro para `to`, uma pasta que não existe ou está vazia, com
+    /// tudo o que estava confirmado perto do fim da cópia. Gravação e leitura continuam.
+    ///
+    /// **Restaurar é abrir a cópia.** Se uma queda interrompe a cópia, a pasta se recusa
+    /// a abrir, e copiar de novo para ela recomeça do zero. As chaves vão junto: com
+    /// chave mestra, a cópia também precisa dela; sem ela, quem tem a cópia lê tudo.
+    ///
+    /// O que for apagado depois continua na cópia: apagar de verdade inclui as cópias.
+    pub fn backup(&self, to: &Path) -> Result<crate::Backup> {
+        crate::backup::run(&self.db, to)
     }
 
     /// Confere tudo: o log inteiro, o catálogo contra o log, cada bloco e cada
@@ -427,6 +436,13 @@ impl BlockReader for Engine {
 }
 
 impl Db {
+    pub(crate) fn identity(&self) -> Identity {
+        Identity {
+            db_id: self.db_id,
+            created_us: self.created_us,
+        }
+    }
+
     pub(crate) fn published(&self) -> Arc<Snapshot> {
         self.published
             .read()

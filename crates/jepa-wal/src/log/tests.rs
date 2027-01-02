@@ -14,6 +14,8 @@ struct Plan {
     fail_set_len: AtomicBool,
     fail_rename: AtomicBool,
     syncs: AtomicU64,
+    /// Um disco que demora, como os de verdade.
+    slow_sync: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -79,6 +81,9 @@ impl File for BadFile {
         self.1.syncs.fetch_add(1, SeqCst);
         if self.1.fail_sync.swap(false, SeqCst) {
             return Err(io::Error::other("defeito no disco"));
+        }
+        if self.1.slow_sync.load(SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         self.0.sync()
     }
@@ -407,6 +412,7 @@ fn um_fsync_serve_a_varios() {
         segment_max_bytes: 20_000,
     };
     let (log, _) = Log::open(env, d.path(), ID, opts).unwrap();
+    plan.slow_sync.store(true, SeqCst);
     let antes = plan.syncs.load(SeqCst);
     std::thread::scope(|s| {
         for t in 0..16u8 {
@@ -439,5 +445,48 @@ fn log_sumido_ou_de_outro_banco() {
     assert!(e.to_string().contains("outro banco"));
     std::fs::remove_file(seg(d.path(), 1)).unwrap();
     let e = open(d.path(), 1 << 20).unwrap_err();
-    assert!(e.to_string().contains("sumiram"), "{e}");
+    assert!(e.to_string().contains("há 0 segmentos"), "{e}");
+}
+
+/// O último segmento tem o que foi confirmado por último, e nenhum cabeçalho
+/// depois dele o denuncia. Quem sabe que ele existiu é a marca.
+#[test]
+fn ultimo_segmento_sumido_e_recusado() {
+    for registros in 1..=12 {
+        let d = tempfile::tempdir().unwrap();
+        let (log, _) = open(d.path(), 300).unwrap();
+        for _ in 0..registros {
+            put(&log, 0, &[7; 60]);
+        }
+        let ultimo = log.verify().unwrap().segments;
+        drop(log);
+        std::fs::remove_file(seg(d.path(), ultimo)).unwrap();
+        let e = open(d.path(), 300).map(|(l, _)| l.head()).unwrap_err();
+        assert_eq!(e.code(), "JEPA_E_CORRUPT");
+    }
+}
+
+/// Um registro do segmento aberto trocado, com o CRC refeito, enquanto o banco
+/// está no ar: não há segmento seguinte para desmentir, mas há a corrente que o
+/// banco tem na memória.
+#[test]
+fn registro_trocado_no_segmento_aberto_e_visto() {
+    let d = tempfile::tempdir().unwrap();
+    let (log, _) = open(d.path(), 1 << 20).unwrap();
+    for _ in 0..3 {
+        put(&log, 1, b"aprovado: nao");
+    }
+    log.verify().unwrap();
+    let p = seg(d.path(), 1);
+    let mut b = std::fs::read(&p).unwrap();
+    let q = frame::decode(&b[segment::HEADER..]).unwrap();
+    let falso = frame::encode(q.lsn, q.durable, q.hlc, q.kind, b"aprovado: sim");
+    b[segment::HEADER..segment::HEADER + falso.len()].copy_from_slice(&falso);
+    std::fs::write(&p, &b).unwrap();
+    let e = log.verify().unwrap_err();
+    assert!(e.to_string().contains("trocado"), "{e}");
+    // A cópia de segurança não leva a troca adiante.
+    let copia = tempfile::tempdir().unwrap();
+    let e = log.copy_to(copia.path(), Lsn(3)).unwrap_err();
+    assert!(e.to_string().contains("trocado"), "{e}");
 }

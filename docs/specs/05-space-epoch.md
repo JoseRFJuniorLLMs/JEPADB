@@ -68,13 +68,13 @@ pub enum Dtype { Bf16, F16, F32 }
 pub enum Metric { Cosine, L2 }
 ```
 
-O número da época é dado pelo catálogo. A identidade é o *hash* de tudo o que define o espaço; registrar de novo o mesmo devolve a mesma época, com qualquer nome. A licença não muda a identidade: os mesmos pesos com outra licença são `JEPA_E_CONFLICT`, para alguém olhar.
+O número da época é dado pelo catálogo. A identidade é o *hash* de tudo o que define o espaço; registrar de novo o mesmo devolve a mesma época, com qualquer nome. A licença não muda a identidade: os mesmos pesos com outra licença, ou com outra permissão de perda, são `JEPA_E_CONFLICT`, para alguém olhar.
 
 Estados da época: `registered` → `active` → `retired`. Ela vira `active` quando passa pelo conjunto de referência, **papel por papel** ([SPEC-006](06-collapse-watchdog.md)): o papel que ninguém conferiu não recebe escrita. Aposentada continua legível, e não recebe escrita.
 
 ### Encoder que continua treinando
 
-Num robô com o *encoder* quase congelado, cada versão publicada é uma época. A troca não para a gravação: o cliente abre a trilha da época nova, e ela continua do passo em que a outra parou. Cada trecho diz de que época, papel e conjunto de modelos veio. Uma janela de treino não cruza a troca; quem precisa do trecho antigo no espaço novo o recodifica.
+Num robô com o *encoder* quase congelado, cada versão publicada é uma época. A troca não para a gravação: o cliente abre a trilha da época nova, e ela continua do passo em que a outra parou. Cada trecho diz de que época, papel e conjunto de modelos veio. Uma janela de treino não cruza a troca; quem precisa do trecho antigo no espaço novo o recodifica **antes** da troca: uma trilha só cresce para a frente, e depois dela o começo não entra mais (o catálogo recusa e diz).
 
 Ao abrir a trilha, o cliente manda o *hash* dos pesos que está usando. Se não for o da época, recebe `JEPA_E_SPACE_MISMATCH` antes de gravar um vetor.
 

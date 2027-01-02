@@ -76,7 +76,7 @@ print(t.trajectory, t.confirmed)             # the number of the last trajectory
 ```
 
 - **`key` goes into the log. Use a code, never a person's name.**
-- Steps are encrypted, with one key per trajectory, unless you declare `without_people=True`.
+- Steps are encrypted, with one key per trajectory, unless you declare `without_people=True`. That belongs to the source: declare it always the same way.
 - `ts` takes the capture time in microseconds. Without it, the client uses the clock.
 - `proprio` takes the robot's own state, such as its joints.
 
@@ -203,11 +203,19 @@ Use the same option in every command on that folder. The Python client does not 
 ```bash
 jepadb status robots/          # what is in it
 jepadb verify robots/          # reads everything and compares; changes nothing
-cp -a robots/ backup/          # a backup is a copy of the folder
-jepadb verify backup/
+jepadb backup robots/ copy/    # a whole database in a new folder, while it records
+jepadb verify copy/
 ```
 
-`verify` exits with 0 when everything is right, 1 when it found damage, and 2 when it could not check. It also works with the server running, and so does `status`. **Copy the folder only with the server stopped**: a copy made while it writes may mix two moments.
+`verify` exits with 0 when everything is right, 1 when it found damage, and 2 when it could not check. It also works with the server running, and so does `status`.
+
+`backup` works with the server running, which goes on recording, or stopped, and then it changes nothing in the original folder. The copy holds everything confirmed when it started, and usually more. **To restore, open the copy**: `jepadb serve copy/`, or move it to where the original was.
+
+- A copy that was interrupted refuses to open. Run the same command again.
+- It exits with 1 if it found blocks that were already damaged. They go as they are, and the answer lists them.
+- The copy has the keys inside. Without a master key, whoever gets the copy reads everything.
+- **What you erase later stays in older copies.** Erase it there too, or make new ones.
+- Do not use `cp` while the server runs: it may mix two moments.
 
 ## Errors
 

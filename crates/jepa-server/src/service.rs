@@ -200,6 +200,10 @@ impl JepaFlight {
                 let _: api::Empty = order(body)?;
                 self.run(|db| db.verify().map(|r| verify_json(&r))).await
             }
+            "backup" => {
+                let o = order(body)?;
+                self.run(move |db| db.backup(&o)).await
+            }
             other => Err(status(&Error::Unsupported(format!(
                 "ordem {other}; as que existem são {}",
                 ACTIONS.map(|a| a.0).join(", ")
@@ -448,7 +452,7 @@ impl JepaFlight {
 }
 
 /// As ordens do `DoAction`, e o que cada uma faz.
-const ACTIONS: [(&str, &str); 9] = [
+const ACTIONS: [(&str, &str); 10] = [
     (
         "register_epoch",
         "Registra a época pelo hash dos pesos, ou acha a que já existe",
@@ -481,6 +485,10 @@ const ACTIONS: [(&str, &str); 9] = [
     (
         "verify",
         "Confere log, catálogo e todos os blocos, sem mudar nada",
+    ),
+    (
+        "backup",
+        "Copia o banco inteiro para uma pasta desta máquina, sem parar quem grava",
     ),
 ];
 

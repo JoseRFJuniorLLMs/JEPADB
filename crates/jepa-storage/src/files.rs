@@ -234,22 +234,30 @@ impl Inner {
         Ok(f)
     }
 
+    /// Guarda o arquivo aberto, e solta os menos usados se passou do teto.
     pub fn remember(&self, shard: ShardId, f: Arc<dyn File>) {
+        // Soltos só depois da tranca, como em [`Self::forget`].
+        let mut soltos = Vec::new();
         let mut o = lock(&self.open);
         o.clock += 1;
         let agora = o.clock;
-        o.files.insert(shard, (f, agora));
+        soltos.extend(o.files.insert(shard, (f, agora)));
         while o.files.len() > self.opts.max_open_files.max(1) {
             let velho = o.files.iter().min_by_key(|(_, (_, uso))| *uso);
             let Some(velho) = velho.map(|(s, _)| *s) else {
                 break;
             };
-            o.files.remove(&velho);
+            soltos.extend(o.files.remove(&velho));
         }
+        drop(o);
     }
 
+    /// Larga o arquivo de um shard que saiu da pasta. É ao fechar o último punho que o
+    /// sistema devolve o espaço, e com um giga isso leva 0,2 s: ninguém pode esperar
+    /// por isso para abrir ou criar outro arquivo.
     pub fn forget(&self, shard: ShardId) {
-        lock(&self.open).files.remove(&shard);
+        let solto = lock(&self.open).files.remove(&shard);
+        drop(solto);
     }
 
     /// Lê `part`, contada do começo do bloco. Confere que o arquivo tem o bloco

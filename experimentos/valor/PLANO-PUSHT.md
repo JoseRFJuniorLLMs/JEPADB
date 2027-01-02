@@ -2,7 +2,24 @@
 
 Escrito em 01/01/2027, 23:55 UTC, **antes** de ter os dados na máquina e de rodar qualquer coisa com eles. Depois do resultado nada daqui muda: o que mudar vai em "Desvios", com a hora e o motivo.
 
-**Estado: rodando desde 02/01/2027, 05:19 UTC.** O dono liberou o endereço às 01:05 UTC. O conjunto foi baixado uma vez, sem conta, às 01:07 UTC. O programa está pronto e ensaiado do começo ao fim com dados de mentira:
+**Estado: não terminou. Parado em 02/01/2027, 10:37 UTC, a pedido do dono, para fechar a versão 0.1.0.** Nenhum braço foi comparado, então não há resultado, nem a favor nem contra. O conjunto foi baixado uma vez, sem conta, às 01:07 UTC, conferido e preparado. Os cinco *encoders* pararam em 2.250 de 4.000 passos, com o andamento guardado.
+
+**Para continuar**, com os quadros e o andamento na pasta (`quadros.npz` e `latentes/andamento0.npz` a `andamento4.npz`), um processo por parte:
+
+```
+for p in 0 1 2 3 4; do
+  XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1" OMP_NUM_THREADS=1 \
+    nohup python3 pusht.py encoder quadros.npz --saida latentes --partes $p > enc$p.log 2>&1 &
+done; wait
+python3 pusht.py validar quadros.npz latentes      # condições 1 e 2, antes de olhar qualquer braço
+python3 pusht.py piloto latentes --saida resultados/pusht-piloto.jsonl
+python3 pusht.py rodar latentes --saida resultados/pusht.jsonl
+python3 pusht.py relatar resultados/pusht.jsonl
+```
+
+Em 4 núcleos, faltam perto de 20 minutos de *encoder* e, por conta e sem medir, umas 3 horas do resto. Todo passo continua de onde parou. Sem a pasta, `preparar` refaz os quadros a partir do conjunto, na versão anotada abaixo.
+
+O programa está pronto e ensaiado do começo ao fim com dados de mentira:
 
 ```
 python3 teste_pusht.py

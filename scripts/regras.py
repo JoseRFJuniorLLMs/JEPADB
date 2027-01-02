@@ -61,6 +61,26 @@ def aceita(expr):
     return bool(fichas) and ou()
 
 
+def citados_em(texto):
+    """Os requisitos que os nomes dos testes citam. Um teste pode citar mais de uma spec:
+    jepa_0006_r9_jepa_0007_r13_..."""
+    return [f"JEPA-{spec}-R{r}"
+            for nome in re.findall(r"(?:fn|def) (\w*jepa_\d{4}_r\d+\w*)", texto)
+            for spec, rs in re.findall(r"jepa_(\d{4})((?:_r\d+)+)", nome)
+            for r in re.findall(r"\d+", rs)]
+
+
+def julgar(citados, specs):
+    """(erros, avisos): o teste que cita requisito que não existe."""
+    erros, avisos = [], []
+    for r in sorted(set(citados) - specs):
+        # Spec ainda sem nenhum requisito numerado: o teste chegou antes do texto.
+        # Do primeiro requisito em diante, citar um que falta volta a ser erro.
+        escrita = any(x.startswith(r[:10]) for x in specs)
+        (erros if escrita else avisos).append(f"{citados[r]}: cita {r}, que não existe nas specs")
+    return erros, avisos
+
+
 def main():
     erros = []
     meta = json.loads(subprocess.run(
@@ -83,7 +103,7 @@ def main():
     for f in sorted((RAIZ / "docs/specs").glob("*.md")):
         specs |= set(re.findall(r"\*\*(JEPA-\d{4}-R\d+)\*\*", f.read_text("utf-8")))
     citados = {}
-    fontes = [f for pasta in ("crates", "python") for ext in ("rs", "py")
+    fontes = [f for pasta in ("crates", "python", "experimentos", "scripts") for ext in ("rs", "py")
               for f in (RAIZ / pasta).rglob(f"*.{ext}")]
     for crate in sorted((RAIZ / "crates").iterdir()):
         dela = [f for f in fontes if crate in f.parents and f.suffix == ".rs"]
@@ -93,17 +113,10 @@ def main():
         texto = f.read_text("utf-8")
         if f.suffix == ".rs" and re.search(r"\bunsafe\s*(\{|fn|impl|trait)", texto):
             erros.append(f"{f.relative_to(RAIZ)}: unsafe")
-        # Um teste pode citar mais de uma spec: jepa_0006_r9_jepa_0007_r13_...
-        for nome in re.findall(r"(?:fn|def) (\w*jepa_\d{4}_r\d+\w*)", texto):
-            for spec, rs in re.findall(r"jepa_(\d{4})((?:_r\d+)+)", nome):
-                for r in re.findall(r"\d+", rs):
-                    citados.setdefault(f"JEPA-{spec}-R{r}", f.relative_to(RAIZ))
-    avisos = []
-    for r in sorted(set(citados) - specs):
-        # Spec ainda sem nenhum requisito numerado: o teste chegou antes do texto.
-        # Do primeiro requisito em diante, citar um que falta volta a ser erro.
-        escrita = any(x.startswith(r[:10]) for x in specs)
-        (erros if escrita else avisos).append(f"{citados[r]}: cita {r}, que não existe nas specs")
+        for r in citados_em(texto):
+            citados.setdefault(r, f.relative_to(RAIZ))
+    mais, avisos = julgar(citados, specs)
+    erros += mais
 
     print(f"{len(meta['packages']) - len(nossas)} dependências, "
           f"{len(citados)} de {len(specs)} requisitos com teste")

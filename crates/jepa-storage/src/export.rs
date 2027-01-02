@@ -146,9 +146,9 @@ impl Export {
             of.insert(b.addr.offset, b);
         }
         self.add(keep.values().flat_map(|m| m.values().copied()))?;
-        self.out
-            .damaged
-            .retain(|(b, _)| keep.get(&b.addr.shard).and_then(|m| m.get(&b.addr.offset)) == Some(b));
+        self.out.damaged.retain(|(b, _)| {
+            keep.get(&b.addr.shard).and_then(|m| m.get(&b.addr.offset)) == Some(b)
+        });
 
         let what = || format!("terminar a cópia em {}", self.dir.display());
         for (shard, done) in &self.done {
@@ -159,7 +159,10 @@ impl Export {
             };
             let to = self.open(*shard, OpenMode::ReadWrite)?;
             // Apagado ou mudado de lugar durante a cópia: não fica nela.
-            for b in done.values().filter(|b| live.get(&b.addr.offset) != Some(b)) {
+            for b in done
+                .values()
+                .filter(|b| live.get(&b.addr.offset) != Some(b))
+            {
                 let zeros = vec![0; b.addr.len as usize];
                 to.write_all_at(b.addr.offset, &zeros).ctx(what)?;
             }

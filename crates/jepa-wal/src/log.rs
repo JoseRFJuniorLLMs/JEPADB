@@ -456,7 +456,10 @@ impl Log {
         let what = || format!("copiar o log para {}", dir.display());
         self.env.create_dir(dir).ctx(what)?;
         if !list(&self.env, dir, &self.db_id)?.is_empty() {
-            return Err(Error::Conflict(format!("já há um log em {}", dir.display())));
+            return Err(Error::Conflict(format!(
+                "já há um log em {}",
+                dir.display()
+            )));
         }
         let (segments, len, ..) = self.view();
         // O primeiro segmento vai sempre: um log vazio também é um log.
@@ -474,14 +477,18 @@ impl Log {
                 )));
             }
             let seen = scan(&bytes, &s.header, &s.path, |_, _| Ok(()))?;
+            let next = segments.get(i + 1).map(|s| s.header.first_lsn);
+            let last = upto.0.min(next.map_or(upto.0, |n| n - 1));
+            if seen.next <= last {
+                return Err(Error::Corrupt(format!(
+                    "{}: falta o registro {}",
+                    s.path.display(),
+                    seen.next
+                )));
+            }
             // O registro depois do último fica de fora, e com ele todos os outros.
             let after = (upto.0 + 1 - s.header.first_lsn) as usize;
             let cut = seen.offsets.get(after).map_or(seen.at, |o| *o as usize);
-            if seen.next <= upto.0.min(s.header.first_lsn + seen.offsets.len() as u64)
-                || cut > bytes.len()
-            {
-                return Err(Error::Corrupt(format!("{}: falta registro", s.path.display())));
-            }
             let path = dir.join(segment::file_name(s.header.number));
             self.env.publish(&path, &bytes[..cut]).ctx(what)?;
             end = Point {

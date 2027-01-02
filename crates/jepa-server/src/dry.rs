@@ -1,5 +1,6 @@
-//! Abrir sem mudar nada. As escritas ficam na memória, por cima dos arquivos de
-//! verdade, e somem no fim.
+//! Abrir sem mudar nada. As escritas na pasta do banco ficam na memória, por cima dos
+//! arquivos de verdade, e somem no fim. Fora dela o disco é o de verdade: é para onde
+//! vai a cópia de um banco que não pode ser tocado.
 //!
 //! Abrir um banco depois de uma queda conserta coisas: corta a escrita que não
 //! terminou, acaba uma exclusão interrompida. Quem só quer conferir não pode mudar
@@ -12,11 +13,12 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// A mesma máquina, com o disco em modo de ensaio.
-pub fn dry_run(env: &Env) -> Env {
+/// A mesma máquina, com a pasta `dir` em modo de ensaio.
+pub fn dry_run(env: &Env, dir: &Path) -> Env {
     Env {
         fs: Arc::new(DryFs {
             base: env.fs.clone(),
+            dir: dir.to_owned(),
             over: Mutex::default(),
         }),
         ..env.clone()
@@ -26,6 +28,8 @@ pub fn dry_run(env: &Env) -> Env {
 #[derive(Debug)]
 struct DryFs {
     base: Arc<dyn Fs>,
+    /// Só aqui dentro é ensaio.
+    dir: PathBuf,
     /// O que mudou: um arquivo, ou `None` se foi apagado.
     over: Mutex<Over>,
 }
@@ -57,6 +61,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl DryFs {
+    fn real(&self, path: &Path) -> bool {
+        !path.starts_with(&self.dir)
+    }
+
     fn node(&self, path: &Path) -> io::Result<Option<Arc<Node>>> {
         let mut over = lock(&self.over);
         if let Some(found) = over.files.get(path) {
@@ -83,6 +91,9 @@ impl DryFs {
 
 impl Fs for DryFs {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn File>> {
+        if self.real(path) {
+            return self.base.open(path, mode);
+        }
         let node = match (self.node(path)?, mode) {
             (Some(_), OpenMode::CreateNew) => return Err(ErrorKind::AlreadyExists.into()),
             (Some(n), _) => n,
@@ -105,6 +116,9 @@ impl Fs for DryFs {
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        if self.real(path) {
+            return self.base.create_dir_all(path);
+        }
         if !self.base.exists(path)? {
             lock(&self.over).dirs.push(path.to_owned());
         }
@@ -112,6 +126,9 @@ impl Fs for DryFs {
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        if self.real(path) {
+            return self.base.read_dir(path);
+        }
         let over = lock(&self.over);
         let mut all = match self.base.read_dir(path) {
             Ok(v) => v,
@@ -141,6 +158,9 @@ impl Fs for DryFs {
     }
 
     fn exists(&self, path: &Path) -> io::Result<bool> {
+        if self.real(path) {
+            return self.base.exists(path);
+        }
         let over = lock(&self.over);
         match over.files.get(path) {
             Some(n) => Ok(n.is_some()),
@@ -149,6 +169,12 @@ impl Fs for DryFs {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        match (self.real(from), self.real(to)) {
+            (true, true) => return self.base.rename(from, to),
+            (false, false) => {}
+            // Sairia do ensaio, ou entraria nele, e ninguém faz isso.
+            _ => return Err(ErrorKind::Unsupported.into()),
+        }
         let node = self.node(from)?.ok_or(ErrorKind::NotFound)?;
         let mut over = lock(&self.over);
         over.files.insert(from.to_owned(), None);
@@ -157,12 +183,18 @@ impl Fs for DryFs {
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
+        if self.real(path) {
+            return self.base.remove_file(path);
+        }
         self.node(path)?.ok_or(ErrorKind::NotFound)?;
         lock(&self.over).files.insert(path.to_owned(), None);
         Ok(())
     }
 
-    fn sync_dir(&self, _: &Path) -> io::Result<()> {
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        if self.real(path) {
+            return self.base.sync_dir(path);
+        }
         Ok(())
     }
 }
@@ -284,7 +316,7 @@ mod tests {
                 }
             }
             let before: Vec<_> = names.iter().map(|n| below.disk.peek(n)).collect();
-            let (a, b) = (real.env(), dry_run(&below.env()));
+            let (a, b) = (real.env(), dry_run(&below.env(), dir));
             let (a, b) = (&*a.fs, &*b.fs);
             let same = |x: io::Result<Vec<u8>>, y: io::Result<Vec<u8>>, what: &str| match (x, y) {
                 (Ok(x), Ok(y)) => assert_eq!(x, y, "semente {seed}: {what}"),

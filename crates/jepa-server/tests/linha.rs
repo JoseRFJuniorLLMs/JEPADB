@@ -132,6 +132,64 @@ fn sobe_responde_cai_e_confere() {
     assert_eq!(ran(&["verify", d]).0, 0);
 }
 
+/// Copiar com o servidor no ar e sem ele, e pôr a cópia no lugar.
+#[test]
+fn jepa_0009_r15_copia_e_volta() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |n: &str| tmp.path().join(n).to_str().unwrap().to_owned();
+    let (dir, d) = (tmp.path().join("dados"), at("dados"));
+    let (code, text) = ran(&["backup", &d, &at("nada")]);
+    assert!(code == 2 && text.contains("não há banco"), "{text}");
+    assert!(!dir.exists() && !tmp.path().join("nada").exists());
+    fill(&dir);
+
+    // No ar. O caminho se entende a partir de onde a pessoa está, e não do servidor.
+    let mut s = serve(&dir);
+    let o = jepadb(&["backup", &d, "no ar", "--json"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v["blocks"].as_u64() > Some(1) && v["damaged"] == serde_json::json!([]));
+    let (code, text) = ran(&["backup", &d, &at("no ar")]);
+    assert!(code == 2 && text.contains("já há um banco"), "{text}");
+    s.0.kill().unwrap();
+    s.0.wait().unwrap();
+
+    // Parado: a pasta copiada não muda um byte.
+    let before = files(&dir);
+    let (code, text) = ran(&["backup", &d, &at("parado")]);
+    assert!(code == 0 && text.contains("cópia pronta em"), "{text}");
+    assert!(files(&dir) == before, "a cópia mudou o banco");
+    assert_eq!(ran(&["backup", &d, &at("dados/dentro")]).0, 2);
+    assert!(files(&dir) == before);
+
+    // O banco se perde, e a cópia ocupa o lugar dele.
+    std::fs::remove_dir_all(&dir).unwrap();
+    for n in ["no ar", "parado"] {
+        let (code, text) = ran(&["verify", &at(n)]);
+        assert!(code == 0 && text.contains("80 passos"), "{text}");
+        let _s = serve(&tmp.path().join(n));
+        let (code, text) = ran(&["status", &at(n)]);
+        assert!(code == 0 && text.contains("80 passos"), "{text}");
+    }
+
+    // Uma que parou no meio se recusa, e diz o que fazer.
+    std::fs::remove_file(tmp.path().join("parado/JEPADB")).unwrap();
+    std::fs::write(tmp.path().join("parado/COPIA-INCOMPLETA"), b"").unwrap();
+    for c in ["verify", "status", "serve"] {
+        let (code, text) = ran(&[c, &at("parado")]);
+        assert!(
+            code == 2 && text.contains("não terminou: faça outra"),
+            "{text}"
+        );
+    }
+    assert_eq!(ran(&["backup", &at("no ar"), &at("parado")]).0, 0);
+    assert_eq!(ran(&["verify", &at("parado")]).0, 0);
+}
+
 /// Apagar pela linha de comando, com o servidor no ar e sem ele.
 #[test]
 fn apaga_uma_trajetoria() {
@@ -354,6 +412,8 @@ fn linha_de_comando_errada_diz_o_que_falta() {
     for (args, says) in [
         (&["verify"][..], "falta a pasta"),
         (&["verify", "a", "b"], "sobrou b"),
+        (&["backup", "a"], "falta a pasta da cópia"),
+        (&["backup", "a", "b", "c"], "sobrou c"),
         (&["serve", "a", "--listen"], "pede um valor"),
         (&["serve", "a", "--listen", "aqui"], "127.0.0.1:7432"),
         (

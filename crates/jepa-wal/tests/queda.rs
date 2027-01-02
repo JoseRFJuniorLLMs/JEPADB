@@ -178,7 +178,8 @@ fn queda_em_cada_operacao_das_chaves() {
             let ids: Vec<_> = (1..=3).map(|i| TrajectoryId(lote * 3 + i)).collect();
             if k.create(&ids).is_ok() {
                 for t in ids {
-                    let mut v = t.0.to_le_bytes().to_vec();
+                    // O texto e o lugar da etiqueta.
+                    let mut v = [&t.0.to_le_bytes()[..], &[0; 16]].concat();
                     if let Ok(c) = k.cipher(t) {
                         c.seal(&[0; 12], b"", &mut v).unwrap();
                         f.criadas.push((t.0, v));
@@ -211,7 +212,7 @@ fn queda_em_cada_operacao_das_chaves() {
                 Ok(()) if f.destruidas.contains(t) => {
                     return Err(format!("a chave {t} foi destruída e voltou"))
                 }
-                Ok(()) if v == t.to_le_bytes() => {}
+                Ok(()) if v[..8] == t.to_le_bytes() => {}
                 Err(e) if f.destruidas.contains(t) && e.code() == "JEPA_E_SHREDDED" => {}
                 r => return Err(format!("a chave {t} se perdeu: {r:?}")),
             }

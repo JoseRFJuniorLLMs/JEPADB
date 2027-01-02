@@ -117,7 +117,7 @@ O MVP são as fases 0 a 3.
 | Política de segurança | [SECURITY.md](../../SECURITY.md) |
 | Instalação limpa | O pacote é instalado, usado, derrubado, conferido e removido em três sistemas sem Rust, e com o `pyarrow` e o `numpy` mais velhos que o cliente aceita (`pacote/testar.py`) |
 
-As notas estão em [0.1.0](../lancamentos/0.1.0.md), como rascunho. Publicar depende do dono.
+As notas estão em [0.1.0](../lancamentos/0.1.0.md), como rascunho. Publicar depende do dono. Com o sim dele, são dois passos: tirar a linha "Draft" das notas e criar a etiqueta `v0.1.0`. O GitHub repete tudo desta tabela naquele *commit* e só então abre a página com os arquivos (`pacote.yml`, tarefa `lancar`). O PyPI fica para depois: pede uma conta, que só o dono pode abrir. Os nomes `jepadb` e `jepadb-server` estavam livres lá em 02/01/2027.
 
 ## Requisitos
 

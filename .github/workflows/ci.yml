@@ -59,4 +59,4 @@ jobs:
       - run: python -m pip install --no-deps ./python
       - run: python -m pytest python -ra
       # Os programas do experimento de valor, com dado inventado. O `av` abre vídeo.
-      - run: python -m pytest experimentos/valor/teste_experimento.py experimentos/valor/teste_pusht.py scripts/teste_regras.py
+      - run: python -m pytest experimentos/valor/teste_experimento.py experimentos/valor/teste_pusht.py scripts/teste_regras.py pacote/teste_notas.py

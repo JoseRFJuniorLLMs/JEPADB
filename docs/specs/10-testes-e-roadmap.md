@@ -101,6 +101,24 @@ A exclusão pode ser antecipada para antes da fase 3: **é obrigatória antes do
 
 O MVP são as fases 0 a 3.
 
+**Fase 3, critério de saída cumprido em 02/01/2027:** pelo banco, o experimento deu o mesmo erro que por arquivo, com diferença de -0,07 % (-0,19 a +0,04), e nenhum bit saiu diferente ([resultado](../../experimentos/valor/RESULTADO-BANCO.md)).
+
+### O *gate* de release, na versão 0.1.0
+
+| Exigência | Como está |
+|---|---|
+| Recuperação automática | Queda simulada em toda operação de disco, e `kill -9`, a cada envio ao GitHub |
+| Formatos documentados | [SPEC-003](03-modelo-de-dados-e-formato.md) e [SPEC-008](08-durabilidade-e-recuperacao.md) |
+| Migração e compatibilidade | **Parcial.** Arquivo de outra versão é recusado com erro claro. Não há migração, e as notas da versão dizem isso |
+| *Fuzz* dos *parsers* críticos | Blocos (`malformado.rs`), arquivos de blocos (`estragos.rs`), registros do log, e as mensagens que chegam pela rede (`jepa-server/tests/malformado.rs`) |
+| Medidas que se repetem | Saída e comando em [contas](contas/) e em `experimentos/` |
+| SBOM | Vai dentro do pacote, com as licenças de terceiros (`pacote/montar.py`) |
+| Auditoria de dependências | `cargo audit` a cada mudança do `Cargo.lock` e uma vez por semana (`pacote.yml`) |
+| Política de segurança | [SECURITY.md](../../SECURITY.md) |
+| Instalação limpa | O pacote é instalado, usado, derrubado, conferido e removido em três sistemas sem Rust (`pacote/testar.py`) |
+
+As notas estão em [0.1.0](../lancamentos/0.1.0.md), como rascunho. Publicar depende do dono.
+
 ## Requisitos
 
 - **JEPA-0010-R1** Nenhuma fase de 4 a 6 DEVE começar sem a decisão da fase 0 registrada em [DECISOES](../DECISOES.md).

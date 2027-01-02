@@ -78,5 +78,5 @@ Quando:  2027-01-02, mesma máquina; cliente e servidor nela, por TCP, sem TLS. 
    1 achado e o passo seguinte, com patches   1ª vez   p50   29.82 ms   a pior   46.75 ms   1 linhas, 1.1 MB
    1 achado e o passo seguinte, com patches   de novo  p50   28.92 ms   a pior   32.45 ms   1 linhas, 1.1 MB
 
-Antes do conserto de 2027-01-02, toda resposta do servidor esperava mais 40 ms: as duas
-primeiras linhas davam 44 ms. O TCP juntava pacotes pequenos.
+Antes do conserto de 2027-01-02, a resposta esperava mais 40 ms: as duas primeiras
+linhas em claro davam 44 ms. O TCP segurava o último pacote, e isso vale para toda ordem.

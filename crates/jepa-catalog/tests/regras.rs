@@ -356,7 +356,12 @@ fn apagar_uma_trajetoria_leva_tudo_dela() {
     let (a, b) = (w.trajectory(s, "a"), w.trajectory(s, "b"));
     w.commit(e, a, 0, 4).unwrap();
     w.commit(e, b, 0, 4).unwrap();
-    w.apply(Event::TrajectoryErased { trajectory: a }).unwrap();
+    w.apply(Event::TrajectoryErased {
+        trajectory: a,
+        actor: Actor::Person("Ana".into()),
+        at_us: 0,
+    })
+    .unwrap();
     assert!(w.snap.blocks().all(|x| x.block.trajectory == b));
     assert_eq!(w.snap.segments(e, Role::Shared).count(), 1);
     assert_eq!(w.snap.trajectory(a).unwrap().spec.key, "");

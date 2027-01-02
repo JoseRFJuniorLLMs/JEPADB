@@ -23,6 +23,7 @@ futures = { version = "0.3", default-features = false }
 jepa-catalog.workspace = true
 jepa-engine.workspace = true
 jepa-format.workspace = true
+jepa-index-vector.workspace = true
 jepa-ingest.workspace = true
 jepa-replay.workspace = true
 jepa-types.workspace = true

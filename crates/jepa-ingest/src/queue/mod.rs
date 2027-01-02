@@ -253,6 +253,17 @@ impl Ingest {
         }
     }
 
+    /// Uma trajetória foi apagada: solta o que havia dela na fila e a chave. Quem
+    /// ainda a grava recebe `JEPA_E_SHREDDED`.
+    pub fn forget(&self, trajectory: TrajectoryId) {
+        let why = Error::Shredded(trajectory);
+        for lane in locked(&self.lanes).iter() {
+            if lane.track.trajectory == trajectory {
+                self.undo(&mut lane.lock(), &why, 0);
+            }
+        }
+    }
+
     /// Para de aceitar e confirma o que já foi aceito.
     pub fn close(&self) {
         let closed = Error::ReadOnly("a entrada foi fechada".into());
@@ -395,11 +406,7 @@ impl Ingest {
     fn seal(&self, lane: &Arc<Lane>, st: &mut LaneState) {
         let Some(open) = st.open.take() else { return };
         let steps = open.builder.spec().first_step..open.builder.next_step() as u32;
-        let block = match &lane.cipher {
-            None => open.builder.finish(),
-            Some(c) => open.builder.finish_sealed(&**c, &*self.env.entropy),
-        };
-        match block {
+        match lane.finish(st, open.builder, &*self.env.entropy) {
             Ok(block) => {
                 let mut ready = locked(&self.ready);
                 ready.push_back(Ready {

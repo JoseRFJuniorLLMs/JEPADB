@@ -31,7 +31,7 @@ impl ReplayTable {
             if tracks.last() != Some(&v.track) {
                 tracks.push(v.track);
             }
-            push_segment(snapshot, space, &v, &mut segments);
+            push_segment(snapshot, space, &policy, &v, &mut segments);
         }
         let Some(key) = signals else {
             return Self::build(space, snapshot.lsn(), policy, &segments, None, anchors);
@@ -76,7 +76,7 @@ impl ReplayTable {
     pub fn revoked(&self, now: &Snapshot) -> Vec<(TrajectoryId, Range<u32>)> {
         let mut good = now
             .segments(self.space().epoch, self.space().role)
-            .filter(|v| v.segment.health.is_eligible())
+            .filter(|v| self.policy().admits(v.segment.health))
             .map(|v| (v.track.trajectory, v.segment.first..v.segment.end))
             .peekable();
         let mut out: Vec<(TrajectoryId, Range<u32>)> = Vec::new();
@@ -109,7 +109,7 @@ impl ReplayTable {
                 trajectory,
             };
             for v in now.segments_in(track, first..end) {
-                if v.segment.first > at || !v.segment.health.is_eligible() {
+                if v.segment.first > at || !self.policy().admits(v.segment.health) {
                     return false;
                 }
                 at = v.segment.end;
@@ -230,7 +230,13 @@ fn read_annotations(
 
 /// Um segmento do catálogo vira um pedaço por bloco, porque é o bloco que sabe em
 /// que commit os passos entraram.
-fn push_segment(s: &Snapshot, space: SpaceKey, v: &SegmentView<'_>, out: &mut Vec<SegmentInput>) {
+fn push_segment(
+    s: &Snapshot,
+    space: SpaceKey,
+    policy: &ReplayPolicy,
+    v: &SegmentView<'_>,
+    out: &mut Vec<SegmentInput>,
+) {
     let steps = v.segment.first..v.segment.end;
     let mut piece = |steps: Range<u32>, born_lsn: Lsn, missing_steps: Vec<u32>| {
         out.push(SegmentInput {
@@ -240,13 +246,13 @@ fn push_segment(s: &Snapshot, space: SpaceKey, v: &SegmentView<'_>, out: &mut Ve
             first_step: steps.start,
             step_count: steps.end - steps.start,
             born_lsn,
-            eligible: v.segment.health.is_eligible(),
+            eligible: policy.admits(v.segment.health),
             imagined: v.trajectory.is_imagined(),
             has_media: v.trajectory.spec.media.is_some(),
             missing_steps,
         });
     };
-    if !v.segment.health.is_eligible() {
+    if !policy.admits(v.segment.health) {
         return piece(steps, v.segment.first_lsn, Vec::new());
     }
     let gaps = s.gaps_in(v.track, steps.clone());

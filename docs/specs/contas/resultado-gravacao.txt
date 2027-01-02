@@ -1,0 +1,42 @@
+Gravar pela rede, do primeiro passo mandado à trajetória fechada no disco.
+
+Antes:    cba7032, com espera fixa de 50 ms para juntar blocos em um commit
+Depois:   espera só com outro bloco se enchendo; abrir a trajetória em um registro
+          do log, e não dois; conferência de NaN e infinito mais rápida; lugar
+          guardado de uma vez para os passos que chegaram
+Comando:  cargo run --release -p jepa-server --example medir_gravacao -- /pasta/no/disco
+Quando:   2027-01-02
+Máquina:  virtual, 4 núcleos Intel Xeon a 2,1 GHz, 15 GB, ext4 em disco virtual.
+          Cliente e servidor no mesmo processo, por TCP local.
+
+Trajetórias por segundo: mediana de três execuções, antes e depois alternados, e as
+três. Pequena: 200 passos de 4,6 kB, 0,9 MB. Grande: 100 passos de 197 kB, 19,7 MB.
+
+                                        antes                     depois
+pequena, 1 de cada vez            17,3 (17,5 17,3 17,2)     137 (137 139 136)
+pequena, 8 de cada vez             121 (121 121 117)        383 (399 382 383)
+pequena, 32 de cada vez            325 (320 326 325)        462 (462 468 420)
+pequena cifrada, 1 de cada vez    16,9 (16,9 17,0 16,9)    95,5 (94,0 95,5 95,6)
+pequena cifrada, 8 de cada vez     119 (120 119 119)        301 (262 322 301)
+grande, 1 de cada vez             10,9 (11,1 10,9 10,9)    15,2 (15,2 15,6 14,8)
+grande, 8 de cada vez             23,4 (23,4 23,3 25,7)    33,9 (29,8 33,9 35,9)
+grande cifrada, 1 de cada vez      7,2 (7,2 7,2 6,3)       10,9 (11,6 10,9 10,9)
+grande cifrada, 8 de cada vez     23,5 (23,5 23,8 22,7)    26,0 (24,0 26,0 27,3)
+
+O chão, no mesmo disco: um arquivo por trajetória, com `fsync` antes do próximo,
+sem conferir nada: 974 por segundo nas pequenas, e 62 nas grandes (medianas de seis).
+
+Em MB/s, as grandes vão de 214 para 298 com um gravador, e de 461 para 666 com oito.
+
+Onde iam os 59 ms de uma trajetória pequena, uma de cada vez: 50 de espera por
+companhia, 3,4 de `fsync` e 5 de rede e conta. Nas grandes o que resta é conta, e
+não disco: o BLAKE3 passa três vezes por cada byte (o que identifica o passo
+reenviado, o do passo reconstruído e o do bloco), além do crc32c e da média.
+
+O que se tentou e não ficou:
+- espera zero sempre: empata com um gravador, e perde um pouco com oito. Ao vivo ela
+  responde antes: com 20 robôs por um minuto (programa `referencia`, uma execução de
+  cada), a resposta mediana é de 105 ms com zero, e de 146 ms com os 50 de hoje; 99 %
+  em até 209 e 268 ms. Quem precisar disso põe `ingest.commit_interval_ms` em 0;
+- receber uma mensagem enquanto se confere a anterior: 3 %, dentro da variação;
+- quadro de HTTP/2 de 1 MB no lugar de 16 kB: 3 %, dentro da variação.

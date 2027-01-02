@@ -90,6 +90,15 @@ struct State {
     hlc: u64,
 }
 
+/// O que existia em um instante.
+struct View {
+    segments: Vec<Segment>,
+    /// Bytes do segmento aberto.
+    len: u64,
+    head: u64,
+    chain: Chain,
+}
+
 /// Quem espera pelo disco.
 #[derive(Debug, Default)]
 struct Sync {
@@ -261,15 +270,18 @@ impl Log {
         let mark::Reading { point, incomplete } = mark::read(&env, dir)?;
         // Sem marca nenhuma também não se sabe, a não ser em um log que nasce agora.
         let unproven = incomplete || point.is_none() && !segments.is_empty();
+        // O segmento já estava no disco quando a marca passou a falar dele.
+        let marcado = point.map_or(0, |p| p.segment);
+        if marcado > segments.len() as u64 {
+            return Err(Error::Corrupt(format!(
+                "{}: há {} segmentos do log, e o {marcado} já tinha registro confirmado",
+                dir.display(),
+                segments.len()
+            )));
+        }
         let mut mark = Mark::open(&env, dir)?;
 
         if segments.is_empty() {
-            if point.is_some_and(|p| p.segment > 0) {
-                return Err(Error::Corrupt(format!(
-                    "{}: os segmentos do log sumiram",
-                    dir.display()
-                )));
-            }
             let header = SegmentHeader {
                 db_id,
                 number: 1,
@@ -391,24 +403,20 @@ impl Log {
 
     /// Confere todos os registros e a corrente inteira, sem escrever nada.
     pub fn verify(&self) -> Result<LogReport> {
-        let (segments, len, head, chain) = self.view();
+        let v = self.view();
         let mut report = LogReport {
-            segments: segments.len() as u64,
+            segments: v.segments.len() as u64,
             records: 0,
             bytes: 0,
-            head: Lsn(head),
-            chain,
+            head: Lsn(v.head),
+            chain: v.chain,
         };
-        self.walk(&segments, len, 0..segments.len(), 0, |_, _| {
+        self.walk(&v, 0..v.segments.len(), 0, |_, _| {
             report.records += 1;
             Ok(())
         })?;
-        report.bytes = segments
-            .iter()
-            .skip(1)
-            .map(|s| s.header.prev_len)
-            .sum::<u64>()
-            + len;
+        let fechados = v.segments.iter().skip(1).map(|s| s.header.prev_len);
+        report.bytes = fechados.sum::<u64>() + v.len;
         Ok(report)
     }
 
@@ -418,24 +426,24 @@ impl Log {
         if lsn == Lsn::ZERO {
             return Ok(first_chain(&self.db_id));
         }
-        let (segments, len, head, chain) = self.view();
-        if lsn.0 == head {
-            return Ok(chain);
+        let v = self.view();
+        if lsn.0 == v.head {
+            return Ok(v.chain);
         }
-        if lsn.0 > head {
+        if lsn.0 > v.head {
             return Err(Error::Stale {
-                at: Lsn(head),
+                at: Lsn(v.head),
                 wanted: lsn,
             });
         }
-        let i = segments.partition_point(|s| s.header.first_lsn <= lsn.0);
-        if let Some(s) = segments.get(i) {
+        let i = v.segments.partition_point(|s| s.header.first_lsn <= lsn.0);
+        if let Some(s) = v.segments.get(i) {
             if s.header.first_lsn == lsn.0 + 1 {
                 return Ok(s.header.chain);
             }
         }
         let mut achada = None;
-        self.walk(&segments, len, i - 1..i, lsn.0, |r, c| {
+        self.walk(&v, i - 1..i, lsn.0, |r, c| {
             if r.lsn == lsn {
                 achada = Some(*c);
             }
@@ -444,30 +452,95 @@ impl Log {
         achada.ok_or_else(|| Error::Corrupt(format!("o registro {lsn} sumiu do log")))
     }
 
+    /// Copia para `dir`, que não pode ter log, tudo até `upto`, que tem de estar
+    /// confirmado. São os mesmos bytes, conferidos na leitura, e por isso a mesma
+    /// corrente: a cópia é prova de que é a mesma história.
+    pub fn copy_to(&self, dir: &Path, upto: Lsn) -> Result<()> {
+        if upto > self.durable() {
+            return Err(Error::Invalid(format!(
+                "copiar o log até o registro {upto}, que ainda não está confirmado"
+            )));
+        }
+        let what = || format!("copiar o log para {}", dir.display());
+        self.env.create_dir(dir).ctx(what)?;
+        if !list(&self.env, dir, &self.db_id)?.is_empty() {
+            return Err(Error::Conflict(format!(
+                "já há um log em {}",
+                dir.display()
+            )));
+        }
+        let v = self.view();
+        // O primeiro segmento vai sempre: um log vazio também é um log.
+        let n = v
+            .segments
+            .partition_point(|s| s.header.first_lsn <= upto.0)
+            .max(1);
+        let mut end = Point::default();
+        for (i, s) in v.segments[..n].iter().enumerate() {
+            let seguinte = v.segments.get(i + 1).map(|s| s.header);
+            let len = seguinte.map_or(v.len, |h| h.prev_len);
+            let bytes = load(&self.env, &s.path, Some(len))?;
+            if SegmentHeader::decode(&bytes, &s.path)? != s.header {
+                return Err(Error::Corrupt(format!(
+                    "{}: o cabeçalho mudou desde que o banco abriu",
+                    s.path.display()
+                )));
+            }
+            let seen = scan(&bytes, &s.header, &s.path, |_, _| Ok(()))?;
+            let last = upto.0.min(seguinte.map_or(upto.0, |h| h.first_lsn - 1));
+            if seen.next <= last {
+                return Err(Error::Corrupt(format!(
+                    "{}: falta o registro {}",
+                    s.path.display(),
+                    seen.next
+                )));
+            }
+            if seen.chain != seguinte.map_or(v.chain, |h| h.chain) {
+                return Err(Error::Corrupt(format!(
+                    "{}: algum registro foi trocado desde que foi gravado",
+                    s.path.display()
+                )));
+            }
+            // O registro depois do último fica de fora, e com ele todos os outros.
+            let after = (upto.0 + 1 - s.header.first_lsn) as usize;
+            let cut = seen.offsets.get(after).map_or(seen.at, |o| *o as usize);
+            let path = dir.join(segment::file_name(s.header.number));
+            self.env.publish(&path, &bytes[..cut]).ctx(what)?;
+            end = Point {
+                segment: s.header.number,
+                bytes: cut as u64,
+            };
+        }
+        Mark::open(&self.env, dir)?.advance(end)
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// O que existe agora: segmentos, bytes do aberto, último LSN e corrente.
-    fn view(&self) -> (Vec<Segment>, u64, u64, Chain) {
+    fn view(&self) -> View {
         let st = lock(&self.state);
-        (st.segments.clone(), st.len, st.next - 1, st.chain)
+        View {
+            segments: st.segments.clone(),
+            len: st.len,
+            head: st.next - 1,
+            chain: st.chain,
+        }
     }
 
-    /// Lê os segmentos `quais` de `segments`, que são todos, conferindo cada um
-    /// contra o seguinte. Entrega os registros a partir de `from`.
+    /// Lê os segmentos `quais`, conferindo cada um contra o seguinte, e o aberto
+    /// contra o que está na memória. Entrega os registros a partir de `from`.
     fn walk(
         &self,
-        segments: &[Segment],
-        open_len: u64,
+        v: &View,
         quais: std::ops::Range<usize>,
         from: u64,
         mut f: impl FnMut(LogRecord<'_>, &Chain) -> Result<()>,
     ) -> Result<()> {
         for i in quais {
-            let s = &segments[i];
-            let seguinte = segments.get(i + 1);
-            let len = seguinte.map_or(open_len, |n| n.header.prev_len);
+            let s = &v.segments[i];
+            let seguinte = v.segments.get(i + 1);
+            let len = seguinte.map_or(v.len, |n| n.header.prev_len);
             let bytes = load(&self.env, &s.path, Some(len))?;
             // O cabeçalho que está no arquivo, e não o que se leu ao abrir.
             if SegmentHeader::decode(&bytes, &s.path)? != s.header {
@@ -488,6 +561,12 @@ impl Log {
                     s.path.display(),
                     fim.at,
                     fim.next
+                )));
+            }
+            if seguinte.is_none() && fim.chain != v.chain {
+                return Err(Error::Corrupt(format!(
+                    "{}: algum registro foi trocado desde que foi gravado",
+                    s.path.display()
                 )));
             }
             if let Some(n) = seguinte {
@@ -739,23 +818,22 @@ impl EventLog for Log {
     }
 
     fn read_from(&self, from: Lsn, f: &mut dyn FnMut(LogRecord<'_>) -> Result<()>) -> Result<()> {
-        let (segments, len, head, _) = self.view();
-        if from.0 > head {
+        let v = self.view();
+        if from.0 > v.head {
             return Ok(());
         }
-        let i = segments
-            .partition_point(|s| s.header.first_lsn <= from.0)
-            .max(1);
-        self.walk(&segments, len, i - 1..segments.len(), from.0, |r, _| f(r))
+        let i = v.segments.partition_point(|s| s.header.first_lsn <= from.0);
+        let i = i.max(1) - 1;
+        self.walk(&v, i..v.segments.len(), from.0, |r, _| f(r))
     }
 
     fn read_one(&self, lsn: Lsn) -> Result<(u16, Vec<u8>)> {
         let (path, at) = match self.offset(lsn)? {
             Some(x) => x,
             None => {
-                let (segments, len, ..) = self.view();
-                let i = segments.partition_point(|s| s.header.first_lsn <= lsn.0);
-                self.walk(&segments, len, i - 1..i, u64::MAX, |_, _| Ok(()))?;
+                let v = self.view();
+                let i = v.segments.partition_point(|s| s.header.first_lsn <= lsn.0);
+                self.walk(&v, i - 1..i, u64::MAX, |_, _| Ok(()))?;
                 self.offset(lsn)?
                     .ok_or_else(|| Error::Corrupt(format!("o registro {lsn} sumiu do log")))?
             }

@@ -35,20 +35,38 @@ pub fn push_f32(out: &mut Vec<u8>, v: &[f32], dtype: Dtype, what: &str) -> Resul
 
 /// A posição do primeiro NaN ou infinito.
 pub fn first_non_finite(b: &[u8], dtype: Dtype) -> Option<usize> {
-    // Nos três tipos, o expoente todo em um é NaN ou infinito, e ele está nos 16
-    // bits mais altos.
-    let (alto, mask): (usize, u16) = match dtype {
-        Dtype::Bf16 => (0, 0x7f80),
-        Dtype::F16 => (0, 0x7c00),
-        Dtype::F32 => (2, 0x7f80),
+    // Nos três tipos, o expoente todo em um é NaN ou infinito. Somar um ao expoente
+    // sozinho só chega ao bit do sinal nesse caso.
+    let (mask, one) = match dtype {
+        Dtype::Bf16 => (0x7f80, 0x0080),
+        Dtype::F16 => (0x7c00, 0x0400),
+        Dtype::F32 => {
+            let bad = |c: &[u8; 4]| (u32::from_le_bytes(*c) & 0x7f80_0000) + 0x0080_0000;
+            let (v, _) = b.as_chunks();
+            return first_with_sign(
+                v,
+                |c| bad(c) >> 31 != 0,
+                |v| v.iter().fold(0, |a, c| a | bad(c)) >> 31 != 0,
+            );
+        }
     };
-    let ruim = |c: &[u8]| u16::from_le_bytes([c[alto], c[alto + 1]]) & mask == mask;
-    // Primeiro sem desvio, que o compilador vetoriza; a posição só se precisar.
-    let n = dtype.size();
-    b.chunks_exact(n)
-        .fold(false, |a, c| a | ruim(c))
-        .then(|| b.chunks_exact(n).position(ruim))
-        .flatten()
+    let bad = |c: &[u8; 2]| (u16::from_le_bytes(*c) & mask) + one;
+    let (v, _) = b.as_chunks();
+    first_with_sign(
+        v,
+        |c| bad(c) >> 15 != 0,
+        |v| v.iter().fold(0, |a, c| a | bad(c)) >> 15 != 0,
+    )
+}
+
+/// Primeiro um pedaço inteiro, sem desvio, que o compilador vetoriza; a posição só
+/// se precisar.
+fn first_with_sign<T>(
+    v: &[T],
+    one: impl Fn(&T) -> bool,
+    any: impl Fn(&[T]) -> bool,
+) -> Option<usize> {
+    any(v).then(|| v.iter().position(one)).flatten()
 }
 
 pub fn check_finite(b: &[u8], dtype: Dtype, what: &str) -> Result<()> {
@@ -122,6 +140,33 @@ mod tests {
         assert!(ida(65_520.0, Dtype::F16).is_err());
         assert!(ida(f32::MAX, Dtype::Bf16).is_err());
         assert!(ida(f32::MAX, Dtype::F32).is_ok());
+    }
+
+    /// Em qualquer posição de uma lista comprida, com os dois sinais, e sem acusar o
+    /// maior número finito, que é o vizinho do infinito.
+    #[test]
+    fn jepa_0003_r7_acha_o_nao_finito_onde_ele_estiver() {
+        for d in Dtype::ALL {
+            let cases: [&[u8]; 4] = match d {
+                Dtype::F32 => [
+                    &[0xff, 0xff, 0x7f, 0x7f],
+                    &[0xff, 0xff, 0x7f, 0xff],
+                    &[0, 0, 0x80, 0xff],
+                    &[1, 0, 0x80, 0x7f],
+                ],
+                Dtype::F16 => [&[0xff, 0x7b], &[0xff, 0xfb], &[0, 0xfc], &[1, 0x7c]],
+                Dtype::Bf16 => [&[0x7f, 0x7f], &[0x7f, 0xff], &[0x80, 0xff], &[0x81, 0x7f]],
+            };
+            for n in [1, 7, 64, 100] {
+                let good = [cases[0], cases[1]].concat().repeat(n);
+                assert_eq!(first_non_finite(&good, *d), None, "{d}");
+                for (at, bad) in (0..2 * n).flat_map(|i| [(i, cases[2]), (i, cases[3])]) {
+                    let mut b = good.clone();
+                    b[at * bad.len()..][..bad.len()].copy_from_slice(bad);
+                    assert_eq!(first_non_finite(&b, *d), Some(at), "{d}");
+                }
+            }
+        }
     }
 
     /// Todo padrão de 16 bits finito volta igual, nos dois tipos, também em

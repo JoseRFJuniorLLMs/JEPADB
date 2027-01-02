@@ -25,11 +25,13 @@
 //!   arquivo cortado derruba o processo em vez de dar erro.
 
 mod check;
+mod export;
 mod files;
 mod recover;
 mod writer;
 
 pub use check::{Problem, ShardCheck};
+pub use export::{Export, Exported};
 pub use files::{ShardInfo, Storage};
 pub use jepa_types::{BlockAddr, BlockRef};
 pub use recover::{Collected, Garbage, Recovery};

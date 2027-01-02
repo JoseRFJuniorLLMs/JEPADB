@@ -3,8 +3,12 @@
 //! reabertura com e sem *checkpoint*.
 //!
 //! ```bash
-//! cargo run --release -p jepa-engine --example escala -- /pasta/no/disco 300000
+//! cargo run --release -p jepa-engine --example escala -- /pasta/no/disco 300000 [arquivos]
 //! ```
+//!
+//! `arquivos` reparte os blocos em tantos arquivos, no lugar de um a cada 1 GB. Com o
+//! bloco de referência, de 8 MB, um milhão deles são perto de 8.000 arquivos, e a
+//! abertura olha o fim de cada um.
 
 use jepa_catalog::{
     Actor, EpochCheck, Event, Metrics, Origin, Reasons, SourceSpec, TrajectorySpec,
@@ -16,7 +20,6 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 const TRAJETORIAS: u32 = 1000;
-const GRUPO: u32 = 250;
 
 fn memoria_mb() -> f64 {
     let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -30,9 +33,20 @@ fn memoria_mb() -> f64 {
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let falta = || Error::Invalid("uso: escala /pasta/no/disco blocos".into());
+    let falta = || Error::Invalid("uso: escala /pasta/no/disco blocos [arquivos]".into());
     let dir = PathBuf::from(args.next().ok_or_else(falta)?).join("escala");
     let blocos: u32 = args.next().and_then(|n| n.parse().ok()).ok_or_else(falta)?;
+    let files: Option<u64> = args.next().and_then(|n| n.parse().ok());
+    // Um grupo nunca se divide entre dois arquivos.
+    let group = files.map_or(250, |n| (blocos as u64).div_ceil(n).min(250) as u32);
+    let options = || {
+        let mut o = Options::default();
+        if let Some(n) = files {
+            // Um bloco daqui ocupa 4 KiB.
+            o.storage.shard_max_bytes = (blocos as u64 * 4096).div_ceil(n);
+        }
+        o
+    };
     let encoder = EncoderId {
         weights_sha256: [1; 32],
         license: "MIT".into(),
@@ -50,7 +64,7 @@ fn main() -> Result<()> {
         metric: Metric::Cosine,
         lossy_allowed: false,
     };
-    let (db, r) = Engine::open(Env::os(), &dir, Options::default())?;
+    let (db, r) = Engine::open(Env::os(), &dir, options())?;
     assert!(r.created, "{} já existe", dir.display());
     let (epoch, trilhas) = db.update(|d| {
         let epoch = d.epoch("medida", &space)?;
@@ -103,8 +117,8 @@ fn main() -> Result<()> {
     };
     let base = memoria_mb();
     let mut tempos = Vec::new();
-    for k in 0..blocos / GRUPO {
-        let grupo = (k * GRUPO..(k + 1) * GRUPO)
+    for k in 0..blocos / group {
+        let grupo = (k * group..(k + 1) * group)
             .map(bloco)
             .collect::<Result<Vec<_>>>()?;
         let t = Instant::now();
@@ -112,12 +126,12 @@ fn main() -> Result<()> {
             r?;
         }
         tempos.push(t.elapsed().as_secs_f64() * 1e3);
-        if (k + 1) % (blocos / GRUPO / 4) == 0 {
+        if (k + 1) % (blocos / group / 4) == 0 {
             let mut q = tempos.split_off(0);
             q.sort_unstable_by(f64::total_cmp);
             println!(
-                "{:>8} blocos: grupo de {GRUPO} p50 {:>6.2} ms  p99 {:>6.2} ms  máx {:>6.2} ms  memória {:>5.0} MB",
-                (k + 1) * GRUPO,
+                "{:>8} blocos: grupo de {group} p50 {:>6.2} ms  p99 {:>6.2} ms  máx {:>6.2} ms  memória {:>5.0} MB",
+                (k + 1) * group,
                 q[q.len() / 2],
                 q[q.len() * 99 / 100],
                 q[q.len() - 1],
@@ -125,6 +139,7 @@ fn main() -> Result<()> {
             );
         }
     }
+    println!("arquivos de blocos: {}", db.snapshot().shards().count());
     println!(
         "memória por bloco: {:.0} bytes",
         (memoria_mb() - base) * 1048576.0 / blocos as f64
@@ -137,7 +152,7 @@ fn main() -> Result<()> {
             db.checkpoint()?;
             Ok(t.elapsed().as_secs_f64() * 1e3)
         });
-        let (mut maior, mut i) = (0f64, blocos / GRUPO * GRUPO);
+        let (mut maior, mut i) = (0f64, blocos / group * group);
         while !h.is_finished() {
             let n = bloco(i)?;
             let t = Instant::now();
@@ -157,7 +172,7 @@ fn main() -> Result<()> {
         let _ = std::process::Command::new("sync").status();
         let frio = std::fs::write("/proc/sys/vm/drop_caches", "3").is_ok();
         let t = Instant::now();
-        let (db, r) = Engine::open(Env::os(), &dir, Options::default())?;
+        let (db, r) = Engine::open(Env::os(), &dir, options())?;
         println!(
             "abrir {como}, disco {}: {:.0} ms ({} registros reaplicados)",
             if frio { "frio" } else { "quente" },
@@ -171,7 +186,7 @@ fn main() -> Result<()> {
     let apagar = |p: PathBuf| std::fs::remove_dir_all(&p).map_err(|e| Error::io("apagar", &e));
     apagar(dir.join("catalogo"))?;
     reabre("só com o log")?;
-    let (db, _) = Engine::open(Env::os(), &dir, Options::default())?;
+    let (db, _) = Engine::open(Env::os(), &dir, options())?;
     let t = Instant::now();
     let v = db.verify()?;
     println!(

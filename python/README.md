@@ -99,4 +99,6 @@ pip install './python[test,torch]'
 cargo build -p jepa-server      # without it, only the tests against the stand-in server run
 python -m pytest python -k "not exemplo" &   # the two halves take about 25 s each,
 python -m pytest python -k exemplo; wait      # and can run at the same time
+JEPA_MODELO=50 python -m pytest python/tests/test_modelo.py   # random use, with kill -9, against a model
+JEPA_JUNTOS=60 python -m pytest python/tests/test_ao_mesmo_tempo.py   # ten clients at once, with kill -9
 ```

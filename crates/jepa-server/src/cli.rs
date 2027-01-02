@@ -1,6 +1,6 @@
-//! Linha de comando: `jepadb init`, `serve`, `verify`, `status`, `erase`.
+//! Linha de comando: `jepadb init`, `serve`, `verify`, `status`, `backup`, `erase`.
 
-use crate::api::{parse, API_VERSION};
+use crate::api::{backup_json, parse, API_VERSION};
 use crate::auth::{Auth, TOKEN_FILE};
 use crate::db::{Database, DbOptions};
 use crate::dry::dry_run;
@@ -35,6 +35,8 @@ jepadb: banco de estados latentes e trajetórias para modelos JEPA
   jepadb serve  PASTA             põe o banco no ar; cria se não existir
   jepadb verify PASTA             confere log, catálogo, blocos e chaves, sem mudar nada
   jepadb status PASTA             o que há no banco
+  jepadb backup PASTA DESTINO     copia o banco inteiro, no ar ou parado, para uma pasta
+                                  nova; para restaurar, abra a cópia
   jepadb erase  PASTA             apaga uma trajetória para sempre, com a chave dela
 
 Opções:
@@ -52,7 +54,11 @@ Para o erase:
   --with-imagined                 apaga também o que foi imaginado a partir dela
 
 O verify sai com 0 se está tudo certo, 1 se achou defeito e 2 se não conseguiu
-conferir.
+conferir. O backup, com 1 se copiou tudo mas havia bloco já estragado, e 2 se a cópia
+não ficou pronta.
+
+A cópia leva as chaves. Sem --master-key, quem tem a cópia lê tudo; com ela, a cópia
+precisa da mesma. E o que for apagado depois continua nas cópias já feitas.
 ";
 
 /// O que se pediu na linha de comando.
@@ -60,6 +66,8 @@ conferir.
 pub struct Args {
     pub command: String,
     pub dir: PathBuf,
+    /// Para onde vai a cópia do `backup`.
+    pub to: Option<PathBuf>,
     pub listen: Option<SocketAddr>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
@@ -119,11 +127,19 @@ impl Args {
         let mut words = words.into_iter();
         a.command = words.next().unwrap_or_else(|| "help".into());
         let no_dir = ["help", "version"].contains(&a.command.trim_start_matches('-'));
-        match (words.next(), words.next()) {
-            (Some(d), None) => a.dir = d.into(),
-            (None, _) if no_dir || ["-h", "-V"].contains(&a.command.as_str()) => {}
-            (None, _) => return Err(invalid(format!("{}: falta a pasta do banco", a.command))),
-            (_, Some(x)) => return Err(invalid(format!("sobrou {x} na linha de comando"))),
+        match words.next() {
+            Some(d) => a.dir = d.into(),
+            None if no_dir || ["-h", "-V"].contains(&a.command.as_str()) => {}
+            None => return Err(invalid(format!("{}: falta a pasta do banco", a.command))),
+        }
+        if a.command == "backup" {
+            a.to = words.next().map(PathBuf::from);
+            if a.to.is_none() {
+                return Err(invalid("backup: falta a pasta da cópia".into()));
+            }
+        }
+        if let Some(x) = words.next() {
+            return Err(invalid(format!("sobrou {x} na linha de comando")));
         }
         Ok(a)
     }
@@ -150,6 +166,7 @@ pub fn run(env: &Env, args: impl IntoIterator<Item = String>, out: &mut dyn Writ
         "serve" => serve_command(env, &a, out),
         "verify" => verify_command(env, &a, out),
         "status" => status_command(env, &a, out),
+        "backup" => backup_command(env, &a, out),
         "erase" => erase_command(env, &a, out),
         c => Err(Error::Invalid(format!(
             "comando desconhecido: {c}; veja jepadb --help"
@@ -341,7 +358,7 @@ fn open_dry(env: &Env, a: &Args) -> Result<(Engine, OpenReport)> {
         checkpoint_every: 0,
         ..a.engine(env)?
     };
-    let (db, report) = Engine::open(dry_run(env), &a.dir, options)?;
+    let (db, report) = Engine::open(dry_run(env, &a.dir), &a.dir, options)?;
     if report.created {
         return Err(no_bank(&a.dir));
     }
@@ -469,7 +486,7 @@ fn status_command(env: &Env, a: &Args, out: &mut dyn Write) -> Result<i32> {
                 checkpoint_every: 0,
                 ..a.engine(env)?
             };
-            Database::open(dry_run(env), &a.dir, engine, options)?
+            Database::open(dry_run(env, &a.dir), &a.dir, engine, options)?
                 .0
                 .status()
         }
@@ -508,6 +525,50 @@ fn status_command(env: &Env, a: &Args, out: &mut dyn Write) -> Result<i32> {
         t += &format!("  SÓ LEITURA: {why}\n");
     }
     print(out, t.trim_end()).map(|()| 0)
+}
+
+/// Copia o banco, pelo servidor se houver um no ar. Sem servidor, a pasta do banco não
+/// muda em nada: é o que se quer de um disco que está falhando.
+fn backup_command(env: &Env, a: &Args, out: &mut dyn Write) -> Result<i32> {
+    let whole = |p: &Path| std::path::absolute(p).ctx(|| format!("achar {}", p.display()));
+    let to = whole(a.to.as_deref().unwrap_or(Path::new("")))?;
+    let a = &Args {
+        dir: whole(&a.dir)?,
+        ..a.clone()
+    };
+    let (v, notes) = match open_dry(env, a) {
+        Ok((db, opened)) => {
+            let v = backup_json(&db.backup(&to)?);
+            let lost = problems_of(&opened);
+            (v, lost.iter().map(ToString::to_string).collect())
+        }
+        Err(Error::Locked(_)) => (ask(env, a, "backup", json!({"to": to}))?, Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let damaged = v["damaged"].as_array().map_or(0, Vec::len);
+    let code = i32::from(damaged > 0);
+    if a.json {
+        return print(out, &v.to_string()).map(|()| code);
+    }
+    let mut t = String::new();
+    for n in &notes {
+        t += &format!("aviso: {n}\n");
+    }
+    for b in v["damaged"].as_array().into_iter().flatten() {
+        t += &format!(
+            "JÁ ESTAVA ESTRAGADO, e está na cópia como está: {}\n",
+            b.as_str().unwrap_or_default()
+        );
+    }
+    t += &format!(
+        "cópia pronta em {}: tudo até o registro {}, com {} blocos e {:.1} MiB\npara conferir: jepadb verify {}",
+        to.display(),
+        v["lsn"],
+        v["blocks"],
+        v["bytes"].as_f64().unwrap_or_default() / (1 << 20) as f64,
+        to.display()
+    );
+    print(out, &t).map(|()| code)
 }
 
 /// Apaga uma trajetória, pelo servidor se houver um no ar.

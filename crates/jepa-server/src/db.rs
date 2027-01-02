@@ -263,7 +263,7 @@ impl Database {
     /// Abre a trajetória, ou acha a que já existe, e assume a escrita nela.
     pub fn open_trajectory(&self, o: &OpenTrajectory) -> Result<Value> {
         let (origin, media) = (o.origin()?, o.media()?);
-        let id = self.engine().update(|d| {
+        let writer = self.ingest.open(&mut |d| {
             let source = d.source(&SourceSpec {
                 name: o.source.clone(),
                 domain: o.domain.clone(),
@@ -276,8 +276,7 @@ impl Database {
                 media: media.clone(),
             })
         })?;
-        let writer = self.ingest.writer(id)?;
-        let token = writer.token();
+        let (id, token) = (writer.trajectory(), writer.token());
         lock(&self.writers).insert(id, writer);
         let s = self.engine().snapshot();
         // Quem retoma precisa saber até onde foi, em cada espaço.
@@ -995,6 +994,18 @@ impl Database {
 
     pub fn verify(&self) -> Result<VerifyReport> {
         self.engine().verify()
+    }
+
+    /// O caminho é desta máquina, e inteiro: a pasta onde o servidor foi ligado não diz
+    /// nada a quem pede de longe.
+    pub fn backup(&self, o: &api::Backup) -> Result<Value> {
+        if !o.to.is_absolute() {
+            return Err(Error::Invalid(format!(
+                "{}: a cópia pede o caminho inteiro, a começar da raiz",
+                o.to.display()
+            )));
+        }
+        Ok(api::backup_json(&self.engine().backup(&o.to)?))
     }
 
     pub fn status(&self) -> Value {

@@ -96,6 +96,7 @@ What each arrow carries, and what stays outside the database, is in [SPEC-000](d
 | Catalog: epochs, health, adapters | `jepa-catalog` | written and tested |
 | Block files | `jepa-storage` | written; tested with a crash at every disk operation |
 | Engine: joins everything in a single commit point, and verifies all of it | `jepa-engine` | written; tested with a crash at every disk operation and with `kill -9` |
+| Online backup, and restore by opening the copy | `jepa-engine` | written; tested with a crash at every disk operation |
 | Data ingestion and collapse watchdog | `jepa-ingest` | written and tested |
 | Exact search and replay | `jepa-index-vector`, `jepa-replay` | written, tested and served over the network; replay samples uniformly by default, and prioritized sampling is experimental |
 | All of it together, from recording to training batch | `jepa-testkit` | tested with a crash at every disk operation, and with [4 million steps](docs/specs/contas/resultado-carga.txt) |
@@ -114,6 +115,14 @@ python python/examples/video_to_training.py
 ```
 
 It invents a small video world, trains and freezes a tiny encoder, records what it saw, kills the server halfway through, goes on, checks that every step reads back the same, and trains a predictor with the batches the database delivers. **To use it with your own encoder, start with the [user guide](docs/guide.md)**: recording, training, searching, erasing, backups and errors, with every command tested.
+
+Three smaller ones need no PyTorch and take a few seconds each. Their data is made up, and each one checks its own answer:
+
+| Example | The question it answers |
+|---|---|
+| [`car.py`](python/examples/car.py) | Have I seen a scene like this, and what did the driver do next? |
+| [`farm.py`](python/examples/farm.py) | Which parts of my fields left the expected pattern in the last 3 weeks? |
+| [`factory.py`](python/examples/factory.py) | Out of everything the camera saw on this shift, what should I look at? |
 
 ```bash
 cargo test --workspace            # tests, with the simulated machine that fails on purpose

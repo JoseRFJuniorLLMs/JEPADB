@@ -69,7 +69,7 @@ Os 5 % e 10 % são escolha nossa, para o resultado compensar a complexidade. O d
 
 ### Resultado no conjunto sintético
 
-01/01/2027: **não passou.** C empatou com a uniforme: +0,0 % na principal (-0,2 % a +0,3 %) e +0,0 % nas difíceis (-0,3 % a +0,4 %), em 20 sementes. Gastar em treino uniforme a conta de reavaliar o acervo rendeu +3,8 %. Números, limites e comando em [experimentos/valor/RESULTADO.md](../../experimentos/valor/RESULTADO.md). O que fazer com isso, pela tabela acima, é decisão do dono.
+01/01/2027: **não passou.** C empatou com a uniforme: +0,0 % na principal (-0,2 % a +0,3 %) e +0,0 % nas difíceis (-0,3 % a +0,4 %), em 20 sementes. Gastar em treino uniforme a conta de reavaliar o acervo rendeu +3,8 %. Nos outros sete cenários, com dez sementes cada, C também não chegou à meta. Números, limites e comando em [experimentos/valor/RESULTADO.md](../../experimentos/valor/RESULTADO.md). O que fazer com isso, pela tabela acima, é decisão do dono.
 
 ### Conjuntos de dados
 

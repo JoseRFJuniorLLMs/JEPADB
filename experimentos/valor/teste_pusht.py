@@ -54,12 +54,13 @@ def test_programa_com_conjunto_de_mentira():
 
     assert set(parte[pil.teste]) == {1} and set(parte[pil.treino]) == {2, 3, 4}      # o piloto não vê o teste
 
-    # a sonda: R² 1 quando a resposta está no latente, perto de 0 quando não está
+    # a sonda: erra perto de zero quando a resposta está no latente, e não quando não está
     r = np.random.default_rng(0)
     z = r.normal(size=(4000, 4, 8)).astype(np.float32)
     teste = np.arange(4000) % 5 == 0
-    y = np.stack([z[:, 0, 0] + 2 * z[:, 3, 5], z[:, 1, 1]], 1)
-    assert p.sonda(z, y, teste) > 0.99 and abs(p.sonda(z, r.normal(size=(4000, 2)), teste)) < 0.1
+    y = 50 + 10 * np.stack([z[:, 0, 0] + 2 * z[:, 3, 5], z[:, 1, 1]], 1)
+    solto = 50 + 10 * r.normal(size=(4000, 2))
+    assert p.sonda(z, y, teste) < 0.5 and 10 < p.sonda(z, solto, teste) < 14
     print("programa do PushT certo")
 
 

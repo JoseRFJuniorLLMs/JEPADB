@@ -5,6 +5,7 @@ use crate::api::{self, parse};
 use crate::arrow::{batch_to_steps, list_len, step_schema_with, steps_to_batch, Shape};
 use crate::auth::Auth;
 use crate::db::{Database, Reading, Replaying};
+use crate::search::{Found, Search};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, UInt32Type, UInt64Type};
 use arrow_array::{Array, RecordBatch};
@@ -30,7 +31,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
-use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Identity, Server, ServerTlsConfig};
 use tonic::{Code, Request, Response, Status, Streaming};
 
@@ -179,6 +181,10 @@ impl JepaFlight {
             "close_trajectory" => {
                 let o = order(body)?;
                 self.run(move |db| db.close_trajectory(o)).await
+            }
+            "erase_trajectory" => {
+                let o = order(body)?;
+                self.run(move |db| db.erase_trajectory(&o)).await
             }
             "set_health" => {
                 let o = order(body)?;
@@ -388,20 +394,37 @@ impl JepaFlight {
         })
     }
 
+    /// Quantas linhas deste tamanho cabem em uma mensagem.
+    fn rows_per_message(&self, row: usize) -> Result<usize, Status> {
+        let max = self.options.max_message_bytes;
+        if row > max {
+            let e = Error::too_large("bytes em uma sequência de passos", row as u64, max as u64);
+            return Err(status(&e));
+        }
+        Ok(max / row)
+    }
+
+    fn send_found(
+        &self,
+        permit: OwnedSemaphorePermit,
+        mut r: Found,
+    ) -> Result<BoxStream<'static, Result<FlightData, Status>>, Status> {
+        let per_message = self.rows_per_message(r.schema.row_bytes())?;
+        let schema = r.schema.schema().clone();
+        Ok(self.send(permit, schema, move |db| {
+            let Some(rows) = db.next_found(&mut r, per_message)? else {
+                return Ok(None);
+            };
+            Ok(Some(vec![r.schema.batch(&rows)?]))
+        }))
+    }
+
     fn send_windows(
         &self,
         permit: OwnedSemaphorePermit,
         mut r: Replaying,
     ) -> Result<BoxStream<'static, Result<FlightData, Status>>, Status> {
-        let row = r.schema.row_bytes();
-        if row > self.options.max_message_bytes {
-            return Err(status(&Error::too_large(
-                "bytes em uma janela",
-                row as u64,
-                self.options.max_message_bytes as u64,
-            )));
-        }
-        let per_message = self.options.max_message_bytes / row;
+        let per_message = self.rows_per_message(r.schema.row_bytes())?;
         let schema = r.schema.schema().clone();
         Ok(self.send(permit, schema, move |db| {
             let Some(rows) = db.next_batch(&mut r)? else {
@@ -416,7 +439,7 @@ impl JepaFlight {
 }
 
 /// As ordens do `DoAction`, e o que cada uma faz.
-const ACTIONS: [(&str, &str); 8] = [
+const ACTIONS: [(&str, &str); 9] = [
     (
         "register_epoch",
         "Registra a época pelo hash dos pesos, ou acha a que já existe",
@@ -436,6 +459,10 @@ const ACTIONS: [(&str, &str); 8] = [
     (
         "close_trajectory",
         "Fecha a trajetória: não entram mais passos",
+    ),
+    (
+        "erase_trajectory",
+        "Apaga uma trajetória para sempre, com a chave dela",
     ),
     ("set_health", "Muda a saúde de um trecho à mão"),
     (
@@ -550,9 +577,14 @@ impl FlightService for JepaFlight {
                 let r = self.run(move |db| db.replay(&o)).await?;
                 self.send_windows(permit, r)?
             }
+            "search" => {
+                let o: Search = parse(&body).map_err(|e| status(&e))?;
+                let r = self.run(move |db| db.search(&o)).await?;
+                self.send_found(permit, r)?
+            }
             other => {
                 return Err(status(&Error::Unsupported(format!(
-                    "leitura {other}; as que existem são read, replay"
+                    "leitura {other}; as que existem são read, replay, search"
                 ))))
             }
         };
@@ -658,6 +690,13 @@ pub async fn bind(listen: SocketAddr, tls: Option<&Tls>) -> jepa_types::Result<T
         .map_err(|e| Error::io(format!("escutar em {listen}"), &e))
 }
 
+/// As conexões que chegam, sem juntar pacotes pequenos: com a junção, o fim de cada
+/// resposta espera 40 ms. O `Server::tcp_nodelay` não serve, porque só vale para a
+/// porta que ele mesmo abre.
+fn connections(listener: TcpListener) -> TcpIncoming {
+    TcpIncoming::from(listener).with_nodelay(Some(true))
+}
+
 /// Atende até `stop` terminar.
 pub async fn serve(
     listener: TcpListener,
@@ -674,7 +713,6 @@ pub async fn serve(
     let bad =
         |e: tonic::transport::Error| Error::io("servidor", &std::io::Error::other(error_chain(&e)));
     let mut server = Server::builder()
-        .tcp_nodelay(true)
         .http2_keepalive_interval(Some(Duration::from_secs(30)))
         .initial_stream_window_size(Some(8 << 20))
         .initial_connection_window_size(Some(32 << 20));
@@ -686,7 +724,7 @@ pub async fn serve(
     }
     server
         .add_service(service)
-        .serve_with_incoming_shutdown(TcpListenerStream::new(listener), stop)
+        .serve_with_incoming_shutdown(connections(listener), stop)
         .await
         .map_err(bad)
 }
@@ -700,4 +738,19 @@ fn error_chain(e: &dyn std::error::Error) -> String {
         next = e.source();
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Medido: 44 ms por resposta quando o TCP segura o último pacote.
+    #[tokio::test]
+    async fn a_resposta_nao_espera_para_sair() {
+        let listener = bind("127.0.0.1:0".parse().unwrap(), None).await.unwrap();
+        let to = listener.local_addr().unwrap();
+        let _client = tokio::net::TcpStream::connect(to).await.unwrap();
+        let accepted = connections(listener).next().await.unwrap().unwrap();
+        assert!(accepted.nodelay().unwrap());
+    }
 }

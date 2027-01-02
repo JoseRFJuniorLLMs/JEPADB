@@ -132,6 +132,54 @@ fn sobe_responde_cai_e_confere() {
     assert_eq!(ran(&["verify", d]).0, 0);
 }
 
+/// Apagar pela linha de comando, com o servidor no ar e sem ele.
+#[test]
+fn apaga_uma_trajetoria() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("dados");
+    let d = dir.to_str().unwrap();
+    let ana = ["--person", "Ana"];
+    let erase = |more: &[&str]| ran(&[&["erase", d], more].concat());
+    assert_eq!(erase(&[&["--trajectory", "1"][..], &ana].concat()).0, 2);
+    assert!(!dir.exists(), "apagar criou um banco");
+    fill(&dir);
+
+    let (code, text) = erase(&["--trajectory", "1"]);
+    assert!(code == 2 && text.contains("--person"), "{text}");
+    let (code, text) = erase(&[&["--trajectory", "9"][..], &ana].concat());
+    assert!(code == 2 && text.contains("JEPA_E_NOT_FOUND"), "{text}");
+
+    // Sem servidor.
+    let by_name = ["--source", "camera-1", "--key", "t1"];
+    let (code, text) = erase(&[&by_name[..], &ana].concat());
+    assert!(
+        code == 0 && text.contains("apagada para sempre: trajetória 2"),
+        "{text}"
+    );
+    let status = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
+    let v = status(&ran(&["status", d, "--json"]).1);
+    assert_eq!(
+        (v["trajectories"].as_u64(), v["steps"].as_u64()),
+        (Some(1), Some(40))
+    );
+
+    // Com ele no ar, quem apaga é ele.
+    let mut s = serve(&dir);
+    let (code, text) = erase(&[&["--trajectory=1", "--json"][..], &ana].concat());
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(status(&text)["erased"], serde_json::json!([1]));
+    let v = status(&ran(&["status", d, "--json"]).1);
+    assert_eq!(
+        (v["trajectories"].as_u64(), v["steps"].as_u64()),
+        (Some(0), Some(0))
+    );
+    assert_eq!(v["compaction"]["error"], Value::Null);
+    s.0.kill().unwrap();
+    s.0.wait().unwrap();
+    assert_eq!(ran(&["verify", d]).0, 0);
+}
+
 /// Fora da própria máquina, com certificado: sobe, responde a quem confia nele, e
 /// não a quem não confia.
 #[test]

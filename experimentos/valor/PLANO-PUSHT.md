@@ -2,7 +2,17 @@
 
 Escrito em 01/01/2027, 23:55 UTC, **antes** de ter os dados na máquina e de rodar qualquer coisa com eles. Depois do resultado nada daqui muda: o que mudar vai em "Desvios", com a hora e o motivo.
 
-**Estado: parado.** O endereço do conjunto, `huggingface.co`, é recusado pela rede da máquina em que rodamos. Não procuramos cópia nem espelho.
+**Estado: parado.** O endereço do conjunto, `huggingface.co`, é recusado pela rede da máquina em que rodamos. Não procuramos cópia nem espelho. O programa está pronto e ensaiado do começo ao fim com dados de mentira:
+
+```
+python3 teste_pusht.py
+python3 pusht.py preparar PASTA --saida quadros.npz
+python3 pusht.py encoder quadros.npz --saida latentes/
+python3 pusht.py validar quadros.npz latentes/
+python3 pusht.py piloto latentes/ --saida resultados/pusht-piloto.jsonl
+python3 pusht.py rodar latentes/ --saida resultados/pusht.jsonl
+python3 pusht.py relatar resultados/pusht.jsonl
+```
 
 ## Por que um segundo conjunto
 
@@ -20,9 +30,9 @@ No [primeiro experimento](RESULTADO.md) o mundo era inventado por nós, e escolh
 
 ## Tarefa
 
-Prever o latente do próximo quadro a partir do latente de agora, do anterior e da ação, com *encoder* congelado.
+Prever o latente do próximo quadro a partir do latente de agora e da ação, com *encoder* congelado.
 
-**Encoder.** Nosso e pequeno, treinado do zero só com os quadros de **treino** de cada divisão, e congelado antes da comparação. Quadro de 96 × 96 em 6 × 6 *patches*, 32 números cada. Treino no estilo JEPA: prever os *patches* escondidos a partir dos visíveis, com alvo por média móvel e um termo de variância contra colapso. Assim não dependemos do peso de ninguém. Se um *encoder* público de licença permissiva puder ser baixado, ele entra como **segunda** rodada, relatada à parte, e não troca esta.
+**Encoder.** Nosso e pequeno, treinado do zero só com os quadros de **treino** de cada divisão, e congelado antes da comparação. Quadro de 96 × 96 em 6 × 6 *patches*, 32 números cada. Treino no estilo JEPA: a partir de metade dos *patches* do quadro de agora e da ação, prever o latente do quadro seguinte, com alvo por média móvel e termos de variância e covariância contra colapso. Assim não dependemos do peso de ninguém. Se um *encoder* público de licença permissiva puder ser baixado, ele entra como **segunda** rodada, relatada à parte, e não troca esta.
 
 **Preditor.** O mesmo do primeiro experimento: três redes pequenas, perda L1, Adam, lote de 64, taxa que cai até zero. A discordância entre as três é a incerteza.
 
@@ -50,7 +60,7 @@ As mesmas: erro relativo em 1, 4 e 8 passos em toda a parte de teste, com média
 
 ## Piloto
 
-Só na primeira parte, com as sementes 9001 a 9003, que não entram no resultado:
+Só na primeira divisão, com as sementes 9001 a 9003, que não entram no resultado. Ele não olha o teste: separa a segunda parte do treino e escolhe por ela:
 
 - a taxa de aprendizado e o número de passadas pelo acervo, escolhidos pelo erro de **A**;
 - ω e β de C, entre os mesmos seis pares do primeiro plano, escolhidos pelo erro de **C**.
@@ -78,4 +88,7 @@ A decisão é do dono.
 
 ## Desvios
 
-Nenhum até agora.
+- **02/01/2027, 00:01 UTC, ainda sem os dados.** Três mudanças feitas ao escrever o programa (`pusht.py`), com um conjunto falso nosso (`pusht_falso.py`):
+  - O preditor usa só o quadro de agora, e não também o anterior, para ser o mesmo programa do primeiro experimento.
+  - O *encoder* aprende prevendo o quadro **seguinte**, e não o pedaço escondido do mesmo quadro. Onde o empurrador está num pedaço escondido não se adivinha, e o *encoder* aprenderia a ignorá-lo.
+  - O piloto escolhia pelo erro na parte de teste da primeira divisão, que também entra no resultado. Agora escolhe por uma parte separada do treino.

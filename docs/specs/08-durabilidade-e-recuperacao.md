@@ -132,6 +132,34 @@ Cada vaga de 96 bytes leva a trajetória, o estado, a chave (cifrada com a chave
 
 A chave mestra fica **fora** da pasta do banco. Uma cópia da pasta sem ela não abre nenhum bloco cifrado. Uma cópia antiga da pasta **com** ela ainda traz as chaves que foram destruídas depois: apagar de verdade inclui as cópias ([D6](../DECISOES.md#d6-dado-pessoal)).
 
+## Apagar uma trajetória
+
+Exemplo: uma pessoa filmada na "consulta 12" pede para sair. `jepadb erase PASTA --source sala --key "consulta 12" --person Ana`, ou a ordem `erase_trajectory` ([SPEC-009](09-api-e-integracao-ml.md)). Não há volta.
+
+Um evento no log diz que ela foi apagada, quem mandou e quando. Depois do `fsync` dele a chave é destruída. Se a máquina cai entre os dois, a abertura seguinte destrói a chave; se o disco recusa, pedir de novo termina.
+
+| Onde estava | Depois da resposta |
+|---|---|
+| Leitura, também por referência guardada de antes | `JEPA_E_SHREDDED` |
+| Busca, e vetores na memória do índice e do vigia | Saem. O vigia solta os dele na ronda seguinte |
+| Fila de gravação | Esvaziada, e quem grava recebe `JEPA_E_SHREDDED` |
+| Treino em andamento | O lote seguinte já não a traz, e continua com o tamanho pedido |
+| Nome, mídia e anotações no catálogo e no *checkpoint* novo | Saem. Fica o número, que não se reusa |
+| Chave, no disco | Não está em nenhum arquivo do banco |
+| Bytes cifrados | Ficam no arquivo até a compactação, sem chave que os abra |
+| Bytes em claro, de fonte declarada sem pessoas | Ficam até a compactação. A resposta diz quantos |
+
+O servidor compacta sozinho: a cada 60 s, copia o que há de vivo nos arquivos com metade ou mais dos bytes mortos.
+
+**O que a exclusão não apaga:**
+
+- **O nome da trajetória e o endereço da mídia, no log**, e por um tempo nos dois *checkpoints* guardados. Por isso eles não podem dizer quem é a pessoa: use um código. Ver a Q2.
+- As medidas por passo (surpresa, custo) e as decisões do vigia, no log. São números, sem conteúdo.
+- O vídeo de origem. O banco só guarda o endereço dele.
+- O que foi **imaginado** a partir dela. A resposta lista, e `with_imagined` apaga junto.
+- Cópias da pasta feitas antes, **com** a pasta `chaves`. Cópia sem ela, com as chaves de hoje, não abre a trajetória.
+- O que um modelo aprendeu com ela. O banco diz em que lotes ela foi entregue.
+
 ## Requisitos
 
 - **JEPA-0008-R1** A resposta de sucesso DEVE vir depois do `fsync` dos blocos, do `fsync` do evento que os nomeia e do `fsync` da marca que o cobre, nesta ordem.
@@ -145,6 +173,8 @@ A chave mestra fica **fora** da pasta do banco. Uma cópia da pasta sem ela não
 - **JEPA-0008-R9** `verify` DEVE conferir log, catálogo, blocos e chaves sem escrever nada, e dizer o que está errado e onde.
 - **JEPA-0008-R10** Nome novo de arquivo ou pasta DEVE ser garantido na pasta que o contém antes de qualquer confirmação que dependa dele.
 - **JEPA-0008-R11** Um segundo processo NÃO DEVE conseguir abrir o banco.
+- **JEPA-0008-R12** Confirmada a exclusão de uma trajetória, leitura, busca, replay, troca de blocos e banco reaberto NÃO DEVEM devolver nada dela, e a chave dela NÃO DEVE estar em nenhum arquivo do banco.
+- **JEPA-0008-R13** A exclusão DEVE registrar quem mandou e quando.
 
 ## Parâmetros
 
@@ -174,6 +204,8 @@ A chave mestra fica **fora** da pasta do banco. Uma cópia da pasta sem ela não
 - O processo morre, o banco reabre, e só então falta a energia (cobre JEPA-0008-R7).
 - `verify` em um banco com um defeito de cada tipo (cobre JEPA-0008-R9).
 - Duas aberturas ao mesmo tempo (cobre JEPA-0008-R11).
+- `crates/jepa-testkit/tests/exclusao.rs`: a trajetória sai por todo lado antes de apagar, e por nenhum depois: leitura, busca, replay, compactação, bytes no disco, banco reaberto com e sem *checkpoint*, e uma cópia antiga com as chaves de hoje. Com queda, erro e disco cheio em cada operação, ela está inteira ou não está (cobre JEPA-0008-R8 e JEPA-0008-R12).
+- A ordem pelo servidor e pela linha de comando, com alguém ainda gravando (cobre JEPA-0008-R13).
 
 ## Fora do MVP
 
@@ -182,3 +214,4 @@ Raft, *object store* e escrita condicional exigem consenso, cerca entre nós e t
 ## Questões em aberto
 
 - **Q1. Cortar o log antigo?** Recomendação: não. Um commit tem cerca de 130 bytes por bloco, e o log inteiro é o que prova que dado treinou que modelo.
+- **Q2. Cifrar no log o nome e o endereço da mídia?** Com a chave da trajetória, a exclusão os levaria junto. Muda a arquitetura: refazer o catálogo passaria a precisar das chaves, e hoje ele sai só do log. Recomendação: antes do primeiro dado com pessoa, decidir entre isso e recusar, em fonte com pessoas, nome que não seja um código.

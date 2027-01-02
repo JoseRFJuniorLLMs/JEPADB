@@ -261,10 +261,10 @@ class Sorteio:
 # ── uma execução: um mundo, todos os braços ─────────────────────────────────
 
 
-def rodar(cen, semente, lr, omega, beta, bracos=BRACOS, jx=None):
+def rodar(cen, semente, lr, omega, beta, bracos=BRACOS, jx=None, dados=None):
     jax, jnp, iniciar, treinar, sinais, rollout = jx or preparar_jax()
     t0 = time.time()
-    d = Dados(cen, semente)
+    d = dados or Dados(cen, semente)
     z, a = jnp.asarray(d.z), jnp.asarray(d.a)
     passos = round(cen["epocas"] * len(d.treino) / LOTE)
     fases = REAVALIACOES + 1                 # a primeira fase é uniforme para todos
@@ -389,7 +389,7 @@ def operario(args):
         print(json.dumps(rodar(cen, s, lr, o, b, tuple(bracos), jx)), flush=True)
 
 
-def em_paralelo(trabalhos, saida):
+def em_paralelo(trabalhos, saida, programa=__file__):
     """Um processo por núcleo, cada um com um fio só. Pula o que já está em `saida`."""
     saida = Path(saida)
     saida.parent.mkdir(parents=True, exist_ok=True)
@@ -411,7 +411,7 @@ def em_paralelo(trabalhos, saida):
         f.write(json.dumps({"maquina": maquina()}) + "\n")
 
         def cuidar(nucleo):
-            cmd = [sys.executable, __file__, "operario"]
+            cmd = [sys.executable, programa, "operario"]
             if shutil.which("taskset"):
                 cmd = ["taskset", "-c", str(nucleo)] + cmd
             p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=amb)
@@ -424,16 +424,21 @@ def em_paralelo(trabalhos, saida):
                 p.stdin.flush()
                 l = p.stdout.readline()
                 if not l:
-                    raise SystemExit(f"uma execução parou: {t}")
+                    paradas.append(t)
+                    break
                 with trava:
                     f.write(l)
                     f.flush()
             p.stdin.close()
             p.wait()
 
+        paradas = []
         ts = [threading.Thread(target=cuidar, args=(n,)) for n in range(os.cpu_count())]
         [t.start() for t in ts]
         [t.join() for t in ts]
+    # com uma a menos, o piloto escolheria e o relato faria a média sem avisar
+    if paradas:
+        raise SystemExit(f"execuções que pararam no meio: {paradas}")
 
 
 def ler(caminhos):

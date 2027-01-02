@@ -4,7 +4,7 @@ mod comum;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, Float64Type, UInt32Type, UInt64Type};
-use arrow_array::RecordBatch;
+use arrow_array::{Array, RecordBatch};
 use comum::*;
 use jepa_server::db::Database;
 use jepa_server::search::{FoundRow, Search};
@@ -36,6 +36,13 @@ fn run(db: &Database, o: &Search) -> Result<(Vec<FoundRow>, RecordBatch)> {
     let batch = f.schema.batch(&rows)?;
     assert_eq!(f.result.hits.len(), rows.len());
     assert_eq!(batch.schema_ref(), f.schema.schema());
+    // É por esta conta que o servidor corta as mensagens.
+    let bytes: usize = batch
+        .columns()
+        .iter()
+        .map(|c| c.to_data().get_slice_memory_size().unwrap())
+        .sum();
+    assert!(bytes <= f.schema.row_bytes() * rows.len());
     Ok((rows, batch))
 }
 
@@ -216,7 +223,13 @@ fn jepa_0009_r14_filtros_e_o_que_se_recusa() {
         code(&q, json!({"sources": ["ninguém"]})),
         "JEPA_E_NOT_FOUND"
     );
-    for big in [json!({"k": 4_000_000_000u32}), json!({"horizon": u32::MAX})] {
+    // Com horizonte 5 são 6 passos por achado, e o teto é de 65.536.
+    assert!(db.search(&order_of(e, &q, json!({"k": 10_922}))).is_ok());
+    for big in [
+        json!({"k": 10_923}),
+        json!({"k": u32::MAX}),
+        json!({"horizon": u32::MAX}),
+    ] {
         assert_eq!(code(&q, big), "JEPA_E_TOO_LARGE");
     }
 }
@@ -316,6 +329,7 @@ fn jepa_0012_r10_bloco_estragado_nao_para_a_busca_nem_some_calado() {
             damage(&db, dir.path(), e, ids[0], 8);
             let f = db.search(&o).unwrap();
             assert!(!f.result.complete);
+            assert_eq!(f.schema.schema().metadata()["jepadb.complete"], "false");
             let (rows, _) = run(&db, &o).unwrap();
             assert!(!places(&rows).contains(&(ids[0], 8)));
             assert!(places(&rows).contains(&(ids[0], 30)) && rows.len() > 40);
@@ -334,5 +348,49 @@ fn jepa_0012_r10_bloco_estragado_nao_para_a_busca_nem_some_calado() {
             let bad = rows.iter().filter(|r| r.stop == "unreadable").count();
             assert!((1..8).contains(&bad), "{bad}");
         }
+    }
+}
+
+/// Com dois *encoders*, cada papel tem os seus pesos e os seus vetores.
+#[test]
+fn jepa_0009_r14_cada_papel_tem_os_seus_pesos() {
+    let m = Machine::new(3);
+    let db = open(m.env(), Path::new(DIR)).unwrap();
+    let e = db.register_epoch(order(json!({
+        "name": "dois papéis",
+        "context_encoder": {"weights_sha256": "a".repeat(64), "license": "MIT"},
+        "target_encoder": {"weights_sha256": "b".repeat(64), "license": "MIT"},
+        "preprocess_sha256": "0".repeat(64),
+        "dim": DIM, "grid": [2, 2], "dtype": "f32",
+    })));
+    let e = e.unwrap()["epoch"].as_u64().unwrap() as u32;
+    db.approve_epoch(&order(
+        json!({"epoch": e, "person": "teste", "why": "época de teste"}),
+    ))
+    .unwrap();
+    let t = trajectory(&db, 0).unwrap();
+    // O contexto viu um mundo, e o alvo, outro: os vetores não se confundem.
+    for (role, weights, seen) in [("context", "a", 0), ("target", "b", 1)] {
+        let more = json!({"role": role, "weights_sha256": weights.repeat(64)});
+        let steps = inputs(&world(2), seen, Dtype::F32);
+        append_with(&db, &append_order(&db, e, t, more), &steps).unwrap();
+        db.set_health(&order(json!({
+            "epoch": e, "role": role, "trajectory": t.0, "from": 0, "to": STEPS,
+            "health": "healthy", "person": "teste", "why": "dado de teste",
+        })))
+        .unwrap();
+    }
+    for (role, weights, other) in [("context", "a", "b"), ("target", "b", "a")] {
+        let r = db.read(&read_order(e, t.0, json!({"role": role}))).unwrap();
+        let steps = db.read_part(&r, r.steps.clone()).unwrap();
+        let ask = |w: &str| {
+            let more = json!({"role": role, "weights_sha256": w.repeat(64), "k": 1});
+            order_of(e, &floats(&steps[20]), more)
+        };
+        let (rows, _) = run(&db, &ask(weights)).unwrap();
+        assert_eq!(places(&rows), [(t.0, 20)], "{role}");
+        assert_eq!(rows[0].steps, steps[20..26], "{role}");
+        let e = run(&db, &ask(other)).unwrap_err();
+        assert!(matches!(e, jepa_types::Error::SpaceMismatch(_)), "{e}");
     }
 }

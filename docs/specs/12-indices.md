@@ -58,9 +58,19 @@ O trecho **para** no horizonte, no fim do que o leitor pode ver, ou em um buraco
 | 16 passos, com os *patches* (8,9 MB) | 17 ms | 42 ms |
 | O passo seguinte, com os *patches* | 2,1 ms | 22 ms |
 
-Em claro, com 1 milhão de vetores, o tempo é quase todo da busca: dez achados com os 16 passos seguintes, em resumo e ação, somam uns 2 ms aos 160. Quem decide ao vivo deve pedir primeiro isso, e os *patches* só do trecho escolhido.
+Em claro, com 1 milhão de vetores, o tempo é quase todo da busca: dez achados com os 16 passos seguintes, em resumo e ação, somam uns 2 ms aos 160 no motor, e uns 6 pela rede. Quem decide ao vivo deve pedir primeiro isso, e os *patches* só do trecho escolhido.
 
-**Cifrado, não vale a pena pedir só o resumo:** o bloco tem uma etiqueta só, e ver um passo exige abrir os 8 MB ([SPEC-003](03-modelo-de-dados-e-formato.md)). Dez achados custam perto de 0,4 s, mais que a busca. E cifrado é o padrão: só fica em claro a fonte que alguém declarou sem pessoas. Ver a Q3.
+**Cifrado, pedir só o resumo economiza pouco disco:** o bloco tem uma etiqueta só, e ver um passo exige abrir os 8 MB ([SPEC-003](03-modelo-de-dados-e-formato.md)). Abrir um bloco custa de novo a cada achado. E cifrado é o padrão: só fica em claro a fonte que alguém declarou sem pessoas. Ver a Q3.
+
+**Medido pela rede**, do pedido à última linha lida, com um índice pequeno, disco de cache vazio, mediana de 30 pedidos, uma execução ([saída](contas/resultado-busca.txt)):
+
+| Dez achados, e o que veio junto | Em claro | Cifrado |
+|---|---|---|
+| Só o achado, resumo e ação | 4,1 ms | 108 ms |
+| E os 16 passos seguintes | 6,1 ms | 169 ms |
+| O mesmo, com os *patches* (90 MB) | 400 ms | 400 ms |
+
+A varredura se soma a isso: 160 ms em 1 milhão de vetores. Nesta medida o cliente está na mesma máquina; rede de verdade entre eles não foi medida.
 
 É o que aconteceu, não prova de causa.
 

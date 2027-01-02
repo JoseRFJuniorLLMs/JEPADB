@@ -46,3 +46,37 @@ Quando:  2027-01-01, mesma máquina, ext4 em disco virtual. Uma execução, 30 l
                                       de novo p50    47.66 ms   a pior    53.89 ms
    o passo seguinte, com os patches   1ª vez  p50    22.08 ms   a pior    32.38 ms
                                       de novo p50    23.97 ms   a pior    26.84 ms
+
+
+Medida pela rede: do pedido mandado à última linha lida.
+Comando: cargo run --release -p jepa-server --example medir_busca -- /pasta/no/disco
+Quando:  2027-01-02, mesma máquina; cliente e servidor nela, por TCP, sem TLS. Uma execução.
+Índice:  120 vetores, para se ver o que não é varredura. A de um acervo grande (B1, M2) se soma.
+"1ª vez": cache do sistema solto antes de cada pedido. A pior da primeira linha inclui montar o índice.
+
+12 trajetos de 160 passos, 256 patches, d = 1024, bf16: 1 GB. 30 pedidos por linha.
+
+== Banco em claro
+   gravado em 13.6 s
+   10 achados, sem o que veio depois          1ª vez   p50    4.12 ms   a pior   29.50 ms   10 linhas, 0.0 MB
+   10 achados, sem o que veio depois          de novo  p50    2.67 ms   a pior    3.79 ms   10 linhas, 0.0 MB
+   10 achados e 16 passos, resumo e ação      1ª vez   p50    6.05 ms   a pior    7.80 ms   10 linhas, 0.4 MB
+   10 achados e 16 passos, resumo e ação      de novo  p50    3.51 ms   a pior    6.16 ms   10 linhas, 0.4 MB
+   10 achados e 16 passos, com os patches     1ª vez   p50  400.15 ms   a pior  497.08 ms   10 linhas, 89.5 MB
+   10 achados e 16 passos, com os patches     de novo  p50  334.57 ms   a pior  432.22 ms   10 linhas, 89.5 MB
+   1 achado e o passo seguinte, com patches   1ª vez   p50    6.95 ms   a pior   11.47 ms   1 linhas, 1.1 MB
+   1 achado e o passo seguinte, com patches   de novo  p50    6.73 ms   a pior   12.41 ms   1 linhas, 1.1 MB
+
+== Banco cifrado
+   gravado em 13.5 s
+   10 achados, sem o que veio depois          1ª vez   p50  107.55 ms   a pior 1018.51 ms   10 linhas, 0.0 MB
+   10 achados, sem o que veio depois          de novo  p50   75.53 ms   a pior   99.26 ms   10 linhas, 0.0 MB
+   10 achados e 16 passos, resumo e ação      1ª vez   p50  169.32 ms   a pior  199.79 ms   10 linhas, 0.4 MB
+   10 achados e 16 passos, resumo e ação      de novo  p50  127.87 ms   a pior  176.78 ms   10 linhas, 0.4 MB
+   10 achados e 16 passos, com os patches     1ª vez   p50  400.44 ms   a pior  445.82 ms   10 linhas, 89.5 MB
+   10 achados e 16 passos, com os patches     de novo  p50  394.03 ms   a pior  484.52 ms   10 linhas, 89.5 MB
+   1 achado e o passo seguinte, com patches   1ª vez   p50   29.82 ms   a pior   46.75 ms   1 linhas, 1.1 MB
+   1 achado e o passo seguinte, com patches   de novo  p50   28.92 ms   a pior   32.45 ms   1 linhas, 1.1 MB
+
+Antes do conserto de 2027-01-02, toda resposta do servidor esperava mais 40 ms: as duas
+primeiras linhas davam 44 ms. O TCP juntava pacotes pequenos.

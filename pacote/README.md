@@ -24,6 +24,8 @@ with jepadb.connect("my-data/") as db:     # creates the folder and starts the s
     print(batch.patches.shape, batch.actions.shape)
 ```
 
+The [user guide](https://github.com/JoseRFJuniorLLMs/JEPADB/blob/main/docs/guide.md) goes from here to a training loop, and explains every error.
+
 ## Without Python
 
 ```bash

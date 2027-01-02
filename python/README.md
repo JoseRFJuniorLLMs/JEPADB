@@ -59,6 +59,7 @@ if __name__ == "__main__":      # needed with num_workers > 0
 ```
 
 - **The same seed gives the same batches** for the same `lsn`, the version of the data: with any number of workers, after recording more, and after a restart. Keep `data.lsn` to repeat a training run. `data.refresh()` moves to what is in the database now.
+- **Training while you record?** `include_unjudged=True` also draws the steps the watchdog has not judged yet, instead of waiting minutes for it. What it rejects later leaves the batches from then on.
 - **The default sampling is uniform.** In our [value experiment](../experimentos/valor/RESULTADO.md), choosing by error did not train better.
 - Without PyTorch, `db.replay(ep, window=16, context=8, batch_size=32, seed=7)` yields the same batches in `numpy`. BF16 arrives as raw bits (`uint16`); `jepadb.from_bf16` converts it. In PyTorch it is already `bfloat16`.
 

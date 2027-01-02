@@ -179,21 +179,36 @@ def rede_encoder():
     return jax, jnp, iniciar, jax.jit(codificar), passo
 
 
-def treinar_encoder(ims, a, ep, treino, semente, passos=PASSOS_ENCODER):
-    """`treino`: quadros que ele pode ver. Devolve os latentes de todos, e os pesos."""
+def treinar_encoder(ims, a, ep, treino, semente, passos=PASSOS_ENCODER, guardar=None, cada=250):
+    """`treino`: quadros que ele pode ver. Devolve os latentes de todos, e os pesos.
+
+    `guardar`: arquivo com o estado a cada `cada` passos. Se a máquina parar, o treino
+    continua dali, e dá o mesmo que daria sem parar."""
     jax, jnp, iniciar, codificar, passo = rede_encoder()
     ps = iniciar(jax.random.key(semente))
     zero = jax.tree.map(jnp.zeros_like, ps)
     est = (ps, ps[0], zero, jax.tree.map(jnp.zeros_like, ps), jnp.zeros((), jnp.int32))
     r = np.random.default_rng([semente, 7])
     pares = np.flatnonzero(treino[:-1] & treino[1:] & (ep[1:] == ep[:-1]))
-    t0, custos = time.time(), []
+    t0, custos, feitos = time.time(), [], 0
+    if guardar and Path(guardar).exists():
+        g = np.load(guardar)
+        custos, feitos = g["custos"].tolist(), int(g["feitos"])
+        est = jax.tree.unflatten(jax.tree.structure(est), [jnp.asarray(g[f"e{n}"]) for n in range(len(jax.tree.leaves(est)))])
+        print(f"encoder {semente}: continua do passo {feitos}", flush=True)
     for k in range(passos):
         i = pares[r.integers(0, len(pares), LOTE_ENCODER)]
         ver = r.random((LOTE_ENCODER, GRADE * GRADE)).argsort(1) < round(VISTO * GRADE * GRADE)
+        if k < feitos:                        # já foi: só o sorteio precisa andar
+            continue
         est, c = passo(est, ims[i], ims[i + 1], a[i], ver, passos)
         if k % 50 == 0:
             custos.append(float(c))
+        if guardar and (k + 1) % cada == 0:
+            novo = Path(f"{guardar}.novo.npz")
+            np.savez(novo, custos=custos, feitos=k + 1, **{f"e{n}": np.asarray(v) for n, v in enumerate(jax.tree.leaves(est))})
+            novo.replace(guardar)
+            print(f"encoder {semente}: {k + 1} de {passos} passos, custo {custos[-1]:.3f}, {time.time() - t0:.0f} s", flush=True)
     tudo = np.ones((LOTE_ENCODER, GRADE * GRADE), bool)
     z = np.empty((len(ims), GRADE * GRADE, DIM), np.float32)
     for i in range(0, len(ims), LOTE_ENCODER):
@@ -211,7 +226,7 @@ def encoders(quadros, saida, passos, partes):
     saida = Path(saida)
     saida.mkdir(parents=True, exist_ok=True)
     for p in partes:
-        z, pesos = treinar_encoder(ims, a, ep, parte != p, p, passos)
+        z, pesos = treinar_encoder(ims, a, ep, parte != p, p, passos, guardar=saida / f"andamento{p}.npz")
         np.savez(saida / f"parte{p}.npz", z=z, a=a, ep=ep, parte=parte, teste=parte == p, mexeu=bloco_mexeu(ims, q["estado"], ep),
                  estado=q["estado"], pesos=pesos, licenca=q["licenca"], versao=q["versao"])
 

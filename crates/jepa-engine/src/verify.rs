@@ -76,8 +76,14 @@ fn history(db: &Db, snap: &Snapshot, r: &mut VerifyReport) -> Result<()> {
         let Some(path) = saved.remove(&at.lsn()) else {
             return;
         };
+        let files = lock(&db.checkpoints);
+        // Um mais novo, gravado durante a conferência, já tirou este.
+        if let Ok(false) = db.env.fs.exists(&path) {
+            return;
+        }
         r.checkpoints += 1;
-        let c = lock(&db.checkpoints).load(at.lsn(), &path, &db.log);
+        let c = files.load(at.lsn(), &path, &db.log);
+        drop(files);
         match c.and_then(|c| Snapshot::from_checkpoint(&c)) {
             Ok(s) if s.state_hash() == at.state_hash() => {}
             Ok(_) => r.add(

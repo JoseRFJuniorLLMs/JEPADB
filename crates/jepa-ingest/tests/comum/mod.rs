@@ -21,6 +21,36 @@ pub struct MemStore {
     /// Enquanto `true`, toda leitura de bloco espera.
     stuck: Mutex<bool>,
     unstuck: Condvar,
+    /// Com ele, as trajetórias são cifradas. Os blocos não se leem de volta.
+    pub seal: Mutex<Option<Arc<FailingSeal>>>,
+}
+
+/// Uma cifra de mentira, que falha quando mandam.
+#[derive(Debug, Default)]
+pub struct FailingSeal {
+    /// Quantos blocos ainda fecham antes da falha. Negativo: não falha.
+    pub left: std::sync::atomic::AtomicI64,
+}
+
+impl BlockCipher for FailingSeal {
+    fn overhead(&self) -> usize {
+        16
+    }
+    fn seal(&self, _: &[u8; 12], _: &[u8], _: &mut [u8]) -> Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Cada parte do bloco passa aqui; a falha vale para a próxima parte de qualquer um.
+        match self.left.fetch_sub(1, SeqCst) {
+            0 => Err(Error::Io {
+                what: "cifrar".into(),
+                kind: std::io::ErrorKind::Other,
+                detail: "falha de teste".into(),
+            }),
+            _ => Ok(()),
+        }
+    }
+    fn open(&self, _: &[u8; 12], _: &[u8], _: &mut [u8]) -> Result<()> {
+        unreachable!("estes blocos não se leem")
+    }
 }
 
 #[derive(Debug, Default)]
@@ -154,7 +184,8 @@ impl Store for MemStore {
     }
 
     fn cipher(&self, _: TrajectoryId) -> Result<Option<Arc<dyn BlockCipher>>> {
-        Ok(None)
+        let seal = self.seal.lock().unwrap().clone();
+        Ok(seal.map(|s| s as Arc<dyn BlockCipher>))
     }
 }
 

@@ -151,6 +151,21 @@ Com o *encoder* ainda mudando, latente gravado não serve de alvo ([SPEC-000](00
 
 Todos entram na identidade da política (`policy_id`).
 
+## Treinar ao vivo
+
+O vigia só julga uma fonte que continua gravando quando a janela dele enche: 2.048 passos, com os valores iniciais. A 10 passos por segundo são três minutos e meio até um passo novo poder ser sorteado, e para um robô que aprende enquanto anda isso é tarde. Na [comparação ao vivo](../../experimentos/ao_vivo/RESULTADO.md), um script sobre arquivos levou 0,1 s, porque não confere nada.
+
+`include_unjudged` põe na tabela também o que está `unknown`. É quem treina que escolhe, a cada pedido:
+
+| | O padrão | Com `include_unjudged` |
+|---|---|---|
+| Passo novo pode ser sorteado | Depois de o vigia julgar | Assim que está no disco |
+| Vetor ruim no treino | Não entra | Pode entrar, até o vigia reprovar. Daí em diante sai dos lotes, no meio do mesmo treino |
+| Saber o que ele estragou | Não se aplica | O log diz que lotes usaram o trecho (JEPA-0007-R11) |
+| Trecho em quarentena | Não entra | Não entra |
+
+A opção faz parte da identidade da política: as duas tabelas nunca se confundem.
+
 ## Requisitos
 
 - **JEPA-0007-R1** Toda janela DEVE ter passos seguidos, presentes e elegíveis, da mesma trajetória, época e papel. Entrada que contradiz isso DEVE dar erro, e não ser pulada.
@@ -161,7 +176,7 @@ Todos entram na identidade da política (`policy_id`).
 - **JEPA-0007-R6** Quem não diz a política DEVE receber a `uniform`. A política `jepadb` NÃO DEVE usar surpresa sozinha. Janela sem sinal DEVE ficar com a prioridade média.
 - **JEPA-0007-R7** Uma tabela DEVE usar sinais de uma só chave (`bundle`, horizonte, política de máscara), e a chave DEVE fazer parte da identidade dela.
 - **JEPA-0007-R8** Na parte de prioridade, nenhuma fonte DEVE receber mais que `source_boost` vezes a sua fatia uniforme.
-- **JEPA-0007-R9** Trecho em quarentena ou `unknown` NÃO DEVE entrar. Trajetória imaginada só entra a pedido.
+- **JEPA-0007-R9** Trecho em quarentena NÃO DEVE entrar. Trecho `unknown` e trajetória imaginada só entram a pedido.
 - **JEPA-0007-R10** No modo de pré-treino, o lote DEVE conter só janelas com mídia de origem e DEVE proibir a entrega de latentes.
 - **JEPA-0007-R11** Dado um trecho, o banco DEVE listar os lotes de uma tabela que o usaram.
 - **JEPA-0007-R12** DEVE dar para ler, ao lado de um trecho, o que se mediu em cada passo dele, com uma só chave. Passo que ninguém mediu DEVE vir como não medido, e nunca como zero.

@@ -29,6 +29,9 @@ MESSAGE_STEPS = 128
 IN_FLIGHT = 4
 # Quanto um passo espera por companhia antes de sair.
 LINGER_S = 0.2
+# De quanto em quanto tempo se pergunta ao servidor se ele está lá, e quanto se espera a
+# resposta. A rede que some sem avisar deixa a conexão aberta, e a espera não teria fim.
+ALIVE_S = 10
 
 
 def connect(where, *, token=None, ca=None):
@@ -241,7 +244,10 @@ class Database:
         if self._client is None:
             extra = {"tls_root_certs": self._ca} if self._ca else {}
             # Sem isto, uma conexão nova herda a espera da que caiu, que chega a 2 minutos.
-            own = [("grpc.use_local_subchannel_pool", 1)]
+            own = [("grpc.use_local_subchannel_pool", 1), ("grpc.http2.max_pings_without_data", 0)]
+            # O gRPC também pergunta por conta própria, para medir a rede, e esperaria 60 s por essa resposta.
+            own += [(f"grpc.{k}_ms", int(ALIVE_S * 1000)) for k in
+                    ("keepalive_time", "keepalive_timeout", "http2.ping_timeout", "min_reconnect_backoff")]
             self._client, self._pid = flight.FlightClient(self.endpoint, generic_options=own, **extra), os.getpid()
         return self._client
 
@@ -250,13 +256,13 @@ class Database:
             self._client.close()
         self._client = None
 
-    def _find(self):
+    def _find(self, timeout=60):
         """Acha na pasta a porta e a senha de um servidor que esteja no ar."""
         try:
             self.endpoint = (self._folder / "endpoint").read_text().strip()
             self._token = (self._folder / "token").read_text().strip()
             self._hang_up()
-            self._act("status", {}, again=False)
+            self._act("status", {}, timeout, again=False)
             return True
         except (FileNotFoundError, Unreachable):
             return False
@@ -297,7 +303,7 @@ class Database:
         if self._server is not None and self._server.poll() is not None:
             self._start()
         elif self._folder is not None:
-            self._find()
+            self._find(ALIVE_S)
 
     def _patiently(self, send, timeout, progress=lambda: 0, waited=lambda s: None):
         """Repete `send` enquanto o banco estiver cheio ou fora do ar.
@@ -565,7 +571,8 @@ class Database:
     # ------------------------------------------------------------------ replay
 
     def replay(self, epoch, *, window, batch_size, context=1, seed=0, batches=None, first=0, stride=1, lsn=None,
-               policy="uniform", bundle=None, horizon=1, mask_policy="none", role=None, patches=True, **more):
+               policy="uniform", bundle=None, horizon=1, mask_policy="none", role=None, patches=True,
+               include_unjudged=False, **more):
         """Lotes de treino: os de número `first`, `first + stride`, ..., até antes de `batches`, ou sem fim.
 
         A mesma semente, no mesmo `lsn`, dá sempre os mesmos lotes, também depois de
@@ -576,10 +583,16 @@ class Database:
         `policy` é `"uniform"`, `"uniform_by_trajectory"`, `"jepadb"` (erro, recentes e
         âncoras) ou `"surprise_only"`. As duas últimas usam as medidas de `bundle`,
         devolvidas com `report` até o `lsn`. `patches=False` traz só o resumo de cada passo.
+
+        `include_unjudged=True` é para treinar ao vivo: entra também o que o vigia ainda não
+        julgou, em vez de esperar por ele. Se depois ele reprovar um trecho, os lotes seguintes
+        já vêm sem. Os que já saíram podem ter levado vetor ruim para o treino.
         """
         body = {"op": "replay", "epoch": epoch.id, "role": epoch.role(role), "window": window, "context": context,
                 "batch_size": batch_size, "seed": seed, "stride": stride, "policy": policy, "patches": patches,
                 "run": uuid.uuid4().hex, **more}
+        if include_unjudged:
+            body["include_unjudged"] = True
         if policy in ("jepadb", "surprise_only"):
             who = bundle.id if bundle else self._bundle(epoch.id, horizon)
             body["signals"] = {"bundle": who, "horizon": horizon, "mask_policy": mask_policy}

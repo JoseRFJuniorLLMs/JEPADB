@@ -528,6 +528,9 @@ pub struct Replay {
     pub signals: Option<Signals>,
     #[serde(default)]
     pub include_imagined: bool,
+    /// Também o que o vigia ainda não julgou.
+    #[serde(default)]
+    pub include_unjudged: bool,
     /// Só a referência à mídia, sem latente: para treinar o *encoder*.
     #[serde(default)]
     pub media_only: bool,
@@ -559,6 +562,7 @@ impl Replay {
         p.beta = self.beta.unwrap_or(p.beta);
         p.recent_windows = self.recent_windows.unwrap_or(p.recent_windows);
         p.include_imagined = self.include_imagined;
+        p.include_unjudged = self.include_unjudged;
         if self.media_only {
             p.delivery = Delivery::MediaOnly;
         }

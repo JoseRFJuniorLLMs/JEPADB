@@ -63,10 +63,16 @@ fn processo_morto_nao_perde_o_que_confirmou() {
             .spawn()
             .unwrap();
         let saida = BufReader::new(filho.stdout.take().unwrap());
+        let (avisa, gravou) = std::sync::mpsc::channel();
         let le = std::thread::spawn(move || {
             saida
                 .lines()
                 .map_while(Result::ok)
+                .inspect(|l| {
+                    if l.starts_with("ok ") {
+                        let _ = avisa.send(());
+                    }
+                })
                 .filter_map(|l| {
                     let mut p = l.strip_prefix("ok ")?.split(' ');
                     // A última linha pode ter saído pela metade.
@@ -78,7 +84,10 @@ fn processo_morto_nao_perde_o_que_confirmou() {
                 })
                 .collect::<Vec<(u64, u32, u64)>>()
         });
-        std::thread::sleep(Duration::from_millis(120 + vez * 37));
+        // O tempo conta da primeira gravação: em máquina ocupada, o filho pode
+        // demorar mais que isto só para abrir o banco.
+        let _ = gravou.recv_timeout(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(20 + vez * 37));
         filho.kill().unwrap();
         filho.wait().unwrap();
         let novos = le.join().unwrap();

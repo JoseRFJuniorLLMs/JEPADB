@@ -9,7 +9,7 @@ use jepa_catalog::{
 };
 use jepa_format::num::to_f32;
 use jepa_types::io::Clock;
-use jepa_types::{BlockRef, EpochId, EpochSpec, Error, Lsn, Result, Role, Want};
+use jepa_types::{BlockRef, EpochId, EpochSpec, Error, Lsn, Result, Role, TrajectoryId, Want};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -52,6 +52,16 @@ struct Memory {
     pools: BTreeMap<Space, Pool>,
 }
 
+impl Memory {
+    /// Vetor de trajetória apagada não fica na memória à espera da próxima janela.
+    fn forget_erased(&mut self, snap: &Snapshot) {
+        for pool in self.pools.values_mut() {
+            pool.parts
+                .retain(|_, p| p.from.iter().all(|t| snap.trajectory_or(*t).is_ok()));
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct SourceMemory {
     /// Janelas saudáveis, até haver o bastante para a linha de base.
@@ -62,8 +72,10 @@ struct SourceMemory {
     last: Vec<StepRange>,
     /// Passos à espera na última olhada, e desde quando são estes.
     seen: (u64, u64),
-    /// Não adianta reler antes de haver este tanto de passos à espera.
-    retry_at: u64,
+    /// Não adianta reler antes de haver este tanto de passos à espera, e se a
+    /// fonte já estava parada quando se tentou. Parar muda a conta: a janela passa
+    /// a fechar com o que houver.
+    retry: (u64, bool),
 }
 
 /// O conjunto de todas as fontes, para a janela global.
@@ -82,6 +94,8 @@ struct Pool {
 #[derive(Debug)]
 struct Part {
     sample: Vec<f32>,
+    /// De que trajetórias veio a amostra.
+    from: Vec<TrajectoryId>,
     /// Veio com pouca variedade em relação ao que a fonte costuma dar.
     low: bool,
     /// Julgamentos desde que chegou. A fonte que se calou acaba saindo.
@@ -161,6 +175,7 @@ impl Watchdog {
     pub fn run_once(&self, store: &dyn Store) -> Result<WatchdogReport> {
         let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
         let snap = store.snapshot();
+        memory.forget_erased(&snap);
         let mut queues: BTreeMap<(Space, SourceId, Why), Vec<(Lsn, StepRange)>> = BTreeMap::new();
         for g in snap.waiting() {
             let key = (
@@ -223,16 +238,22 @@ impl Watchdog {
         mut jobs: Vec<Job>,
     ) -> Result<WatchdogReport> {
         let mut report = WatchdogReport::default();
+        let mut failed = None;
         while !jobs.is_empty() {
             let mut next = Vec::with_capacity(jobs.len());
             for mut job in jobs {
-                if self.step(store, snap, memory, &mut job, &mut report)? {
-                    next.push(job);
+                match self.step(store, snap, memory, &mut job, &mut report) {
+                    Ok(true) => next.push(job),
+                    Ok(false) => {}
+                    // O disco falhou nesta fonte. As outras não esperam por ela, e
+                    // ela tenta de novo na próxima ronda.
+                    Err(e @ Error::Io { .. }) => drop(failed.get_or_insert(e)),
+                    Err(e) => return Err(e),
                 }
             }
             jobs = next;
         }
-        Ok(report)
+        failed.map_or(Ok(report), Err)
     }
 
     /// Fecha uma janela da fonte. `false`: por ora não há mais o que fechar.
@@ -267,8 +288,11 @@ impl Watchdog {
         }
         // A fonte parou, ou alguém pediu: avalia com o que houver.
         let idle = job.why != Why::New || now - mem.seen.1 >= self.config.idle_ms * 1000;
-        let wanted = if idle { 1 } else { fill };
-        if pending < wanted.max(if job.why == Why::New { mem.retry_at } else { 0 }) {
+        let mut wanted = if idle { 1 } else { fill };
+        if job.why == Why::New && mem.retry.1 == idle {
+            wanted = wanted.max(mem.retry.0);
+        }
+        if pending < wanted {
             report.pending_steps += pending;
             return Ok(false);
         }
@@ -319,11 +343,11 @@ impl Watchdog {
         }
         // Com menos que o mínimo não se decide nada: fica como está.
         if !measured || metrics.vectors.max(metrics.sampled as u64) < min as u64 {
-            mem.retry_at = pending + if idle { 1 } else { pending / 2 };
+            mem.retry = (pending + if idle { 1 } else { pending / 2 }, idle);
             report.pending_steps += pending;
             return Ok(false);
         }
-        mem.retry_at = 0;
+        mem.retry.0 = 0;
         report.windows += 1;
         let verdict = judge_source(
             &self.config,
@@ -438,8 +462,14 @@ impl Watchdog {
                     };
                     match read_steps(store, spec, &b.block, at..piece.end, &mut out.window) {
                         Ok(()) => {}
+                        // Com a trajetória apagada no meio da ronda o trecho já não
+                        // existe, e a decisão sai vazia.
                         Err(
-                            e @ (Error::Corrupt(_) | Error::ReconMismatch(_) | Error::Format(_)),
+                            e @ (Error::Corrupt(_)
+                            | Error::ReconMismatch(_)
+                            | Error::Format(_)
+                            | Error::KeyMissing(_)
+                            | Error::Shredded(_)),
                         ) => {
                             let bad = StepRange {
                                 track: r.track,
@@ -486,6 +516,7 @@ impl Watchdog {
                 .flatten()
                 .copied()
                 .collect(),
+            from: read.ranges.iter().map(|r| r.track.trajectory).collect(),
             low,
             age: 0,
         };

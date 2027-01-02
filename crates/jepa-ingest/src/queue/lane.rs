@@ -12,8 +12,9 @@
 use super::step::{Checked, Shape};
 use super::ticket::{Ack, Slot};
 use jepa_catalog::TrackKey;
-use jepa_format::{BlockBuilder, BlockSpec};
-use jepa_types::{BlockCipher, Error, Lsn, StepInput};
+use jepa_format::{BlockBuilder, BlockSpec, EncodedBlock};
+use jepa_types::io::Entropy;
+use jepa_types::{BlockCipher, Error, Lsn, Result, StepInput};
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -24,11 +25,10 @@ pub(crate) struct Lane {
     pub shape: Shape,
     /// O que é igual em todos os blocos.
     pub template: BlockSpec,
-    pub cipher: Option<Arc<dyn BlockCipher>>,
+    encrypted: bool,
     state: Mutex<LaneState>,
 }
 
-#[derive(Debug)]
 pub(crate) struct LaneState {
     pub next: u32,
     pub durable: u32,
@@ -45,6 +45,8 @@ pub(crate) struct LaneState {
     pub refuse: Option<Error>,
     /// Quem gravava foi embora: fecha o bloco aberto sem esperar.
     pub leaving: bool,
+    /// Some quando a trajetória é apagada, para a chave não ficar na memória.
+    cipher: Option<Arc<dyn BlockCipher>>,
 }
 
 /// O bloco que está juntando passos.
@@ -62,7 +64,7 @@ impl std::fmt::Debug for Lane {
         f.debug_struct("Lane")
             .field("track", &self.track)
             .field("token", &self.token)
-            .field("encrypted", &self.cipher.is_some())
+            .field("encrypted", &self.encrypted)
             .finish_non_exhaustive()
     }
 }
@@ -82,7 +84,7 @@ impl Lane {
             token,
             shape,
             template,
-            cipher,
+            encrypted: cipher.is_some(),
             state: Mutex::new(LaneState {
                 next: start,
                 durable: start,
@@ -94,12 +96,27 @@ impl Lane {
                 generation: 0,
                 refuse: None,
                 leaving: false,
+                cipher,
             }),
         }
     }
 
     pub fn lock(&self) -> MutexGuard<'_, LaneState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Termina o bloco, cifrado se a trajetória é.
+    pub fn finish(
+        &self,
+        st: &LaneState,
+        b: BlockBuilder,
+        entropy: &dyn Entropy,
+    ) -> Result<EncodedBlock> {
+        match &st.cipher {
+            Some(c) => b.finish_sealed(&**c, entropy),
+            None if self.encrypted => Err(Error::Shredded(self.track.trajectory)),
+            None => b.finish(),
+        }
     }
 }
 
@@ -116,7 +133,7 @@ impl LaneState {
         Ok(())
     }
 
-    pub fn push(&mut self, step: &StepInput, c: &Checked) -> jepa_types::Result<()> {
+    pub fn push(&mut self, step: &StepInput, c: &Checked) -> Result<()> {
         let open = self.open.as_mut().expect("há bloco aberto");
         open.builder.push(step)?;
         open.bytes += c.bytes;
@@ -169,6 +186,7 @@ impl LaneState {
         self.digests.clear();
         if matches!(why, Error::Fenced { .. } | Error::Shredded(_)) {
             self.refuse = Some(why.clone());
+            self.cipher = None;
         }
         for (_, slot) in self.tickets.drain(..) {
             slot.set(Err(why.clone()));

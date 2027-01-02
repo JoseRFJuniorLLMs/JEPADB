@@ -324,6 +324,39 @@ fn jepa_0001_r6_o_escritor_substituido_e_recusado() {
     assert_eq!(b.ingest.status().queued_bytes, 0);
 }
 
+/// Com passos ainda na fila, a trajetória é apagada: nada mais dela entra, quem
+/// gravava fica sabendo, e a fila das outras segue.
+#[test]
+fn apagar_esvazia_a_fila_da_trajetoria() {
+    for forget in [true, false] {
+        let b = Bank::new(IngestConfig::default());
+        let ((c, gone), (d, stays)) = (b.track("a"), b.track("b"));
+        drop(gone.submit(0, &steps(0..16)).unwrap());
+        b.ingest.flush();
+        // Um bloco já fechado e um ainda aberto.
+        let late = gone.submit(16, &steps(16..40)).unwrap();
+        let other = stays.submit(0, &steps(0..5)).unwrap();
+        b.store.erase(c.trajectory);
+        let shredded = |e: Error| assert_eq!(e.code(), "JEPA_E_SHREDDED", "{e}");
+        if forget {
+            // Sem esperar a próxima gravação.
+            b.ingest.forget(c.trajectory);
+            shredded(late.poll().unwrap().unwrap_err());
+            shredded(gone.submit(16, &steps(16..17)).unwrap_err());
+        }
+        b.ingest.flush();
+        shredded(late.poll().unwrap().unwrap_err());
+        shredded(gone.submit(16, &steps(16..17)).unwrap_err());
+        shredded(b.ingest.writer(c.trajectory).unwrap_err());
+        assert!(other.poll().unwrap().is_ok());
+        assert_eq!(b.stored(d.track(b.epoch)), (0..5).collect::<Vec<i64>>());
+        assert_eq!(b.stored(c.track(b.epoch)), Vec::<i64>::new());
+        let status = b.ingest.status();
+        assert_eq!((status.queued_bytes, status.failed_steps), (0, 24));
+        b.store.check_rebuild();
+    }
+}
+
 #[test]
 fn falha_do_disco_volta_para_quem_mandou() {
     let b = Bank::new(IngestConfig::default());

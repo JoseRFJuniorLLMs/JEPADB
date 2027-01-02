@@ -195,82 +195,103 @@ fn by_hand(
     ReplayTable::build(space(epoch), at, policy, &segments, Some(signals), &[])
 }
 
+/// Um banco com uma a cinco trajetórias abertas, e o caderno delas. As duas chaves
+/// de anotação só diferem no horizonte.
+fn start(g: &mut Rng) -> (World, EpochId, Vec<Notebook>, [SignalKey; 2]) {
+    let mut w = World::default();
+    let epoch = w.active_epoch(1, 4);
+    let keys = {
+        let b = bundle(&mut w, epoch, 1);
+        [key(b, 1), key(b, 2)]
+    };
+    let sources = [w.source("a"), w.source("b")];
+    let notes: Vec<Notebook> = (0..g.between(1, 5))
+        .map(|i| {
+            let (source, imagined, media) = (sources[g.index(2)], g.below(6) == 0, g.below(2) == 0);
+            Notebook {
+                id: open(&mut w, source, &format!("t{i}"), imagined, media),
+                source,
+                imagined,
+                media,
+                steps: Vec::new(),
+                blocks: Vec::new(),
+            }
+        })
+        .collect();
+    (w, epoch, notes, keys)
+}
+
+/// Uma coisa ao acaso acontece no banco e no caderno.
+fn happen(
+    w: &mut World,
+    notes: &mut Vec<Notebook>,
+    g: &mut Rng,
+    epoch: EpochId,
+    mine: &SignalKey,
+    other: &SignalKey,
+) {
+    let i = g.index(notes.len());
+    let t = &mut notes[i];
+    let n = t.steps.len() as u64;
+    let action = g.below(10);
+    if n == 0 || action < 3 {
+        let n = g.between(1, 12) as u16;
+        commit(w, epoch, t, n, g);
+        return;
+    }
+    let first = g.below(n) as u32;
+    let end = g.between(u64::from(first) + 1, n) as u32;
+    match action {
+        3..=5 => {
+            let to = [Health::Healthy, Health::Healthy, Health::Quarantined][g.index(3)];
+            let who = Actor::Person("ana".into());
+            let asked = decision(to, who, track(epoch, t.id), first..end);
+            // O catálogo recusa a mudança que não muda nada.
+            if w.apply(asked).is_ok() {
+                for s in &mut t.steps[first as usize..end as usize] {
+                    s.healthy = to == Health::Healthy;
+                }
+            }
+        }
+        6..=7 => {
+            let signals: Vec<Signal> = (first..end).map(|_| random_signal(g)).collect();
+            // Anotação de outro horizonte não pode aparecer na tabela.
+            let used = g.below(4) != 0;
+            if used {
+                for (s, x) in t.steps[first as usize..].iter_mut().zip(&signals) {
+                    s.signal = *x;
+                }
+            }
+            w.apply(Event::Annotated(Annotation {
+                track: track(epoch, t.id),
+                key: if used { mine.clone() } else { other.clone() },
+                first_step: first,
+                signals,
+            }))
+            .unwrap();
+        }
+        8 => compact(w, epoch, t, g),
+        _ if g.below(6) == 0 && notes.len() > 1 => {
+            let t = notes.remove(i);
+            w.apply(Event::TrajectoryErased {
+                trajectory: t.id,
+                actor: Actor::Person("Ana".into()),
+                at_us: 0,
+            })
+            .unwrap();
+        }
+        _ => {}
+    }
+}
+
 #[test]
 fn jepa_0007_r1_r7_r9_a_tabela_do_catalogo_bate_com_o_caderno() {
     let mut compared = 0;
     for seed in 0..150 {
         let mut g = Rng::new(seed);
-        let mut w = World::default();
-        let epoch = w.active_epoch(1, 4);
-        let (mine, other) = {
-            let b = bundle(&mut w, epoch, 1);
-            (key(b, 1), key(b, 2))
-        };
-        let sources = [w.source("a"), w.source("b")];
-        let mut notes: Vec<Notebook> = (0..g.between(1, 5))
-            .map(|i| {
-                let (source, imagined, media) =
-                    (sources[g.index(2)], g.below(6) == 0, g.below(2) == 0);
-                Notebook {
-                    id: open(&mut w, source, &format!("t{i}"), imagined, media),
-                    source,
-                    imagined,
-                    media,
-                    steps: Vec::new(),
-                    blocks: Vec::new(),
-                }
-            })
-            .collect();
+        let (mut w, epoch, mut notes, [mine, other]) = start(&mut g);
         for _ in 0..g.between(5, 60) {
-            let i = g.index(notes.len());
-            let t = &mut notes[i];
-            let n = t.steps.len() as u64;
-            let action = g.below(10);
-            if n == 0 || action < 3 {
-                let n = g.between(1, 12) as u16;
-                commit(&mut w, epoch, t, n, &mut g);
-                continue;
-            }
-            let first = g.below(n) as u32;
-            let end = g.between(u64::from(first) + 1, n) as u32;
-            match action {
-                3..=5 => {
-                    let to = [Health::Healthy, Health::Healthy, Health::Quarantined][g.index(3)];
-                    let who = Actor::Person("ana".into());
-                    let asked = decision(to, who, track(epoch, t.id), first..end);
-                    // O catálogo recusa a mudança que não muda nada.
-                    if w.apply(asked).is_ok() {
-                        for s in &mut t.steps[first as usize..end as usize] {
-                            s.healthy = to == Health::Healthy;
-                        }
-                    }
-                }
-                6..=7 => {
-                    let signals: Vec<Signal> =
-                        (first..end).map(|_| random_signal(&mut g)).collect();
-                    // Anotação de outro horizonte não pode aparecer na tabela.
-                    let used = g.below(4) != 0;
-                    if used {
-                        for (s, x) in t.steps[first as usize..].iter_mut().zip(&signals) {
-                            s.signal = *x;
-                        }
-                    }
-                    w.apply(Event::Annotated(Annotation {
-                        track: track(epoch, t.id),
-                        key: if used { mine.clone() } else { other.clone() },
-                        first_step: first,
-                        signals,
-                    }))
-                    .unwrap();
-                }
-                8 => compact(&mut w, epoch, t, &mut g),
-                _ if g.below(6) == 0 && notes.len() > 1 => {
-                    let t = notes.remove(i);
-                    w.apply(Event::TrajectoryErased { trajectory: t.id })
-                        .unwrap();
-                }
-                _ => {}
-            }
+            happen(&mut w, &mut notes, &mut g, epoch, &mine, &other);
         }
 
         for rule in [
@@ -303,6 +324,250 @@ fn jepa_0007_r1_r7_r9_a_tabela_do_catalogo_bate_com_o_caderno() {
     assert!(compared > 250, "só {compared} tabelas chegaram a existir");
 }
 
+/// As janelas de uma tabela, na ordem dela.
+fn windows(t: &ReplayTable) -> Vec<WindowRef> {
+    (0..t.windows()).map(|i| t.window(i).unwrap()).collect()
+}
+
+/// As quatro misturas em que dá para refazer a conta só com as chances de antes:
+/// uma parte, e a uniforme para alcançar todas as janelas.
+fn simple_mixes() -> [Mix; 4] {
+    let half = SHARE_TOTAL / 2;
+    let none = Mix::default();
+    [
+        Mix {
+            priority: SHARE_TOTAL,
+            ..none
+        },
+        Mix {
+            recent: half,
+            uniform: half,
+            ..none
+        },
+        Mix {
+            anchors: half,
+            uniform: half,
+            ..none
+        },
+        Mix {
+            trajectory: SHARE_TOTAL,
+            ..none
+        },
+    ]
+}
+
+/// A tabela é de antes, e o banco andou: trecho foi para a quarentena, trajetória
+/// foi apagada, bloco foi trocado. Saem as janelas que tocam nisso, só elas, e as
+/// chances das outras voltam a somar 1 na mesma proporção.
+#[test]
+fn jepa_0006_r9_a_tabela_perde_so_as_janelas_que_sairam() {
+    let (mut smaller, mut same, mut empty) = (0, 0, 0);
+    for seed in 0..400 {
+        let mut g = Rng::new(1_000 + seed);
+        let (mut w, epoch, mut notes, [mine, other]) = start(&mut g);
+        for _ in 0..g.between(20, 60) {
+            happen(&mut w, &mut notes, &mut g, epoch, &mine, &other);
+        }
+        // Quase tudo bom antes: o que interessa aqui é o que se perde depois.
+        for t in &mut notes {
+            let who = Actor::Person("ana".into());
+            for (i, s) in t.steps.iter_mut().enumerate() {
+                let one = i as u32..i as u32 + 1;
+                let good = decision(Health::Healthy, who.clone(), track(epoch, t.id), one);
+                s.healthy |= w.apply(good).is_ok();
+            }
+        }
+        let kind = seed as usize % 4;
+        let len = g.between(1, 3) as u32;
+        let policy = ReplayPolicy {
+            mix: simple_mixes()[kind],
+            recent_windows: g.between(1, 30),
+            ..ReplayPolicy::jepadb(len, 0)
+        };
+        let anchors: Vec<AnchorRange> = notes
+            .iter()
+            .map(|t| AnchorRange {
+                trajectory: t.id,
+                first_step: g.below(6) as u32,
+                step_count: g.between(1, 12) as u32,
+            })
+            .collect();
+        let space = space(epoch);
+        let build = |w: &World| {
+            ReplayTable::from_catalog(&w.snap, &w.log, space, policy, Some(&mine), &anchors)
+        };
+        let Ok(before) = build(&w) else { continue };
+        assert!(before.revoked(&w.snap).is_empty(), "semente {seed}");
+
+        for _ in 0..g.between(1, 40) {
+            happen(&mut w, &mut notes, &mut g, epoch, &mine, &other);
+        }
+        // Pelo caderno: a janela fica se cada passo dela ainda serve.
+        let serves = |x: &WindowRef| {
+            let t = notes.iter().find(|t| t.id == x.trajectory);
+            t.is_some_and(|t| {
+                t.steps[x.first_step as usize..][..len as usize]
+                    .iter()
+                    .all(|s| s.healthy)
+            })
+        };
+        let old = windows(&before);
+        let kept: Vec<usize> = (0..old.len()).filter(|i| serves(&old[*i])).collect();
+        let gone = before.revoked(&w.snap);
+        assert_eq!(gone.is_empty(), kept.len() == old.len(), "semente {seed}");
+        for b in 0..4 {
+            let batch = before.draw(Seed::from(seed), b, 3).unwrap();
+            let good = batch.draws.iter().all(|d| serves(&d.window));
+            assert_eq!(before.is_current(&w.snap, &batch), good, "semente {seed}");
+        }
+        if kept.is_empty() {
+            assert_eq!(
+                before.without(&gone).unwrap_err().code(),
+                "JEPA_E_NOT_FOUND"
+            );
+            empty += 1;
+            continue;
+        }
+        let after = before.without(&gone).unwrap();
+        let want: Vec<WindowRef> = kept.iter().map(|i| old[*i]).collect();
+        assert_eq!(windows(&after), want, "semente {seed}");
+        assert!(after.revoked(&w.snap).is_empty());
+
+        let chance = |i: usize| before.probability(i as u64);
+        let n = old.len() as f64;
+        let marked = |i: &usize| chance(*i) > 0.75 / n;
+        let marks = kept.iter().filter(|i| marked(i)).count() as f64;
+        let total: f64 = kept.iter().map(|i| chance(*i)).sum();
+        let of = |t: TrajectoryId| want.iter().filter(|x| x.trajectory == t).count() as f64;
+        let mut groups: Vec<TrajectoryId> = want.iter().map(|x| x.trajectory).collect();
+        groups.dedup();
+        let m = kept.len() as f64;
+        let mut sum = 0.0;
+        for (new, i) in kept.iter().enumerate() {
+            let p = after.probability(new as u64);
+            sum += p;
+            let want = match kind {
+                0 => chance(*i) / total,
+                // Sem nenhuma recente ou âncora, todas têm a mesma chance.
+                1 | 2 if marks == 0.0 => 1.0 / m,
+                1 | 2 => 0.5 / m + if marked(i) { 0.5 / marks } else { 0.0 },
+                _ => 1.0 / (groups.len() as f64 * of(old[*i].trajectory)),
+            };
+            assert!(
+                (p - want).abs() < 1e-9 * want,
+                "semente {seed}, mistura {kind}, janela {:?}: {p} em vez de {want}",
+                old[*i]
+            );
+        }
+        assert!((sum - 1.0).abs() < 1e-9, "semente {seed}: soma {sum}");
+
+        // Tirar aos poucos dá na mesma tabela, e a mesma semente dá o mesmo lote.
+        let (a, b): (Vec<_>, Vec<_>) = gone.iter().cloned().partition(|_| g.below(2) == 0);
+        let again = before.without(&b).and_then(|t| t.without(&a)).unwrap();
+        assert_eq!(again.id(), after.id(), "semente {seed}");
+        for b in 0..20 {
+            let batch = after.draw(Seed::from(seed), b, 8).unwrap();
+            assert!(after.is_current(&w.snap, &batch));
+            assert!(batch.draws.iter().all(|d| serves(&d.window)));
+        }
+        if gone.is_empty() {
+            assert_eq!(after.id(), before.id());
+            same += 1;
+        } else {
+            assert_ne!(after.id(), before.id());
+            smaller += 1;
+        }
+    }
+    assert!(
+        smaller > 150 && same > 100 && empty > 3,
+        "{smaller} menores, {same} iguais, {empty} vazias"
+    );
+}
+
+/// Dez milhões de janelas sorteadas, com o replay ligado ao catálogo, e trechos
+/// indo para a quarentena no meio do treino. Nenhuma toca um deles.
+#[test]
+fn jepa_0006_r5_r9_quarentena_nao_sai_em_dez_milhoes_de_sorteios() {
+    const TRACKS: usize = 60;
+    const STEPS: usize = 400;
+    const ROUNDS: u64 = 20;
+    const BATCHES: u64 = 125;
+    const SIZE: u32 = 4_000;
+    let mut g = Rng::new(77);
+    let mut w = World::default();
+    let epoch = w.active_epoch(1, 4);
+    let s = w.source("camera");
+    let ts: Vec<TrajectoryId> = (0..TRACKS)
+        .map(|i| w.trajectory(s, &format!("t{i}")))
+        .collect();
+    let mut good = vec![vec![false; STEPS]; TRACKS];
+    let decide = |w: &mut World, good: &mut Vec<Vec<bool>>, i: usize, to, a: usize, b: usize| {
+        let steps = a as u32..b as u32;
+        if w.apply(decision(to, watchdog(), track(epoch, ts[i]), steps))
+            .is_ok()
+        {
+            good[i][a..b].fill(to == Health::Healthy);
+        }
+    };
+    for (i, t) in ts.iter().enumerate() {
+        for first in (0..STEPS).step_by(16) {
+            w.commit(epoch, *t, first as u32, 16).unwrap();
+        }
+        // Os últimos 50 de cada uma ficam sem ninguém avaliar.
+        decide(&mut w, &mut good, i, Health::Healthy, 0, STEPS - 50);
+    }
+    let len = 4;
+    let policy = ReplayPolicy {
+        mix: Mix {
+            priority: 400_000,
+            recent: 200_000,
+            uniform: 200_000,
+            trajectory: 200_000,
+            ..Mix::default()
+        },
+        recent_windows: 3_000,
+        ..ReplayPolicy::jepadb(len, 0)
+    };
+    let start =
+        ReplayTable::from_catalog(&w.snap, &w.log, space(epoch), policy, None, &[]).unwrap();
+    let (mut drawn, mut bad) = (0u64, 0u64);
+    for round in 0..ROUNDS {
+        for _ in 0..10 {
+            let (i, a) = (g.index(TRACKS), g.index(STEPS - 60));
+            let b = a + g.between(1, 50) as usize;
+            decide(&mut w, &mut good, i, Health::Quarantined, a, b);
+        }
+        let table = start.without(&start.revoked(&w.snap)).unwrap();
+        // Quantos passos ruins há antes de cada um: uma janela se confere em uma
+        // conta, sem usar nada do replay.
+        let before: Vec<Vec<u32>> = good
+            .iter()
+            .map(|t| {
+                let mut n = 0;
+                let sums = t.iter().map(|ok| {
+                    n += u32::from(!ok);
+                    n
+                });
+                [0].into_iter().chain(sums).collect()
+            })
+            .collect();
+        for b in 0..BATCHES {
+            let batch = table
+                .draw(Seed::from(5), round * BATCHES + b, SIZE)
+                .unwrap();
+            for d in &batch.draws {
+                let t = ts.binary_search(&d.window.trajectory).unwrap();
+                let a = d.window.first_step as usize;
+                bad += u64::from(before[t][a + len as usize] - before[t][a]);
+            }
+            drawn += batch.draws.len() as u64;
+        }
+    }
+    assert_eq!((drawn, bad), (10_000_000, 0));
+    let out: usize = good.iter().flatten().filter(|ok| !**ok).count();
+    assert!(out > TRACKS * 50 + 2_000, "só {out} passos fora");
+}
+
 /// Um acervo pequeno, todo saudável: duas trajetórias de 40 passos.
 fn small() -> (World, EpochId, [TrajectoryId; 2]) {
     let mut w = World::default();
@@ -333,10 +598,23 @@ fn jepa_0007_r5_reabrir_o_banco_da_a_mesma_tabela() {
         ReplayTable::from_catalog(s, &w.log, space(epoch), policy, None, &[]).unwrap()
     };
     let before = build(&w.snap, &w);
-    let at = w.snap.lsn();
 
-    // O acervo cresce. A tabela antiga ainda sai igual, do log cortado ali.
+    // Registrar a entrega anda o log, e não pode mudar a tabela: senão o próprio
+    // registro faria o treino recomeçar depois de uma queda.
+    let sent = [before.draw(Seed::from(9), 0, 64).unwrap()];
+    let delivery = before.delivery([1; 16], &sent).unwrap();
+    w.apply(Event::ReplayDelivered(delivery)).unwrap();
+    assert!(w.snap.lsn() > before.snapshot());
+    assert_eq!(build(&w.snap, &w).id(), before.id());
+
+    // Passo novo só muda a tabela quando o vigia o aprova. A antiga ainda sai igual,
+    // do log cortado ali.
     w.commit(epoch, a, 40, 16).unwrap();
+    assert_eq!(build(&w.snap, &w).id(), before.id());
+    let at = w.snap.lsn();
+    let steps = track(epoch, a);
+    w.apply(decision(Health::Healthy, watchdog(), steps, 40..56))
+        .unwrap();
     let (then, _) = Snapshot::open(None, &w.log.cut(at.0 as usize)).unwrap();
     assert_eq!(build(&then, &w).id(), before.id());
     assert_ne!(build(&w.snap, &w).id(), before.id());

@@ -97,8 +97,9 @@ What each arrow carries, and what stays outside the database, is in [SPEC-000](d
 | Block files | `jepa-storage` | written; tested with a crash at every disk operation |
 | Engine: joins everything in a single commit point, and verifies all of it | `jepa-engine` | written; tested with a crash at every disk operation and with `kill -9` |
 | Data ingestion and collapse watchdog | `jepa-ingest` | written and tested |
-| Exact search and replay | `jepa-index-vector`, `jepa-replay` | written and tested on the engine; not yet served over the network |
-| Server and Python client | `jepa-server` | in progress |
+| Exact search and replay | `jepa-index-vector`, `jepa-replay` | written and tested on the engine; search is not served over the network yet |
+| All of it together, from recording to training batch | `jepa-testkit` | tested with a crash at every disk operation, and with [4 million steps](docs/specs/contas/resultado-carga.txt) |
+| Server, command line and Python client | `jepa-server`, `python/` | first version, tested; still growing |
 | Simulated machine that fails on purpose | `jepa-testkit` | written, and used by the tests of the other crates |
 | Codec, approximate index, rollouts | — | waiting for the [value experiment](docs/specs/10-testes-e-roadmap.md#experimento-de-valor-a-pergunta-que-decide-o-projeto) |
 
@@ -143,9 +144,15 @@ Point to the requirement ID, for example `JEPA-0001-R1`, and say what fails and 
 
 ## Contributing
 
-Open an issue with the requirement ID, or a pull request that touches one spec at a time. A new number needs a source or a calculation that anyone can run. The license has not been chosen yet: see [D1](docs/DECISOES.md#d1-licença).
+Open an issue with the requirement ID, or a pull request that touches one spec at a time. A new number needs a source or a calculation that anyone can run.
 
 ```bash
 python3 docs/specs/contas/dimensionamento.py   # standard Python only
 python3 docs/specs/contas/simulacoes.py        # needs numpy
 ```
+
+## License
+
+The database is [GPL-2.0-only](LICENSE), with an [exception](GPL-EXCEPTION.md) that lets you link and distribute it with Apache 2.0 libraries such as Arrow. Whoever distributes the database, modified or not, has to make its source code available under the same license. The Python client, in `python/`, is Apache 2.0, so training code can import it freely. The reasons are in [D1](docs/DECISOES.md#d1-licença).
+
+Copyright (C) 2027 Jose R F Junior

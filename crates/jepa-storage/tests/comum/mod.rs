@@ -5,11 +5,14 @@
 use jepa_format::num::push_f32;
 use jepa_format::{BlockBuilder, BlockSpec, EncodedBlock};
 use jepa_storage::{BlockRef, Options, Storage, Writer};
-use jepa_testkit::Rng;
+use jepa_testkit::{Machine, Rng};
 use jepa_types::{
     BlockId, BundleId, Dtype, Env, EpochId, NonFinite, Result, Role, StepInput, TrajectoryId,
 };
+use jepa_wal::{KeyStore, TrajectoryCipher};
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 
 pub const DIR: &str = "/banco/shards";
 
@@ -26,9 +29,36 @@ pub fn abre(env: Env) -> Result<Storage> {
     Storage::open(env, Path::new(DIR), opcoes())
 }
 
+/// A chave da trajetória, do `jepa-wal` de verdade e sempre a mesma.
+pub fn chave(t: TrajectoryId) -> &'static TrajectoryCipher {
+    static CHAVES: LazyLock<Vec<TrajectoryCipher>> = LazyLock::new(|| {
+        let env = Machine::new(1).env();
+        let ts: Vec<_> = (0..5).map(TrajectoryId).collect();
+        let (k, _) = KeyStore::open(env, Path::new("/chaves"), [1; 16], None).unwrap();
+        k.create(&ts).unwrap();
+        ts.iter().map(|t| k.cipher(*t).unwrap()).collect()
+    });
+    &CHAVES[t.0 as usize]
+}
+
+/// Fecha um bloco cifrado. O mesmo `acaso` dá os mesmos bytes.
+pub fn cifra(b: BlockBuilder, acaso: u64) -> EncodedBlock {
+    let t = b.spec().trajectory;
+    let entropy = Machine::new(acaso).env().entropy;
+    b.finish_sealed(chave(t), &*entropy).unwrap()
+}
+
 /// O bloco de número `i`: sempre o mesmo, e diferente de todos os outros. Duas
-/// épocas e dois papéis se alternam; o tamanho varia.
+/// épocas e dois papéis se alternam, duas das cinco trajetórias são cifradas, e o
+/// tamanho varia.
 pub fn bloco(i: u32) -> EncodedBlock {
+    // Guardados: os testes de queda pedem os mesmos milhares de vezes.
+    static FEITOS: Mutex<BTreeMap<u32, EncodedBlock>> = Mutex::new(BTreeMap::new());
+    let mut feitos = FEITOS.lock().unwrap();
+    feitos.entry(i).or_insert_with(|| monta(i)).clone()
+}
+
+fn monta(i: u32) -> EncodedBlock {
     let mut rng = Rng::new(0xb10c + i as u64);
     let dtype = Dtype::ALL[i as usize % 3];
     let (linhas, colunas, dim) = (1 + i as u16 % 4, 3, 1 + (i * 7) % 90);
@@ -72,7 +102,10 @@ pub fn bloco(i: u32) -> EncodedBlock {
         })
         .unwrap();
     }
-    b.finish().unwrap()
+    match i % 5 {
+        1 | 3 => cifra(b, i as u64),
+        _ => b.finish().unwrap(),
+    }
 }
 
 /// Grava um grupo e devolve o que o commit levaria ao log.

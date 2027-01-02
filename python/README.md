@@ -9,6 +9,14 @@ cargo build --release -p jepa-server && export JEPADB_BIN=$PWD/target/release/je
 pip install './python[torch]'          # or ./python, without PyTorch
 ```
 
+## The whole path, in one command
+
+```bash
+python python/examples/video_to_training.py
+```
+
+It invents videos of an agent pushing a ball, trains a small I-JEPA encoder on the frames and freezes it, records what the encoder saw, kills the server with `kill -9` halfway through, goes on, checks that everything reads back bit for bit, and trains a predictor with the windows and weights the database delivers. About a minute and a half on a 4-core CPU, with no data or model from anyone else. The world is small and made up: it shows that the pieces fit, not that a model is good.
+
 ## Record
 
 ```python

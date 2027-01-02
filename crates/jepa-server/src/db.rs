@@ -741,7 +741,8 @@ impl Database {
             ),
         };
         Error::NotFound(format!(
-            "{text}; {waiting} passos ainda esperam o vigia: {why}"
+            "{text}; {waiting} passos ainda esperam o vigia: {why}. Para treinar com eles agora, peça \
+             include_unjudged"
         ))
     }
 

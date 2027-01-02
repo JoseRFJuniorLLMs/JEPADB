@@ -4,7 +4,9 @@
 """
 
 import os
+import pickle
 import signal
+import threading
 import time
 from pathlib import Path
 
@@ -31,6 +33,33 @@ def pasta(tmp_path_factory):
 def db(pasta):
     with jepadb.connect(pasta) as d:
         yield d
+
+
+def mata(db):
+    """`kill -9` no servidor. Ele pode voltar sozinho antes de a próxima linha rodar."""
+    morto = db._server
+    os.kill(morto.pid, signal.SIGKILL)
+    morto.wait()
+
+
+def juntos(n, f):
+    """Roda `f(0)` a `f(n - 1)` ao mesmo tempo, e devolve os erros."""
+    erros, largada = [], threading.Barrier(n)
+
+    def um(i):
+        largada.wait()
+        try:
+            f(i)
+        except BaseException as e:
+            erros.append(e)
+
+    linhas = [threading.Thread(target=um, args=(i,), daemon=True) for i in range(n)]
+    for t in linhas:
+        t.start()
+    for t in linhas:
+        t.join(60)
+    assert not any(t.is_alive() for t in linhas), "alguém ficou preso"
+    return erros
 
 
 def grava(db, ep, fonte, z, a):
@@ -114,8 +143,7 @@ def test_o_que_foi_confirmado_sobrevive_ao_kill_9(tmp_path, pasta):
         if i == 299:
             confirmados = t.flush()
     assert confirmados == 300
-    os.kill(db._server.pid, signal.SIGKILL)
-    db._server.wait()
+    mata(db)
     # Quem grava nem precisa saber: o servidor volta, e ele continua.
     for i in range(500, 900):
         t.append(z[i], action=a[i], ts=i)
@@ -129,7 +157,7 @@ def test_o_que_foi_confirmado_sobrevive_ao_kill_9(tmp_path, pasta):
     certo = list(db.replay(ep, **uso))
     lotes = db.replay(ep, **uso)
     visto = [next(lotes)]
-    os.kill(db._server.pid, signal.SIGKILL)
+    mata(db)
     visto += lotes
     assert [b.index for b in visto] == list(range(6))
     assert all(np.array_equal(x.patches, y.patches) for x, y in zip(visto, certo))
@@ -292,3 +320,75 @@ def test_treinar_ao_vivo_sem_esperar_o_vigia(db):
         *_, ultimo = treino
         assert set(ultimo.first_step) <= {*range(7), *range(50, 57)}
         assert next(db.replay(ep, **pedido, include_unjudged=True)).meta["windows"] == "14"
+
+
+def test_varias_gravacoes_na_mesma_conexao_passam_por_uma_queda(tmp_path, pasta):
+    """Gravar em paralelo, por uma conexão só, é o que o README recomenda para importar."""
+    z, _ = passos(21, 400)
+    with jepadb.connect(tmp_path / "b") as db:
+        ep = nova_epoca(db)
+        meio = threading.Barrier(8, action=lambda: mata(db))
+
+        def uma(i):
+            with db.record(ep, source=f"cam{i}", key="a") as t:
+                for x in z[:200]:
+                    t.append(x)
+                t.flush()
+                meio.wait(30)
+                for x in z[200:]:
+                    t.append(x)
+            assert np.array_equal(db.read(t.trajectory, ep).patches, z)
+
+        assert not juntos(8, uma)
+        assert db.status()["steps"] == 8 * 400
+        assert db._server.poll() is None
+    # Quem subiu o servidor é quem o para: nenhum sobra, nem um segundo que tenha subido junto.
+    with pytest.raises(FileNotFoundError):
+        (tmp_path / "b" / "endpoint").read_text()
+
+
+def test_varios_programas_abrem_o_banco_ao_mesmo_tempo(tmp_path, pasta):
+    abertos = []
+    erros = juntos(4, lambda i: abertos.append(jepadb.connect(tmp_path / "b")))
+    try:
+        assert not erros
+        assert [d.status()["steps"] for d in abertos] == [0] * 4
+        assert sum(d._server is not None for d in abertos) == 1
+    finally:
+        for d in abertos:
+            d.close()
+
+
+def test_a_porta_do_banco_caido_e_de_outro_banco(tmp_path, pasta):
+    """Depois de uma queda de energia, `endpoint` fica na pasta, e a porta pode ter outro dono."""
+    with jepadb.connect(tmp_path / "um") as um, jepadb.connect(tmp_path / "dois") as dois:
+        nova_epoca(dois)
+        mata(dois)
+        dois.close()
+        (tmp_path / "dois" / "endpoint").write_text(um.endpoint)
+        with jepadb.connect(tmp_path / "dois") as volta:
+            assert len(volta.epochs()) == 1 and volta.endpoint != um.endpoint
+        assert not um.epochs()
+
+
+def test_o_servidor_volta_com_quem_o_subiu_parado(tmp_path, pasta):
+    """Com o `DataLoader`, quem subiu o servidor só espera: quem nota a queda é outro processo."""
+    z, _ = passos(22, 40)
+    with jepadb.connect(tmp_path / "b") as dono, pickle.loads(pickle.dumps(dono)) as outro:
+        ep = nova_epoca(dono)
+        mata(dono)
+        with outro.record(ep, source="cam", timeout=20) as t:
+            for x in z:
+                t.append(x)
+        assert t.confirmed == 40
+
+
+def test_a_epoca_lida_do_banco_serve_para_os_dois_papeis(db):
+    ep = db.epoch(b"contexto", target=b"alvo", ema=True, license="MIT", grid=(2, 2), dim=3, dtype="f16")
+    db.approve(ep, person="teste", why="teste")
+    lida = next(e for e in db.epochs() if e.id == ep.id)
+    assert lida == ep
+    with db.record(lida, source="alvo", role="target") as t:
+        for x in passos(23, 5)[0]:
+            t.append(x)
+    assert t.confirmed == 5

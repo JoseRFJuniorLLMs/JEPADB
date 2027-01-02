@@ -1,3 +1,7 @@
+import socket
+import threading
+import time
+
 import numpy as np
 import pytest
 from conftest import nova_epoca, passos
@@ -297,3 +301,84 @@ def test_jepa_0009_r13_a_epoca_e_o_conteudo_do_arquivo(db, tmp_path):
     assert par.roles == ("context", "target")
     with pytest.raises(ValueError, match="context, target"):
         db.record(par, source="cam")
+
+
+class Rede:
+    """Um fio entre o cliente e o servidor. Muda, ela não leva nada nem avisa ninguém, como
+    um Wi-Fi que saiu do alcance. Quem se conecta depois disso passa."""
+
+    def __init__(self, porta):
+        self.porta, self.calado = porta, []
+        self.ouvido = socket.create_server(("127.0.0.1", 0))
+        self.endereco = "grpc://127.0.0.1:%d" % self.ouvido.getsockname()[1]
+        threading.Thread(target=self._atende, daemon=True).start()
+
+    def _atende(self):
+        while True:
+            try:
+                de = self.ouvido.accept()[0]
+            except OSError:
+                return
+            para, mudo = socket.create_connection(("127.0.0.1", self.porta)), threading.Event()
+            self.calado.append(mudo)
+            for a, b in ((de, para), (para, de)):
+                threading.Thread(target=self._leva, args=(a, b, mudo), daemon=True).start()
+
+    def _leva(self, de, para, mudo):
+        try:
+            while dado := de.recv(1 << 16):
+                if not mudo.is_set():
+                    para.sendall(dado)
+            if not mudo.is_set():
+                para.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def emudece(self):
+        for m in self.calado:
+            m.set()
+
+
+def test_rede_que_emudece_nao_prende_ninguem(servidor, monkeypatch):
+    """Sem ninguém fechar a conexão, só quem pergunta descobre que o outro lado sumiu."""
+    monkeypatch.setattr(jepadb.client, "QUIET_S", 1, raising=False)
+    rede = Rede(servidor.port)
+    z, _ = passos(1, 300)
+    feito = []
+
+    def usa():
+        with jepadb.connect(rede.endereco, token=TOKEN) as db:
+            ep = nova_epoca(db)
+            with db.record(ep, source="robô", key="a") as t:
+                for x in z[:200]:
+                    t.append(x)
+                t.flush()
+                rede.emudece()
+                for x in z[200:]:
+                    t.append(x)
+            lotes = db.replay(ep, window=4, batch_size=8, batches=400)
+            next(lotes)
+            rede.emudece()
+            feito.extend([t.confirmed, 1 + sum(1 for _ in lotes)])
+
+    linha = threading.Thread(target=usa, daemon=True)
+    linha.start()
+    linha.join(40)
+    rede.ouvido.close()
+    assert feito == [300, 400]
+
+
+def test_acao_de_outro_tamanho_e_recusada_na_hora(db, servidor, epoca):
+    """Um número só caberia em qualquer tamanho, repetido, e ninguém notaria."""
+    z, a = passos(1, 4)
+    with db.record(epoca, source="cam") as t:
+        t.append(z[0], proprio=[1, 2, 3])
+        t.append(z[1], action=a[1])
+        for errada in (0.5, [1, 2, 3]):
+            with pytest.raises(ValueError, match="action"):
+                t.append(z[2], action=errada)
+        with pytest.raises(ValueError, match="proprio"):
+            t.append(z[2], proprio=1)
+        assert t.append(z[2], action=a[2]) == 2  # a recusada não ficou no lugar de ninguém
+    assert t.confirmed == 3
+    assert np.array_equal(db.read(t.trajectory, epoca).actions[1:], a[1:3])

@@ -360,7 +360,7 @@ fn simple_mixes() -> [Mix; 4] {
 /// foi apagada, bloco foi trocado. Saem as janelas que tocam nisso, só elas, e as
 /// chances das outras voltam a somar 1 na mesma proporção.
 #[test]
-fn jepa_0006_r9_a_tabela_perde_so_as_janelas_que_sairam() {
+fn jepa_0006_r9_jepa_0007_r13_a_tabela_perde_so_as_janelas_que_sairam() {
     let (mut smaller, mut same, mut empty) = (0, 0, 0);
     for seed in 0..400 {
         let mut g = Rng::new(1_000 + seed);

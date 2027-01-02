@@ -7,7 +7,7 @@ use comum::para::{Onde, Para};
 use comum::*;
 use jepa_catalog::TrackKey;
 use jepa_engine::{Backup, Engine, OpenReport, Options};
-use jepa_testkit::{crash_everywhere, CrashPlan, Fault, Faults, Machine};
+use jepa_testkit::{crash_everywhere, Crash, CrashPlan, Fault, Faults, Machine};
 use jepa_types::{BlockRef, Env, EventLog, Result};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -114,7 +114,14 @@ fn jepa_0008_r14_banco_vazio_tambem_se_copia() {
 /// nem a chave, nem os bytes de quem é gravado em claro.
 #[test]
 fn jepa_0008_r16_o_apagado_durante_a_copia_nao_fica_nela() {
-    let m = Machine::new(43);
+    for semente in 0..6 {
+        // Com a compactação no meio, o arquivo inteiro sai; sem ela, sai um pedaço dele.
+        apaga_durante_a_copia(semente, semente % 2 == 0);
+    }
+}
+
+fn apaga_durante_a_copia(semente: u64, compacta: bool) {
+    let m = Machine::new(semente);
     let (env, disco) = Para::novo(m.env());
     let db = abre(env).unwrap();
     let t = vida(&db).unwrap();
@@ -126,7 +133,9 @@ fn jepa_0008_r16_o_apagado_durante_a_copia_nao_fica_nela() {
         db.erase(clara.t, &quem()).unwrap();
         db.erase(cifrada.t, &quem()).unwrap();
         grava(&db, &fica, 20..24).unwrap();
-        db.compact(0.3).unwrap();
+        if compacta {
+            db.compact(0.3).unwrap();
+        }
         let nova = trilha(&db, "nova", true).unwrap();
         grava(&db, &nova, 0..4).unwrap();
         assert!(!copia.is_finished());
@@ -135,30 +144,29 @@ fn jepa_0008_r16_o_apagado_durante_a_copia_nao_fica_nela() {
     });
     assert_eq!(feita.lsn, db.snapshot().lsn());
 
-    // Os vetores em claro: estão no banco vivo só se ainda valem, e na cópia também.
-    let bytes = |t, p| -> Vec<u8> {
-        let v: Vec<f32> = vetores(t, p);
-        v.iter().flat_map(|x| x.to_le_bytes()).collect()
-    };
-    let na_copia = |quais: &[u8]| {
+    // Falta energia logo depois da resposta: o que ela prometeu já está no disco.
+    m.disk.power_off();
+    drop(db);
+    m.disk.reboot(Crash::Power);
+
+    // Os vetores em claro da apagada não estão em arquivo nenhum da cópia.
+    let na_copia = |x: &Trilha, passo| {
+        let v: Vec<f32> = vetores(x.t, passo);
+        let quais: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
         let todos = m.disk.files();
         let meus = todos.iter().filter(|(p, _)| p.starts_with(COPIA));
-        let mut lidos = 0;
-        let achou = meus
-            .filter(|(p, _)| {
-                lidos += 1;
-                let b = m.disk.peek(p).unwrap();
-                b.windows(quais.len()).any(|w| w == quais)
-            })
-            .count();
-        assert!(lidos > 4);
-        achou
+        let tem = |p: &Path| {
+            let b = m.disk.peek(p).unwrap();
+            b.windows(quais.len()).any(|w| w == quais)
+        };
+        meus.filter(|(p, _)| tem(p)).count()
     };
     for p in [0, 5, 13, 21] {
-        assert_eq!(na_copia(&bytes(clara.t, p)), 0, "passo {p} da apagada");
+        assert_eq!(na_copia(&clara, p), 0, "passo {p} da apagada");
     }
-    assert_eq!(na_copia(&bytes(fica.t, 5)), 1, "o teste acha o que existe");
+    assert_eq!(na_copia(&fica, 5), 1, "o teste acha o que existe");
 
+    let db = abre(m.env()).unwrap();
     let copia = cobra(&db, m.env(), Path::new(COPIA), &feita);
     assert_eq!(blocos(&copia), blocos(&db));
     for x in [clara, cifrada] {

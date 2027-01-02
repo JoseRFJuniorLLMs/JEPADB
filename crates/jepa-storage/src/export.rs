@@ -56,7 +56,8 @@ impl Storage {
 }
 
 impl Export {
-    /// Copia os blocos que ainda não foram, e volta com eles no disco.
+    /// Copia os blocos que ainda não foram. Quem os garante no disco é
+    /// [`finish`](Self::finish).
     pub fn add(&mut self, blocks: impl IntoIterator<Item = BlockRef>) -> Result<()> {
         let mut new: BTreeMap<ShardId, Vec<BlockRef>> = BTreeMap::new();
         for b in blocks {
@@ -129,7 +130,7 @@ impl Export {
             let of = self.done.entry(shard).or_default();
             of.insert(b.addr.offset, *b);
         }
-        to.sync().ctx(what)
+        Ok(())
     }
 
     fn header(&self, shard: ShardId) -> Result<ShardHeader> {

@@ -89,7 +89,8 @@ struct Arquivo {
 
 impl Drop for Arquivo {
     fn drop(&mut self) {
-        if !self.disco.0.disco.exists(&self.nome).unwrap() {
+        // Com a máquina desligada não há resposta, e ninguém para aqui.
+        if matches!(self.disco.0.disco.exists(&self.nome), Ok(false)) {
             self.disco.passa(Onde::FechaAntigo, &self.nome);
         }
     }

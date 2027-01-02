@@ -14,6 +14,8 @@ struct Plan {
     fail_set_len: AtomicBool,
     fail_rename: AtomicBool,
     syncs: AtomicU64,
+    /// Um disco que demora, como os de verdade.
+    slow_sync: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -79,6 +81,9 @@ impl File for BadFile {
         self.1.syncs.fetch_add(1, SeqCst);
         if self.1.fail_sync.swap(false, SeqCst) {
             return Err(io::Error::other("defeito no disco"));
+        }
+        if self.1.slow_sync.load(SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         self.0.sync()
     }
@@ -407,6 +412,7 @@ fn um_fsync_serve_a_varios() {
         segment_max_bytes: 20_000,
     };
     let (log, _) = Log::open(env, d.path(), ID, opts).unwrap();
+    plan.slow_sync.store(true, SeqCst);
     let antes = plan.syncs.load(SeqCst);
     std::thread::scope(|s| {
         for t in 0..16u8 {

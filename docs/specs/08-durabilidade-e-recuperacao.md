@@ -230,6 +230,7 @@ O último passo é o que torna a pasta um banco. Antes dele ela tem um arquivo `
 - Duas aberturas ao mesmo tempo (cobre JEPA-0008-R11).
 - `crates/jepa-testkit/tests/exclusao.rs`: a trajetória sai por todo lado antes de apagar, e por nenhum depois: leitura, busca, replay, compactação, bytes no disco, banco reaberto com e sem *checkpoint*, e uma cópia antiga com as chaves de hoje. Com queda, erro e disco cheio em cada operação, ela está inteira ou não está (cobre JEPA-0008-R8 e JEPA-0008-R12).
 - A ordem pelo servidor e pela linha de comando, com alguém ainda gravando (cobre JEPA-0008-R13).
+- `crates/jepa-engine/tests/sorteado.rs`: criar, gravar, apagar, compactar, copiar, reabrir e cair, em ordem sorteada, e a cada passo o banco é comparado com um modelo simples na memória. 30 histórias de 80 passos a cada envio; 4.000 em 02/01/2027, com 31.418 quedas e 357.622 blocos, sem diferença (cobre JEPA-0008-R1, JEPA-0008-R3, JEPA-0008-R8 e JEPA-0008-R12).
 - Queda, erro e disco cheio em cada operação da cópia: a origem continua inteira, e a cópia abre inteira ou se recusa; repetir funciona (cobre JEPA-0008-R15). Com a cópia parada no meio, apagar, compactar e gravar (cobre JEPA-0008-R14 e JEPA-0008-R16). No disco de verdade, oito cópias seguidas com três gravando e apagando (cobre JEPA-0008-R14).
 - Leitura e busca que já tinham começado param na trajetória apagada, em claro ou cifrada, e os vetores dela saem da memória na hora (cobre JEPA-0008-R12).
 

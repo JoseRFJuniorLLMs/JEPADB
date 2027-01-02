@@ -110,6 +110,10 @@ impl Tensors {
         self.steps * step + 64
     }
 
+    pub(crate) fn patches(&self) -> bool {
+        self.patches
+    }
+
     /// Bytes dos *patches* de uma linha.
     pub(crate) fn patch_bytes(&self) -> usize {
         self.steps * self.shape.step_numbers() * self.shape.dtype.size()
@@ -353,7 +357,7 @@ fn numbers<'a>(
 }
 
 /// Os mesmos bytes, como números do tipo da época.
-fn typed(b: Buffer, dtype: Dtype) -> ArrayRef {
+pub(crate) fn typed(b: Buffer, dtype: Dtype) -> ArrayRef {
     let n = b.len() / dtype.size();
     match dtype {
         Dtype::F16 => Arc::new(Float16Array::new(ScalarBuffer::new(b, 0, n), None)),

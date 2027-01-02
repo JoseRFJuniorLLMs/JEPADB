@@ -1,0 +1,8 @@
+# O que o `cargo audit` pode deixar passar, e por quê. Falha de segurança nunca entra aqui.
+[advisories]
+ignore = [
+    # chrono: "sem quem mantenha", sem falha conhecida e sem versão que resolva. Vem com o
+    # Arrow, para tipos de data que não usamos. Sai daqui quando o Arrow trocar de biblioteca,
+    # ou no dia em que houver uma falha. Visto em 02/01/2027.
+    "RUSTSEC-2026-0543",
+]

@@ -113,7 +113,7 @@ steps.actions, steps.ts, steps.summary       # the summary is the mean of the pa
 
 ## Train
 
-New steps only enter training after the watchdog has looked at them. `settle` waits for that:
+New steps only enter training and search after the watchdog has looked at them. `settle` waits for that:
 
 ```python
 db.settle()
@@ -150,7 +150,9 @@ hits = db.search(ep, scene, k=5, horizon=8)
 hits.distance, hits.summary, hits.actions    # from the nearest to the farthest
 ```
 
-`hits.steps[i]` says how many of the steps in row `i` exist: a recording may end before the horizon. The search compares every summary in the database, so it is exact.
+`hits.steps[i]` says how many of the steps in row `i` exist: a recording may end before the horizon. **It keeps one scene in every 16 steps**, 1.6 seconds at 10 steps per second, and compares them all: something shorter than that may not be found. Like training, it only brings what the watchdog has seen, so call `settle` after recording.
+
+Three short programs put all of this together, each with a question to answer: [a car](../python/examples/car.py) that remembers a pedestrian, [a farm](../python/examples/farm.py) that finds the sick plots, and [a factory](../python/examples/factory.py) that points to the seconds worth watching.
 
 ## Erase
 

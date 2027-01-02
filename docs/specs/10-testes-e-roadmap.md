@@ -113,9 +113,9 @@ O MVP são as fases 0 a 3.
 | *Fuzz* dos *parsers* críticos | Blocos (`malformado.rs`), arquivos de blocos (`estragos.rs`), registros do log, e as mensagens que chegam pela rede (`jepa-server/tests/malformado.rs`) |
 | Medidas que se repetem | Saída e comando em [contas](contas/) e em `experimentos/` |
 | SBOM | Vai dentro do pacote, com as licenças de terceiros (`pacote/montar.py`) |
-| Auditoria de dependências | `cargo audit` a cada mudança do `Cargo.lock` e uma vez por semana (`pacote.yml`) |
+| Auditoria de dependências | `cargo audit` a cada mudança do `Cargo.lock` e uma vez por semana (`pacote.yml`). Nenhuma falha conhecida. Uma exceção anotada em `.cargo/audit.toml`: o `chrono`, que vem com o Arrow, está sem quem o mantenha |
 | Política de segurança | [SECURITY.md](../../SECURITY.md) |
-| Instalação limpa | O pacote é instalado, usado, derrubado, conferido e removido em três sistemas sem Rust (`pacote/testar.py`) |
+| Instalação limpa | O pacote é instalado, usado, derrubado, conferido e removido em três sistemas sem Rust, e com o `pyarrow` e o `numpy` mais velhos que o cliente aceita (`pacote/testar.py`) |
 
 As notas estão em [0.1.0](../lancamentos/0.1.0.md), como rascunho. Publicar depende do dono.
 
@@ -142,7 +142,7 @@ São **metas**, não resultados. Máquina de referência: 8 núcleos, 32 GB de R
 | Vigia | até 5 % de uma CPU por fluxo | Com e sem o vigia, mesmo dado |
 | Falso alarme do vigia | até 1 em 1.000 janelas saudáveis | Conjunto de referência, nunca usado para ajustar |
 
-O que já foi medido fica na spec de cada parte, com a saída em [contas](contas/): a confirmação pela rede, na [SPEC-009](09-api-e-integracao-ml.md#medido).
+O que já foi medido fica na spec de cada parte, com a saída em [contas](contas/): a confirmação pela rede e a entrega de janelas, que fica em 42 % do `fio` e **não cumpre a meta**, na [SPEC-009](09-api-e-integracao-ml.md#medido).
 
 Baselines obrigatórios: arquivo cru com `mmap`, Arrow IPC e LanceDB. Se o arquivo cru com um índice simples empatar, isso é dito.
 

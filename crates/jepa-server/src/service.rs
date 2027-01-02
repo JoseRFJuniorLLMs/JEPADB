@@ -2,9 +2,7 @@
 //! traduz; o trabalho está em [`crate::db`].
 
 use crate::api::{self, parse};
-use crate::arrow::{
-    arrow_error, batch_to_steps, list_len, step_schema_with, steps_to_batch, Shape,
-};
+use crate::arrow::{arrow_error, batch_to_steps, list_len, step_schema_with, Shape};
 use crate::auth::Auth;
 use crate::db::{Database, Reading, Replaying};
 use crate::search::{Found, Search};
@@ -418,8 +416,7 @@ impl JepaFlight {
             }
             let part = at..(at.saturating_add(per_message)).min(r.steps.end);
             at = part.end;
-            let steps = db.read_part(&r, part)?;
-            Ok(Some(vec![steps_to_batch(&r.shape, &s, &steps)?]))
+            db.read_message(&r, part, &s).map(|b| Some(vec![b]))
         })
     }
 
@@ -437,10 +434,7 @@ impl JepaFlight {
         let per_message = self.rows_per_message(r.schema.row_bytes())?;
         let schema = r.schema.schema().clone();
         Ok(self.send(permit, schema, move |db| {
-            let Some(rows) = db.next_found(&mut r, per_message)? else {
-                return Ok(None);
-            };
-            Ok(Some(vec![r.schema.batch(&rows)?]))
+            db.next_found_messages(&mut r, per_message)
         }))
     }
 

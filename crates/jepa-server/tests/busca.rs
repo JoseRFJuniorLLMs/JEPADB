@@ -35,6 +35,16 @@ fn run(db: &Database, o: &Search) -> Result<(Vec<FoundRow>, RecordBatch)> {
         rows.extend(r);
     }
     let batch = f.schema.batch(&rows)?;
+    // O caminho da rede, que escreve direto na mensagem, dá o mesmo.
+    for per_message in [1, 4] {
+        let mut f2 = db.search(o)?;
+        let mut got = Vec::new();
+        while let Some(parts) = db.next_found_messages(&mut f2, per_message)? {
+            got.extend(parts);
+        }
+        let want = rows.chunks(per_message).map(|r| f2.schema.batch(r));
+        assert!(got == want.collect::<Result<Vec<_>>>()?, "{per_message}");
+    }
     assert_eq!(f.result.hits.len(), rows.len());
     assert_eq!(batch.schema_ref(), f.schema.schema());
     // É por esta conta que o servidor corta as mensagens.

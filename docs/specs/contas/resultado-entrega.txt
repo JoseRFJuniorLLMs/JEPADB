@@ -1,0 +1,66 @@
+Entrega de dados grandes pelo servidor: onde ia o tempo, e antes e depois do conserto
+(SPEC-009, "Medido"; meta na SPEC-010).
+
+Antes:    main em 767f65d
+Depois:   lotes em ea4b725; leitura e busca com os patches no commit que traz este arquivo
+Comando:  cargo build --release -p jepa-server --example medir_entrega
+          python crates/jepa-server/examples/medir_entrega.py \
+              target/release/examples/medir_entrega /pasta/no/disco claro|cifrado [lotes|read|search]
+Quando:   2027-01-02
+Máquina:  virtual, 4 núcleos Intel Xeon a 2,1 GHz, 15 GB, ext4 em disco virtual.
+          Cliente e servidor na mesma, por TCP, sem TLS.
+Banco:    12 trajetórias de 160 passos, 256 patches, d = 1.024, bf16: 1 GB
+Lote:     8 janelas de 16 passos com os patches, 67 MB
+
+1. Onde ia o tempo de um lote, antes, com o cache de arquivos quente
+   (perf, cpu-clock, todas as linhas de execução do servidor)
+
+                                         em claro    cifrado
+copiar de um lugar para outro                28 %       21 %
+pedir memória nova ao sistema                25 %       16 %
+rede, no sistema                             13 %      8,5 %
+conferir as somas                           6,5 %       10 %
+decifrar                                        -       24 %
+escrever zeros                                5 %        5 %
+ler o arquivo, do cache                       5 %        6 %
+o resto                                      17 %       11 %
+
+   Por etapa, em claro: ler e conferir 25 %, montar as colunas 22 %, montar a
+   mensagem do Arrow 27 %, e os bytes do gRPC 26 %.
+
+2. Antes e depois, recebido pelo pyarrow, em MB/s
+   Lotes: mediana de 7 pedidos de 12 lotes, duas rodadas. Leitura e busca: mediana
+   de 3 vezes 12 pedidos, uma rodada.
+
+                                      antes              depois
+lotes, em claro, cache solto        756  732          1.601  1.626
+lotes, em claro, cache quente       816  782          1.905  1.915
+lotes, cifrado, cache solto         722  730          1.190  1.194
+lotes, cifrado, cache quente        745  743          1.373  1.322
+read, em claro, cache solto           853                1.271
+read, em claro, cache quente        1.029                1.644
+read, cifrado, cache solto            499                1.026
+read, cifrado, cache quente           604                1.180
+search, em claro, cache solto         509                1.169
+search, em claro, cache quente        571                1.422
+search, cifrado, cache solto          438                  899
+search, cifrado, cache quente         523                1.097
+
+   A mesma medida de madrugada, em outra máquina virtual, mais lenta: lotes em claro
+   de 570 e 579 para 1.219 e 1.182 com o cache solto, e de 606 e 607 para 1.488 e
+   1.489 com ele quente.
+
+3. Os tetos, na mesma máquina e na mesma hora, em MB/s
+
+fio, leituras de 8 MB ao acaso, 4 de cada vez, cache solto       3.754   3.835
+fio, o mesmo, cache quente                                      26.431  26.928
+TCP puro, uma conexão, de um Python para outro                   4.795
+pyarrow falando com pyarrow, um lote pronto, sem banco    2.053  2.493 (2 rodadas)
+
+   fio --filename=a --size=2g --rw=randread --bs=8m --numjobs=4 --invalidate=0
+
+   Contra a meta de 80 % do fio: 42 % com o cache solto, e 7 % com ele quente. A
+   segunda não cabe em uma conexão TCP, com banco ou sem: o próprio TCP fica em 18 %.
+   Contra o que o pyarrow entrega sem banco nenhum: de 76 a 93 %.
+
+O que não foi medido: máquina de 8 núcleos, rede de verdade, TLS, e dado real.

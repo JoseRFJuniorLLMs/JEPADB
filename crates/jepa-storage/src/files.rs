@@ -1,13 +1,13 @@
 //! A pasta de shards, os arquivos abertos e a leitura.
 
-use crate::writer::Writer;
+use crate::writer::{Copier, Writer};
 use crate::Options;
 use jepa_format::shard::{Footer, ShardHeader, Trailer, SHARD_HEADER_LEN, TRAILER_LEN};
 use jepa_format::{Block, BlockHead, BlockHeader};
 use jepa_types::error::IoContext;
 use jepa_types::io::{File, OpenMode};
 use jepa_types::limits::MAX_BLOCK_BYTES;
-use jepa_types::{BlockAddr, BlockCipher, Env, Error, Result, ShardId, Want};
+use jepa_types::{BlockAddr, BlockCipher, Env, EpochId, Error, Result, Role, ShardId, Want};
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::ops::Range;
@@ -96,6 +96,13 @@ impl Storage {
             return Err(Error::Conflict("os shards já têm quem escreva".into()));
         }
         Ok(Writer::new(self.0.clone()))
+    }
+
+    /// Quem copia blocos para liberar os arquivos em que eles estão. Trabalha ao lado
+    /// de quem escreve, e pode haver vários. Enquanto um evento não cita o que ele
+    /// fez, quem chama não pode deixar a [coleta](Self::garbage) escolher.
+    pub fn copier(&self, epoch: EpochId, role: Role) -> Result<Copier> {
+        Copier::new(self.0.clone(), (epoch, role))
     }
 
     /// Por que a escrita parou, se parou.

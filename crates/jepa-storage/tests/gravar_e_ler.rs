@@ -307,10 +307,8 @@ fn jepa_0003_r11_copiar_e_coletar_liberam_espaco_sem_perder_bloco() {
     let velhos = vivos(&log);
     w.close().unwrap();
 
-    let mut w = s.writer().unwrap();
     let antigo = log.clone();
-    log.iter().for_each(|r| w.copy(r).unwrap());
-    let novos = w.sync().unwrap();
+    let novos = copia(&s, &log).unwrap();
     // Um retrato velho ainda em uso, e os shards recém-escritos: nada sai.
     let todos: HashSet<_> = velhos
         .iter()
@@ -441,8 +439,8 @@ fn jepa_0003_r11_ler_enquanto_grava_compacta_e_coleta() {
                 let mut log = retratos.lock().unwrap().last().unwrap().to_vec();
                 log.extend(grupo(&mut w, g * 4..g * 4 + 4).unwrap());
                 if g % 4 == 3 {
-                    log.iter().for_each(|r| w.copy(r).unwrap());
-                    for (r, a) in log.iter_mut().zip(w.sync().unwrap()) {
+                    let novos = copia(&s, &log).unwrap();
+                    for (r, a) in log.iter_mut().zip(novos) {
                         r.addr = a;
                     }
                     // O que é velho demais deixa de valer.

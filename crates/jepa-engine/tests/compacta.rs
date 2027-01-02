@@ -8,9 +8,14 @@ use comum::*;
 use jepa_catalog::TrackKey;
 use jepa_engine::{Engine, Options};
 use jepa_testkit::Machine;
-use jepa_types::{BlockRef, Result};
+use jepa_types::io::{DirEntry, File, Fs, OpenMode};
+use jepa_types::{BlockRef, Env, Result};
+use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 fn no_disco(m: &Machine) -> u64 {
     let pasta = Path::new(DIR).join("shards");
@@ -126,6 +131,133 @@ fn jepa_0001_r3_o_retrato_antigo_le_os_mesmos_bytes_durante_cem_compactacoes() {
         confere(&db, &b).unwrap();
     }
     sem_problemas(&db).unwrap();
+}
+
+/// Onde a compactação para no meio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Onde {
+    CriaCopia,
+    ApagaAntigo,
+}
+
+/// Um disco que para uma vez, em `onde`, até o teste mandar seguir.
+#[derive(Debug)]
+struct Para {
+    disco: Arc<dyn Fs>,
+    onde: Mutex<Option<Onde>>,
+    parou: Sender<()>,
+    segue: Mutex<Receiver<()>>,
+}
+
+impl Para {
+    fn passa(&self, aqui: Onde, arquivo: &Path) {
+        let bloco = arquivo.extension().is_some_and(|e| e == "jps");
+        if !bloco || self.onde.lock().unwrap().take_if(|o| *o == aqui).is_none() {
+            return;
+        }
+        self.parou.send(()).unwrap();
+        // Se ninguém mandar, quem está do outro lado ficou preso numa tranca: seguir
+        // é o que deixa o teste acabar, e dizer o que houve.
+        let _ = self
+            .segue
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(20));
+    }
+}
+
+impl Fs for Para {
+    fn open(&self, p: &Path, m: OpenMode) -> io::Result<Box<dyn File>> {
+        if m == OpenMode::CreateNew {
+            self.passa(Onde::CriaCopia, p);
+        }
+        self.disco.open(p, m)
+    }
+    fn remove_file(&self, p: &Path) -> io::Result<()> {
+        self.passa(Onde::ApagaAntigo, p);
+        self.disco.remove_file(p)
+    }
+    fn create_dir_all(&self, p: &Path) -> io::Result<()> {
+        self.disco.create_dir_all(p)
+    }
+    fn read_dir(&self, p: &Path) -> io::Result<Vec<DirEntry>> {
+        self.disco.read_dir(p)
+    }
+    fn exists(&self, p: &Path) -> io::Result<bool> {
+        self.disco.exists(p)
+    }
+    fn rename(&self, a: &Path, b: &Path) -> io::Result<()> {
+        self.disco.rename(a, b)
+    }
+    fn sync_dir(&self, p: &Path) -> io::Result<()> {
+        self.disco.sync_dir(p)
+    }
+}
+
+/// Medido com robôs de verdade: apagar arquivos de um giga com a tranca da gravação
+/// fazia a resposta demorar 1,6 s.
+#[test]
+fn jepa_0003_r13_quem_grava_nao_espera_pela_compactacao() {
+    for onde in [Onde::CriaCopia, Onde::ApagaAntigo] {
+        let m = Machine::new(5);
+        let db = abre(m.env()).unwrap();
+        acervo(&db, &["sai", "sai também", "fica", "sai mais tarde"], 12);
+        db.close().unwrap();
+
+        let (parou, espera) = channel();
+        let (manda, segue) = channel();
+        let env = m.env();
+        let disco = Arc::new(Para {
+            disco: env.fs.clone(),
+            onde: Mutex::new(None),
+            parou,
+            segue: Mutex::new(segue),
+        });
+        let db = abre(Env {
+            fs: disco.clone(),
+            ..env
+        })
+        .unwrap();
+        // O arquivo aberto de quem grava já existe antes.
+        let nova = trilha(&db, "nova", false).unwrap();
+        grava(&db, &nova, 0..4).unwrap();
+        let t = |nome, limpa| trilha(&db, nome, limpa).unwrap();
+        let (fica, depois) = (t("fica", true), t("sai mais tarde", false));
+        for x in [t("sai", true), t("sai também", false)] {
+            db.erase(x.t, &quem()).unwrap();
+        }
+        *disco.onde.lock().unwrap() = Some(onde);
+        std::thread::scope(|s| {
+            let compacta = s.spawn(|| db.compact(0.2).unwrap());
+            espera.recv_timeout(Duration::from_secs(20)).unwrap();
+
+            grava(&db, &nova, 4..8).unwrap();
+            db.erase(depois.t, &quem()).unwrap();
+            let snap = db.snapshot();
+            for b in snap.blocks().filter(|b| b.block.trajectory == fica.t) {
+                confere(&db, &b.block).unwrap();
+            }
+            drop(snap);
+            assert!(!compacta.is_finished(), "{onde:?}: não era no meio");
+            manda
+                .send(())
+                .unwrap_or_else(|_| panic!("{onde:?}: gravar esperou a compactação"));
+            let c = compacta.join().unwrap();
+            assert!(
+                c.moved_blocks >= 12 && !c.collected.removed.is_empty(),
+                "{c:?}"
+            );
+        });
+        // O que foi apagado no meio da cópia não voltou.
+        let snap = db.snapshot();
+        assert!(snap.blocks().all(|b| b.block.trajectory != depois.t));
+        assert_eq!(snap.blocks().count(), 12 + 2);
+        drop(snap);
+        for b in blocos(&db) {
+            confere(&db, &b).unwrap();
+        }
+        sem_problemas(&db).unwrap();
+    }
 }
 
 /// Um bloco estragado não para a compactação nem é copiado adiante.

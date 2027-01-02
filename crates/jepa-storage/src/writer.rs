@@ -68,6 +68,74 @@ impl Inner {
         })
     }
 
+    fn create_shard(&self, (epoch, role): Key) -> Result<OpenShard> {
+        let env = &self.env;
+        let created_us = env.clock.wall_us();
+        let acaso = env.random().ctx(|| "acaso para o nome do shard".into())?;
+        let header = ShardHeader {
+            shard: ShardId::new(created_us, acaso),
+            epoch,
+            role,
+            created_us,
+        };
+        let path = self.path(header.shard);
+        // Antes de o arquivo existir, para a coleta nunca o ver sem dono.
+        lock(&self.written).insert(header.shard, None);
+        let r = env.fs.open(&path, OpenMode::CreateNew).and_then(|f| {
+            f.write_all_at(0, &header.encode())
+                // Se não sair agora, a próxima coleta tira.
+                .inspect_err(|_| drop(env.fs.remove_file(&path)))?;
+            Ok(f)
+        });
+        let file: Arc<dyn File> = match r {
+            Ok(f) => f.into(),
+            Err(e) => {
+                lock(&self.written).remove(&header.shard);
+                return Err(Error::io(format!("criar o shard {}", header.shard), &e));
+            }
+        };
+        self.remember(header.shard, file.clone());
+        Ok(OpenShard {
+            header,
+            file,
+            end: SHARD_HEADER_LEN as u64,
+            blocks: Vec::new(),
+            before: None,
+            named: false,
+        })
+    }
+
+    /// Põe um bloco no fim do shard, sem esperar o disco. Se der erro ele não entrou.
+    fn put(&self, s: &mut OpenShard, bytes: &[u8], mut block: BlockRef) -> Result<BlockAddr> {
+        block.addr.shard = s.header.shard;
+        block.addr.offset = s.end.next_multiple_of(BLOCK_ALIGN);
+        if let Err(e) = s.file.write_all_at(block.addr.offset, bytes) {
+            // Pode ter ficado um pedaço.
+            let _ = self.undo(&*s.file, s.header.shard, s.end);
+            return Err(Error::io(format!("gravar no shard {}", s.header.shard), &e));
+        }
+        s.before.get_or_insert((s.end, s.blocks.len()));
+        s.end = block.addr.offset + bytes.len() as u64;
+        s.blocks.push(block);
+        Ok(block.addr)
+    }
+
+    /// Escreve o rodapé e garante o arquivo. Daí em diante ele não muda.
+    fn seal(&self, s: &OpenShard) -> Result<()> {
+        let shard = s.header.shard;
+        if let Err(e) = write_footer(&*s.file, &s.header, &s.blocks) {
+            // Sem espaço, por exemplo: o shard segue aberto e inteiro.
+            self.undo(&*s.file, shard, s.end)?;
+            return Err(e);
+        }
+        self.sync_or_break(format!("selar o shard {shard}"), s.file.sync())
+    }
+
+    fn sync_names(&self) -> Result<()> {
+        let r = self.env.fs.sync_dir(&self.dir);
+        self.sync_or_break(format!("sincronizar {}", self.dir.display()), r)
+    }
+
     /// Um `fsync`. Se falhar, a escrita para.
     fn sync_or_break(&self, what: String, r: io::Result<()>) -> Result<()> {
         r.map_err(|e| {
@@ -104,32 +172,12 @@ impl Writer {
             block: block.header().block,
             hash: block.hash(),
         };
-        self.add(block.bytes(), block.block_ref(addr))
-    }
-
-    /// Junta ao grupo a cópia de um bloco confirmado, byte a byte, para liberar o
-    /// arquivo em que ele está. O endereço novo sai do [`sync`](Self::sync); o
-    /// antigo vale até um evento trocá-lo.
-    pub fn copy(&mut self, block: &BlockRef) -> Result<()> {
-        let bytes = Storage(self.inner.clone()).read_raw(&block.addr)?;
-        self.add(&bytes, *block)
-    }
-
-    fn add(&mut self, bytes: &[u8], mut block: BlockRef) -> Result<()> {
+        let block_ref = block.block_ref(addr);
         let inner = self.inner.clone();
         inner.check_writable()?;
-        let s = self.shard_for((block.epoch, block.role))?;
-        block.addr.shard = s.header.shard;
-        block.addr.offset = s.end.next_multiple_of(BLOCK_ALIGN);
-        if let Err(e) = s.file.write_all_at(block.addr.offset, bytes) {
-            // Pode ter ficado um pedaço.
-            let _ = inner.undo(&*s.file, s.header.shard, s.end);
-            return Err(Error::io(format!("gravar no shard {}", s.header.shard), &e));
-        }
-        s.before.get_or_insert((s.end, s.blocks.len()));
-        s.end = block.addr.offset + bytes.len() as u64;
-        s.blocks.push(block);
-        self.group.push(block.addr);
+        let s = self.shard_for((block_ref.epoch, block_ref.role))?;
+        let addr = inner.put(s, block.bytes(), block_ref)?;
+        self.group.push(addr);
         Ok(())
     }
 
@@ -145,48 +193,11 @@ impl Writer {
             self.seal(key)?;
         }
         if !self.open.contains_key(&key) {
-            let novo = self.create(key)?;
+            let novo = self.inner.create_shard(key)?;
             self.open.insert(key, novo);
         }
         let s = self.open.get_mut(&key);
         s.ok_or_else(|| Error::Invalid("sem shard aberto".into()))
-    }
-
-    fn create(&self, (epoch, role): Key) -> Result<OpenShard> {
-        let (inner, env) = (&self.inner, &self.inner.env);
-        let created_us = env.clock.wall_us();
-        let acaso = env.random().ctx(|| "acaso para o nome do shard".into())?;
-        let header = ShardHeader {
-            shard: ShardId::new(created_us, acaso),
-            epoch,
-            role,
-            created_us,
-        };
-        let path = inner.path(header.shard);
-        // Antes de o arquivo existir, para a coleta nunca o ver sem dono.
-        lock(&inner.written).insert(header.shard, None);
-        let r = env.fs.open(&path, OpenMode::CreateNew).and_then(|f| {
-            f.write_all_at(0, &header.encode())
-                // Se não sair agora, a próxima coleta tira.
-                .inspect_err(|_| drop(env.fs.remove_file(&path)))?;
-            Ok(f)
-        });
-        let file: Arc<dyn File> = match r {
-            Ok(f) => f.into(),
-            Err(e) => {
-                lock(&inner.written).remove(&header.shard);
-                return Err(Error::io(format!("criar o shard {}", header.shard), &e));
-            }
-        };
-        inner.remember(header.shard, file.clone());
-        Ok(OpenShard {
-            header,
-            file,
-            end: SHARD_HEADER_LEN as u64,
-            blocks: Vec::new(),
-            before: None,
-            named: false,
-        })
     }
 
     /// Espera o disco ter todo o grupo, com um `fsync` por shard tocado, e devolve
@@ -206,8 +217,7 @@ impl Writer {
             )?;
         }
         if tocados().any(|s| !s.named) {
-            let r = inner.env.fs.sync_dir(&inner.dir);
-            inner.sync_or_break(format!("sincronizar {}", inner.dir.display()), r)?;
+            inner.sync_names()?;
         }
         for s in self.open.values_mut() {
             s.named |= s.before.take().is_some();
@@ -233,14 +243,8 @@ impl Writer {
         let Some(s) = self.open.get(&key) else {
             return Ok(());
         };
-        let (inner, shard) = (&self.inner, s.header.shard);
-        if let Err(e) = write_footer(&*s.file, &s.header, &s.blocks) {
-            // Sem espaço, por exemplo: o shard segue aberto e inteiro.
-            inner.undo(&*s.file, shard, s.end)?;
-            return Err(e);
-        }
-        inner.sync_or_break(format!("selar o shard {shard}"), s.file.sync())?;
-        inner.stop_writing(shard);
+        self.inner.seal(s)?;
+        self.inner.stop_writing(s.header.shard);
         self.open.remove(&key);
         Ok(())
     }
@@ -260,6 +264,79 @@ impl Writer {
         });
         let keys: Vec<Key> = self.open.keys().copied().collect();
         keys.into_iter().try_for_each(|k| self.seal(k))
+    }
+}
+
+/// Bytes copiados entre dois `fsync`. Os da mesma partição esperam uns pelos outros, e
+/// quem grava não pode esperar por um giga de cópias.
+const COPY_SYNC_BYTES: u64 = 8 << 20;
+
+/// Copia blocos confirmados, byte a byte, para um arquivo só das cópias, e assim quem
+/// grava não espera por elas. O endereço antigo vale até um evento trocá-lo, e isso só
+/// depois de [`finish`](Self::finish). Largar sem ele apaga o arquivo.
+#[derive(Debug)]
+pub struct Copier {
+    inner: Arc<Inner>,
+    shard: OpenShard,
+    /// Bytes ainda sem `fsync`.
+    loose: u64,
+    finished: bool,
+}
+
+impl Copier {
+    pub(crate) fn new(inner: Arc<Inner>, key: Key) -> Result<Self> {
+        inner.check_writable()?;
+        Ok(Self {
+            shard: inner.create_shard(key)?,
+            inner,
+            loose: 0,
+            finished: false,
+        })
+    }
+
+    /// Copia um bloco, que tem de ser da mesma época e do mesmo papel, e diz o
+    /// endereço que ele vai ter.
+    pub fn copy(&mut self, block: &BlockRef) -> Result<BlockAddr> {
+        let h = &self.shard.header;
+        if (block.epoch, block.role) != (h.epoch, h.role) {
+            return Err(Error::Invalid(format!(
+                "o bloco {} não é da época e do papel do shard {}",
+                block.addr.block, h.shard
+            )));
+        }
+        let bytes = Storage(self.inner.clone()).read_raw(&block.addr)?;
+        self.inner.check_writable()?;
+        let addr = self.inner.put(&mut self.shard, &bytes, *block)?;
+        self.loose += addr.len;
+        if self.loose >= COPY_SYNC_BYTES {
+            let what = format!("sincronizar o shard {}", addr.shard);
+            self.inner.sync_or_break(what, self.shard.file.sync())?;
+            self.loose = 0;
+        }
+        Ok(addr)
+    }
+
+    /// Sela o arquivo e garante tudo no disco. Só agora um evento pode citar os
+    /// endereços.
+    pub fn finish(mut self) -> Result<()> {
+        self.inner.seal(&self.shard)?;
+        self.inner.sync_names()?;
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for Copier {
+    fn drop(&mut self) {
+        let (inner, shard) = (&self.inner, self.shard.header.shard);
+        // Ninguém o cita: sai já, porque quem parou pode ter parado por falta de
+        // espaço. Se não sair agora, a coleta tira.
+        if !self.finished && inner.env.fs.remove_file(&inner.path(shard)).is_ok() {
+            inner.forget(shard);
+            lock(&inner.written).remove(&shard);
+        } else {
+            inner.stop_writing(shard);
+        }
     }
 }
 

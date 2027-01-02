@@ -15,6 +15,8 @@
 //!   nem isso dá certo, ou se um `fsync` falha, a escrita para até reabrir, e a
 //!   leitura continua. Repetir o `fsync` não conserta: o sistema pode já ter
 //!   esquecido o que faltava gravar.
+//! - **Quem grava não espera pela arrumação.** A compactação copia para um arquivo só
+//!   dela ([`Copier`]), e a coleta escolhe o que sai antes de apagar ([`Garbage`]).
 //! - **Dano em bloco confirmado nunca é cortado nem pulado**: é relatado. Só se
 //!   corta depois do último byte confirmado. É a lição mais cara do HeraclitusDB,
 //!   onde um bit trocado no meio do arquivo era tomado por cauda rasgada.
@@ -30,8 +32,8 @@ mod writer;
 pub use check::{Problem, ShardCheck};
 pub use files::{ShardInfo, Storage};
 pub use jepa_types::{BlockAddr, BlockRef};
-pub use recover::{Collected, Recovery};
-pub use writer::Writer;
+pub use recover::{Collected, Garbage, Recovery};
+pub use writer::{Copier, Writer};
 
 /// Os parâmetros. Os valores iniciais são escolha, e não medida.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

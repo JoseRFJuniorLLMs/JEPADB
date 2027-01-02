@@ -249,7 +249,7 @@ A abertura só confere tamanhos e rodapés. O conteúdo é conferido a cada leit
 
 **Ler.** Por `pread`, e não por `mmap`. Um trecho de passos lê o começo do bloco e só os *payloads* pedidos. Em bloco cifrado é igual: cada parte se abre sozinha. Bloco íntegro no endereço de outro também é erro.
 
-**Liberar espaço.** A compactação copia os blocos vivos para um shard aberto, e um evento troca os endereços. O arquivo antigo só é apagado quando nenhum retrato em uso o cita. Um shard que este processo escreveu espera ainda `storage.gc_grace_s` depois de selado, porque o retrato que o cita pode estar por sair.
+**Liberar espaço.** A compactação copia os blocos vivos de arquivos quase mortos para um shard novo, só das cópias, sela, e um evento troca os endereços. Quem grava não espera por isso, nem pela hora de apagar o arquivo antigo. O arquivo antigo só é apagado quando nenhum retrato em uso o cita. Um shard que este processo escreveu espera ainda `storage.gc_grace_s` depois de selado, porque o retrato que o cita pode estar por sair.
 
 `Engine::compact(min_dead)` escolhe os arquivos selados em que ao menos essa parte dos bytes de bloco está morta, por trajetória apagada ou trilha aposentada. Com 0,5, cada byte copiado libera ao menos outro. A cópia é byte a byte, com o BLAKE3 conferido antes: bloco cifrado continua com o mesmo *nonce* e a mesma chave, e bloco ilegível fica onde está, segura o arquivo dele e é relatado. A ordem é a de toda escrita, arquivo primeiro e evento depois, em grupos de até 32 MiB para não segurar quem grava. Uma queda no meio deixa o bloco no endereço antigo. É preciso ter espaço para as cópias antes de liberar o dos arquivos velhos. Hoje ela só roda quando alguém chama.
 
@@ -273,6 +273,7 @@ Ligada a blocos já confirmados: surpresa, incerteza e ganho de aprendizado por 
 - **JEPA-0003-R10** Ler um trecho DEVE ler do disco só o começo do bloco e os *payloads* dos passos pedidos, e DEVE conferir cada parte lida.
 - **JEPA-0003-R11** A coleta NÃO DEVE apagar shard citado por um retrato em uso, nem shard que ainda recebe blocos.
 - **JEPA-0003-R12** Uma parte cifrada NÃO DEVE abrir no lugar de outra, do mesmo bloco ou de outro com a mesma chave. Dentro de um bloco, nenhum *nonce* PODE se repetir.
+- **JEPA-0003-R13** Compactar e apagar arquivos NÃO DEVEM fazer quem grava, apaga ou lê esperar por uma cópia ou por um arquivo que sai.
 
 ## Invariantes
 
@@ -317,6 +318,7 @@ Medido uma vez, em uma máquina virtual de 4 núcleos: 722 MB/s gravando com um 
 - Todo trecho de todo bloco é igual ao do bloco inteiro, e os bytes lidos do disco são contados (cobre JEPA-0003-R10).
 - Compactar e coletar com um retrato antigo ainda em uso: ele lê os mesmos bytes (cobre JEPA-0003-R11).
 - Cada parte no lugar de cada outra, também entre blocos de mesmo sorteio, e o maior bloco com 257 *nonces* diferentes (cobre JEPA-0003-R12).
+- Com a compactação parada no meio, ao criar o arquivo das cópias e ao apagar um antigo, gravar, apagar e ler terminam (cobre JEPA-0003-R13).
 
 ## Questões em aberto
 

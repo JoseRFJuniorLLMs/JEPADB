@@ -408,6 +408,21 @@ impl KeyStore {
         Ok(())
     }
 
+    /// Copia todas as chaves para `dir`, como estão: as destruídas vão destruídas, e as
+    /// cifradas continuam precisando da mesma chave mestra.
+    pub fn copy_to(&self, dir: &Path) -> Result<()> {
+        // Com a tranca, nenhuma nasce nem é destruída no meio.
+        let k = self.lock();
+        let what = || format!("copiar as chaves para {}", dir.display());
+        self.env.create_dir(dir).ctx(what)?;
+        for n in 1..=k.file {
+            let b = self.env.read(&self.dir.join(name(n)), MAX_FILE);
+            let b = Zeroizing::new(b.ctx(what)?);
+            self.env.publish(&dir.join(name(n)), &b).ctx(what)?;
+        }
+        Ok(())
+    }
+
     /// A cifra da trajetória, com a chave lida agora do disco.
     pub fn cipher(&self, t: TrajectoryId) -> Result<TrajectoryCipher> {
         // Com a tranca: uma chave sendo destruída não pode ser lida no meio.

@@ -262,7 +262,7 @@ impl Inner {
 
     /// Lê `part`, contada do começo do bloco. Confere que o arquivo tem o bloco
     /// **antes** de alocar.
-    fn read(&self, addr: &BlockAddr, part: Range<u64>) -> Result<Vec<u8>> {
+    pub fn read(&self, addr: &BlockAddr, part: Range<u64>) -> Result<Vec<u8>> {
         if addr.len > MAX_BLOCK_BYTES || part.end > addr.len {
             return Err(damaged(addr, "o tamanho não é possível"));
         }

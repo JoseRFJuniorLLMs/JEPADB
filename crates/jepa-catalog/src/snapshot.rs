@@ -1368,14 +1368,12 @@ impl Snapshot {
     /// As entregas que usaram algum destes passos: é como se acham os lotes que já
     /// saíram com um trecho que depois foi para a quarentena. Os trechos de cada
     /// entrega são lidos do log.
+    ///
+    /// Vale também para o que já saiu do catálogo, apagado ou recodificado. Por isso
+    /// olha todas: o trecho de hoje pode ter entrado depois da entrega.
     pub fn deliveries_using(&self, log: &dyn EventLog, r: &StepRange) -> Result<Vec<DeliveryInfo>> {
-        // Ninguém entrega um passo antes de ele ser confirmado.
-        let from = self.segments_in(r.track, r.first..r.end);
-        let Some(from) = from.map(|g| g.segment.first_lsn).min() else {
-            return Ok(Vec::new());
-        };
         let mut out = Vec::new();
-        for info in self.deliveries(from) {
+        for info in self.deliveries(Lsn::ZERO) {
             let Event::ReplayDelivered(d) = read_event(log, info.at)? else {
                 return Err(Error::Corrupt(format!("{:?} não é uma entrega", info.at)));
             };
@@ -1389,6 +1387,9 @@ impl Snapshot {
 
     /// Os passos de `track` que ainda faltam na época nova. É por aqui que uma
     /// recodificação interrompida sabe de onde continuar.
+    ///
+    /// Erro se a trilha nova começa depois da antiga, como na troca de época ao vivo:
+    /// trilha só cresce para a frente, e o começo não entra mais nela.
     pub fn missing_in(&self, track: TrackKey, epoch: EpochId, role: Role) -> Result<Range<u32>> {
         let old = self.track_or(&track)?;
         let new = TrackKey {
@@ -1397,6 +1398,14 @@ impl Snapshot {
             ..track
         };
         Ok(match self.track(&new) {
+            Some(n) if n.first > old.first => {
+                return Err(Error::Conflict(format!(
+                    "{new} começa no passo {}, e os passos {} a {} de {track} não entram mais nela",
+                    n.first,
+                    old.first,
+                    n.first.min(old.end) - 1
+                )))
+            }
             Some(n) => n.end.clamp(old.first, old.end)..old.end,
             None => old.first..old.end,
         })

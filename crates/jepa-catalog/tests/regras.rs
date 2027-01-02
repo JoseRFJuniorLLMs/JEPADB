@@ -506,3 +506,80 @@ fn jepa_0005_r8_a_licenca_sai_junto() {
     );
     assert_eq!(code(w.snap.licenses([EpochId(9)])), "JEPA_E_NOT_FOUND");
 }
+
+/// Um treino usou o trecho, e depois ele saiu do catálogo: recodificado, ou
+/// apagado. Quem pergunta que lotes o usaram não pode ouvir "nenhum".
+#[test]
+fn jepa_0006_r9_lote_entregue_e_achado_depois_que_o_trecho_saiu() {
+    let mut w = World::default();
+    let (e1, e2) = (w.active_epoch(1, 8), w.active_epoch(2, 8));
+    let s = w.source("cam");
+    let (a, b) = (w.trajectory(s, "a"), w.trajectory(s, "b"));
+    w.commit(e1, a, 0, 8).unwrap();
+    w.commit(e1, b, 0, 8).unwrap();
+    let range = |t, first, end| StepRange {
+        track: track(e1, t),
+        first,
+        end,
+    };
+    for (first_batch, ranges) in [(0, vec![range(a, 0, 4)]), (1, vec![range(b, 2, 6)])] {
+        let d = Delivery {
+            run: [7; 16],
+            first_batch,
+            batches: 1,
+            catalog: w.snap.lsn(),
+            ranges,
+        };
+        w.apply(Event::ReplayDelivered(d)).unwrap();
+    }
+    let lotes = |w: &World, r| -> Vec<u64> {
+        let found = w.snap.deliveries_using(&w.log, &r).unwrap();
+        found.iter().map(|d| d.first_batch).collect()
+    };
+    assert_eq!(lotes(&w, range(a, 0, 8)), [0]);
+
+    let retire = Event::TrackRetired {
+        track: track(e1, a),
+        covered_by: (e2, Role::Shared),
+    };
+    w.commit(e2, a, 0, 8).unwrap();
+    w.apply(retire.clone()).unwrap();
+    assert_eq!(lotes(&w, range(a, 0, 8)), [0], "recodificado");
+    // De volta à época antiga: os passos de agora são mais novos que a entrega.
+    w.commit(e1, a, 0, 8).unwrap();
+    assert_eq!(lotes(&w, range(a, 0, 8)), [0], "recodificado de volta");
+    w.apply(Event::TrajectoryErased {
+        trajectory: b,
+        actor: Actor::Person("ana".into()),
+        at_us: 0,
+    })
+    .unwrap();
+    assert_eq!(lotes(&w, range(b, 0, 8)), [1], "apagado");
+    assert_eq!(lotes(&w, range(b, 6, 8)), [0u64; 0]);
+}
+
+/// Quem trocou de modelo ao vivo tem a trilha nova a partir da troca. O começo
+/// falta nela, e dizer que não falta nada faria o recodificador parar contente.
+#[test]
+fn jepa_0005_r9_o_que_falta_antes_da_troca_ao_vivo_nao_some() {
+    let mut w = World::default();
+    let (e1, e2) = (w.active_epoch(1, 8), w.active_epoch(2, 8));
+    let s = w.source("cam");
+    let t = w.trajectory(s, "a");
+    w.commit(e1, t, 0, 8).unwrap();
+    w.commit(e2, t, 8, 4).unwrap();
+    let falta = w.snap.missing_in(track(e1, t), e2, Role::Shared);
+    assert_eq!(code(falta), "JEPA_E_CONFLICT");
+}
+
+#[test]
+fn jepa_0005_r1_a_mesma_epoca_nao_muda_de_permissao_em_silencio() {
+    let mut w = World::default();
+    w.update(|d| d.epoch("vit", &epoch(1, 8))).unwrap();
+    let mut other = epoch(1, 8);
+    other.lossy_allowed = !other.lossy_allowed;
+    assert_eq!(
+        code(w.update(|d| d.epoch("vit", &other))),
+        "JEPA_E_CONFLICT"
+    );
+}

@@ -75,9 +75,11 @@
 //! ```
 
 mod checkpoint;
+mod compact;
 mod engine;
 mod identity;
 mod verify;
 
+pub use compact::Compacted;
 pub use engine::{Committed, Engine, NewBlock, OpenReport, Options};
 pub use verify::{Problem, VerifyReport};

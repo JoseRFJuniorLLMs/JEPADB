@@ -39,84 +39,68 @@ pub enum Content {
     },
 }
 
-/// As colunas de um lote de treino.
+/// As colunas de tensor de quem manda uma sequência de passos por linha. O replay e
+/// a busca usam as mesmas, e o cliente lê as duas do mesmo jeito.
 #[derive(Debug, Clone)]
-pub struct WindowSchema {
+pub(crate) struct Tensors {
     shape: Shape,
+    /// Passos por linha.
     steps: usize,
     /// O que não foi pedido nem aparece no esquema.
     patches: bool,
-    media_only: bool,
-    schema: SchemaRef,
 }
 
-impl WindowSchema {
-    pub fn new(
-        shape: Shape,
-        steps: u32,
-        patches: bool,
-        media_only: bool,
-        metadata: HashMap<String, String>,
-    ) -> Result<Self> {
-        let steps = steps as usize;
-        let largest = steps * shape.step_numbers().max(shape.action).max(shape.proprio);
+impl Tensors {
+    pub(crate) fn new(shape: Shape, steps: usize, patches: bool) -> Result<Self> {
+        let of_step = [
+            if patches { shape.step_numbers() } else { 0 },
+            shape.scene_numbers(),
+            shape.patches,
+            shape.action,
+            shape.proprio,
+        ];
+        let largest = of_step.iter().max().map_or(0, |n| n.saturating_mul(steps));
         if i32::try_from(largest).is_err() {
             return Err(Error::too_large(
-                "números em uma janela",
+                "números em uma linha",
                 largest as u64,
                 i32::MAX as u64,
             ));
-        }
-        let mut f = vec![
-            Field::new("batch", DataType::UInt64, false),
-            Field::new("trajectory", DataType::UInt64, false),
-            Field::new("first_step", DataType::UInt32, false),
-            Field::new("probability", DataType::Float64, false),
-            Field::new("weight", DataType::Float64, false),
-        ];
-        let floats = |n| list(float_item(), n);
-        let flags = |n| list(flag_item(), n);
-        if media_only {
-            f.push(Field::new("media", DataType::Utf8, false));
-            f.push(Field::new("media_sha256", DataType::Utf8, true));
-        } else {
-            let number = item(shape.dtype);
-            f.push(Field::new("ts_capture_us", list(ts_item(), steps), false));
-            if patches {
-                let n = steps * shape.step_numbers();
-                f.push(Field::new("patches", list(number.clone(), n), false));
-            }
-            f.push(Field::new("absent", flags(steps * shape.patches), false));
-            let n = steps * shape.scene_numbers();
-            f.push(Field::new("summary", list(number, n), false));
-            if shape.action > 0 {
-                f.push(Field::new("action_in", floats(steps * shape.action), false));
-                f.push(Field::new("has_action", flags(steps), false));
-            }
-            if shape.proprio > 0 {
-                f.push(Field::new("proprio", floats(steps * shape.proprio), false));
-                f.push(Field::new("has_proprio", flags(steps), false));
-            }
-            f.push(Field::new(ERROR_COLUMN, DataType::Float32, false));
         }
         Ok(Self {
             shape,
             steps,
             patches,
-            media_only,
-            schema: Arc::new(Schema::new_with_metadata(f, metadata)),
         })
     }
 
-    pub fn schema(&self) -> &SchemaRef {
-        &self.schema
+    pub(crate) fn fields(&self) -> Vec<Field> {
+        let (shape, steps) = (&self.shape, self.steps);
+        let floats = |n| list(float_item(), n);
+        let flags = |n| list(flag_item(), n);
+        let number = item(shape.dtype);
+        let mut f = vec![Field::new("ts_capture_us", list(ts_item(), steps), false)];
+        if self.patches {
+            let n = steps * shape.step_numbers();
+            f.push(Field::new("patches", list(number.clone(), n), false));
+        }
+        f.push(Field::new("absent", flags(steps * shape.patches), false));
+        let n = steps * shape.scene_numbers();
+        f.push(Field::new("summary", list(number, n), false));
+        if shape.action > 0 {
+            f.push(Field::new("action_in", floats(steps * shape.action), false));
+            f.push(Field::new("has_action", flags(steps), false));
+        }
+        if shape.proprio > 0 {
+            f.push(Field::new("proprio", floats(steps * shape.proprio), false));
+            f.push(Field::new("has_proprio", flags(steps), false));
+        }
+        f.push(Field::new(ERROR_COLUMN, DataType::Float32, false));
+        f
     }
 
     /// Bytes de uma linha, para dividir mensagens.
-    pub fn row_bytes(&self) -> usize {
-        if self.media_only {
-            return 2048;
-        }
+    pub(crate) fn row_bytes(&self) -> usize {
         let s = &self.shape;
         let patches = if self.patches { s.step_numbers() } else { 0 };
         let step = (patches + s.scene_numbers()) * s.dtype.size()
@@ -126,62 +110,27 @@ impl WindowSchema {
         self.steps * step + 64
     }
 
-    pub fn batch(&self, rows: &[WindowRow]) -> Result<RecordBatch> {
-        let mut cols: Vec<ArrayRef> = vec![
-            Arc::new(UInt64Array::from_iter_values(rows.iter().map(|r| r.batch))),
-            Arc::new(UInt64Array::from_iter_values(
-                rows.iter().map(|r| r.trajectory),
-            )),
-            Arc::new(UInt32Array::from_iter_values(
-                rows.iter().map(|r| r.first_step),
-            )),
-            Arc::new(Float64Array::from_iter_values(
-                rows.iter().map(|r| r.probability),
-            )),
-            Arc::new(Float64Array::from_iter_values(
-                rows.iter().map(|r| r.weight),
-            )),
-        ];
-        if self.media_only {
-            self.media(rows, &mut cols)?;
-        } else {
-            self.steps(rows, &mut cols)?;
-        }
-        RecordBatch::try_new(self.schema.clone(), cols).map_err(arrow_error)
-    }
-
-    fn media(&self, rows: &[WindowRow], cols: &mut Vec<ArrayRef>) -> Result<()> {
-        let mut uris = Vec::with_capacity(rows.len());
-        let mut hashes = Vec::with_capacity(rows.len());
-        for r in rows {
-            let Content::Media { uri, sha256 } = &r.content else {
-                return Err(wrong_kind());
-            };
-            uris.push(uri.as_str());
-            hashes.push(sha256.map(|h| h.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-        }
-        cols.push(Arc::new(StringArray::from_iter_values(uris)));
-        cols.push(Arc::new(StringArray::from(hashes)));
-        Ok(())
-    }
-
-    fn steps(&self, rows: &[WindowRow], cols: &mut Vec<ArrayRef>) -> Result<()> {
+    /// Uma linha por sequência, cada uma com todos os passos que o esquema diz.
+    pub(crate) fn columns<'a>(
+        &self,
+        rows: impl ExactSizeIterator<Item = Result<&'a [StepData]>>,
+        cols: &mut Vec<ArrayRef>,
+    ) -> Result<()> {
         let s = &self.shape;
-        let mut all: Vec<&StepData> = Vec::with_capacity(rows.len() * self.steps);
+        let n_rows = rows.len();
+        let mut all: Vec<&StepData> = Vec::with_capacity(n_rows * self.steps);
         for r in rows {
-            match &r.content {
-                Content::Steps(v) if v.len() == self.steps => all.extend(v),
-                Content::Steps(v) => {
-                    return Err(Error::Corrupt(format!(
-                        "janela com {} passos, e a política pede {}",
-                        v.len(),
-                        self.steps
-                    )))
-                }
-                Content::Media { .. } => return Err(wrong_kind()),
+            let v = r?;
+            if v.len() != self.steps {
+                return Err(Error::Corrupt(format!(
+                    "sequência com {} passos, e o pedido é de {}",
+                    v.len(),
+                    self.steps
+                )));
             }
+            all.extend(v);
         }
-        let valid = || vec![true; rows.len()];
+        let valid = || vec![true; n_rows];
         let put = |item, per_step: usize, values| {
             fixed(item, self.steps * per_step, values, valid()).map(Some)
         };
@@ -238,6 +187,99 @@ impl WindowSchema {
             all.chunks(self.steps)
                 .map(|w| w.iter().map(|d| d.err_rel_max).fold(0.0, f32::max)),
         )));
+        Ok(())
+    }
+}
+
+/// As colunas de um lote de treino.
+#[derive(Debug, Clone)]
+pub struct WindowSchema {
+    tensors: Tensors,
+    media_only: bool,
+    schema: SchemaRef,
+}
+
+impl WindowSchema {
+    pub fn new(
+        shape: Shape,
+        steps: u32,
+        patches: bool,
+        media_only: bool,
+        metadata: HashMap<String, String>,
+    ) -> Result<Self> {
+        let tensors = Tensors::new(shape, steps as usize, patches)?;
+        let mut f = vec![
+            Field::new("batch", DataType::UInt64, false),
+            Field::new("trajectory", DataType::UInt64, false),
+            Field::new("first_step", DataType::UInt32, false),
+            Field::new("probability", DataType::Float64, false),
+            Field::new("weight", DataType::Float64, false),
+        ];
+        if media_only {
+            f.push(Field::new("media", DataType::Utf8, false));
+            f.push(Field::new("media_sha256", DataType::Utf8, true));
+        } else {
+            f.extend(tensors.fields());
+        }
+        Ok(Self {
+            tensors,
+            media_only,
+            schema: Arc::new(Schema::new_with_metadata(f, metadata)),
+        })
+    }
+
+    pub fn schema(&self) -> &SchemaRef {
+        &self.schema
+    }
+
+    /// Bytes de uma linha, para dividir mensagens.
+    pub fn row_bytes(&self) -> usize {
+        if self.media_only {
+            return 2048;
+        }
+        self.tensors.row_bytes()
+    }
+
+    pub fn batch(&self, rows: &[WindowRow]) -> Result<RecordBatch> {
+        let mut cols: Vec<ArrayRef> = vec![
+            Arc::new(UInt64Array::from_iter_values(rows.iter().map(|r| r.batch))),
+            Arc::new(UInt64Array::from_iter_values(
+                rows.iter().map(|r| r.trajectory),
+            )),
+            Arc::new(UInt32Array::from_iter_values(
+                rows.iter().map(|r| r.first_step),
+            )),
+            Arc::new(Float64Array::from_iter_values(
+                rows.iter().map(|r| r.probability),
+            )),
+            Arc::new(Float64Array::from_iter_values(
+                rows.iter().map(|r| r.weight),
+            )),
+        ];
+        if self.media_only {
+            self.media(rows, &mut cols)?;
+        } else {
+            let steps = rows.iter().map(|r| match &r.content {
+                Content::Steps(v) => Ok(&v[..]),
+                Content::Media { .. } => Err(wrong_kind()),
+            });
+            self.tensors.columns(steps, &mut cols)?;
+        }
+        RecordBatch::try_new(self.schema.clone(), cols).map_err(arrow_error)
+    }
+
+    fn media(&self, rows: &[WindowRow], cols: &mut Vec<ArrayRef>) -> Result<()> {
+        let mut uris = Vec::with_capacity(rows.len());
+        let mut hashes = Vec::with_capacity(rows.len());
+        for r in rows {
+            let Content::Media { uri, sha256 } = &r.content else {
+                return Err(wrong_kind());
+            };
+            uris.push(uri.as_str());
+            hashes.push(sha256.map(|h| h.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        }
+        cols.push(Arc::new(StringArray::from_iter_values(uris)));
+        cols.push(Arc::new(StringArray::from(hashes)));
         Ok(())
     }
 }

@@ -2,6 +2,7 @@
 //! como um cliente mandaria.
 #![allow(dead_code)]
 
+use jepa_index_vector::IndexOptions;
 use jepa_ingest::IngestConfig;
 use jepa_server::api::{
     parse, Append, Hash, OpenTrajectory, Read, RegisterEpoch, Replay, SetHealth,
@@ -38,6 +39,11 @@ pub fn open(env: Env, dir: &Path) -> Result<Database> {
             ..IngestConfig::default()
         },
         read_threads: 2,
+        // Os acervos de teste são curtos: um passo em cada 16 quase não deixa nada.
+        index: IndexOptions {
+            step_stride: 2,
+            threads: 2,
+        },
         deliveries_per_record: 3,
         background: false,
         ..DbOptions::default()

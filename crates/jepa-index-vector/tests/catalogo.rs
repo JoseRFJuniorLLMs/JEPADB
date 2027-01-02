@@ -225,8 +225,12 @@ fn jepa_0012_r6_r7_r8_r10_o_indice_segue_o_catalogo() {
                 }
                 9 if g.below(3) == 0 => {
                     let t = notes.remove(i);
-                    w.apply(Event::TrajectoryErased { trajectory: t.id })
-                        .unwrap();
+                    w.apply(Event::TrajectoryErased {
+                        trajectory: t.id,
+                        actor: Actor::Person("Ana".into()),
+                        at_us: 0,
+                    })
+                    .unwrap();
                     // Apagado some até de quem lê o passado.
                     for (_, n) in &mut past {
                         n.retain(|x| x.id != t.id);
@@ -331,7 +335,7 @@ fn jepa_0012_r9_o_trecho_para_onde_o_leitor_nao_pode_ver() {
     let (w, epoch, id) = one();
     let first_gap = |from: u32| (from..60).find(|s| gap(id, *s)).unwrap_or(60);
     let healthy = Allowed::healthy(&w.snap, epoch, Role::Shared, |_| true);
-    let all = Allowed::diagnostic(&w.snap, epoch, Role::Shared);
+    let all = Allowed::diagnostic(&w.snap, epoch, Role::Shared, |_| true);
     let at = |step| StepRef {
         trajectory: id,
         step,
@@ -385,9 +389,9 @@ fn jepa_0012_r5_a_lista_de_permitidos_filtra_e_vale_para_um_retrato() {
     let healthy = Allowed::healthy(&w.snap, epoch, Role::Shared, |_| true);
     let inside = |a: &Allowed| (0..70).filter(|s| a.contains(at(id, *s))).count();
     assert_eq!(inside(&healthy), 55);
-    let all = Allowed::diagnostic(&w.snap, epoch, Role::Shared);
+    let all = Allowed::diagnostic(&w.snap, epoch, Role::Shared, |_| true);
     assert_eq!(inside(&all), 60);
-    assert!(!Allowed::diagnostic(&w.snap, epoch, Role::Target).contains(at(id, 0)));
+    assert!(!Allowed::diagnostic(&w.snap, epoch, Role::Target, |_| true).contains(at(id, 0)));
 
     w.commit(epoch, b, 10, 10).unwrap();
     let r = healthy.follow(&w.snap, &Disk::default(), at(id, 0), 1, Want::ALL);

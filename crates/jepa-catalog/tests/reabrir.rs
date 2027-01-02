@@ -73,7 +73,13 @@ fn act(w: &mut World, op: &Op) -> Result<()> {
                 covered_by: (EpochId(3 - e.0), Role::Shared),
             })
             .map(drop),
-        12 if op.a == 0 => w.apply(Event::TrajectoryErased { trajectory: t }).map(drop),
+        12 if op.a == 0 => w
+            .apply(Event::TrajectoryErased {
+                trajectory: t,
+                actor: Actor::Person("Ana".into()),
+                at_us: 0,
+            })
+            .map(drop),
         12 => w.update(|d| d.writer(t)).map(drop),
         13 => {
             w.source("outra");

@@ -504,7 +504,7 @@ fn read(db: &Database, epoch: u32, trajectory: u64) -> Result<Vec<jepa_types::St
 }
 
 #[test]
-fn jepa_0009_r7_modo_de_so_midia_nao_entrega_latente() {
+fn jepa_0009_r7_jepa_0000_r6_modo_de_so_midia_nao_entrega_latente() {
     let (_m, db) = machine(5);
     let (e, _) = filled(&db);
     let all = batches(&db, &replay_order(e, json!({"media_only": true}))).unwrap();

@@ -70,7 +70,7 @@ def recusa(linhas, bracos=x.BRACOS):
         return str(e)
 
 
-def test_jepa_0010_r2_r3_r4_relatorio_recusa_medida_sem_origem():
+def test_jepa_0010_r2_relatorio_recusa_medida_sem_origem():
     """A medida sai da saída bruta, com máquina, versão, dado, semente e comando, e um braço
     só é comparado com os que rodaram no mesmo mundo, na mesma máquina."""
     maquina = {k: "x" for k in x.ORIGEM}
@@ -93,4 +93,4 @@ def test_jepa_0010_r2_r3_r4_relatorio_recusa_medida_sem_origem():
 
 if __name__ == "__main__":
     test_sorteio()
-    test_jepa_0010_r2_r3_r4_relatorio_recusa_medida_sem_origem()
+    test_jepa_0010_r2_relatorio_recusa_medida_sem_origem()

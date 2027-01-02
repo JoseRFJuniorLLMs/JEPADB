@@ -138,8 +138,17 @@ A mudança de estado é um evento novo no log. O dado não é tocado.
 | `watchdog.baseline_windows` | 4 |
 | `watchdog.reference_rank` | 0,05 × d: abaixo, a época não vira `active` |
 | `watchdog.idle_ms` | 5.000 |
+| `watchdog.still` | 0,95 dos passos repetidos |
+| `watchdog.non_finite_quarantine` | 0,001 dos vetores |
+| `watchdog.rank_suspect` | 0,70 da linha de base |
+| `watchdog.rank_quarantine` | 0,40 da linha de base |
+| `watchdog.spread_suspect` | 0,50 da linha de base |
+| `watchdog.norm_suspect` | 4 desvios |
+| `watchdog.norm_quarantine` | 8 desvios |
+| `watchdog.norm_floor` | 0,02 da norma |
+| `watchdog.constant` | 0,05 da linha de base |
 
-Estes valores e os da tabela de cima são hipóteses. Mudou uma regra, sobe a versão do vigia, que vai em toda decisão.
+Estes valores, que são os da tabela de cima, são hipóteses, a ajustar com um modelo de verdade: a taxa de alarme falso e o atraso em acusar um colapso dizem para que lado. Mudou uma regra, sobe a versão do vigia, que vai em toda decisão.
 
 ## Requisitos
 

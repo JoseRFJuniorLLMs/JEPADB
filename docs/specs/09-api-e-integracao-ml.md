@@ -185,6 +185,8 @@ for lote in db.replay(ep, window=16, context=8, batch_size=32, seed=7):
 
 **Treinar.** Se a conexão cai no meio, o cliente pede de novo a partir do lote em que estava, com o mesmo `lsn`. Se o sorteio de depois não for o mesmo de antes, ele para com erro, e não troca a sequência calado.
 
+**Buscar e apagar.** `db.search(ep, cena)` traz os estados parecidos e o que veio depois deles. `db.erase(source=..., key=..., person=...)` apaga uma trajetória para sempre: quando volta, nenhuma leitura ou busca a traz, e o servidor não a põe em mais nenhum lote. Os lotes que já estavam a caminho do treino ainda podem trazê-la.
+
 **PyTorch.** `jepadb.torch.Replay` é um `IterableDataset` em que cada item já é um lote. O *worker* `k` de `n` pede os lotes `k`, `k + n`, ..., e o `DataLoader` os entrega na ordem dos números: **a sequência é a mesma com qualquer quantidade de processos**. Os processos nascem por `forkserver`: o gRPC não sobrevive ao `fork`, e uma conexão herdada assim é recusada com erro, em vez de travar.
 
 **JAX.** Os lotes são `numpy`, e quem treina faz o `device_put`.

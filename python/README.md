@@ -82,6 +82,14 @@ hits.distance, hits.summary, hits.actions, hits.steps
 
 `scene` is one summary vector from the same encoder. By default the search brings summaries and actions; `patches=True` brings the whole grid, and costs more.
 
+## Erase
+
+```python
+db.erase(source="cam04", key="2026-12-30", person="Ana")   # for good: there is no undo
+```
+
+When it returns, no read or search brings that trajectory, the server puts it in no more batches, and the key that opened it is gone. Batches already on their way to the trainer may still hold it.
+
 ## Tests
 
 ```bash

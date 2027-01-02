@@ -1,0 +1,14 @@
+# cargo build --release -p jepa-server && python3 experimentos/servidor/medir.py /pasta/vazia
+# Cliente e servidor na mesma máquina, por Flight em 127.0.0.1, sem TLS. Duas vezes seguidas.
+2027-01-02 00:40 UTC, commit 75945b0, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 núcleos, Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39, pyarrow 27.0.0; carga da máquina antes: 1.49
+1. 20 robôs a 10 Hz por 60 s, 105 MB/s, 12000 passos de 512 KiB: confirmação em 152 ms na mediana, 272 ms no p99, 311 ms na pior; o cliente saiu até 10 ms atrasado
+2. um robô sem pausa: 2048 passos em 3.94 s, 272 MB/s, até estar tudo no disco
+3. replay, primeira vez: 60 lotes de 16 janelas de 8 passos, 660 MB/s, 9.8 lotes/s
+3. replay, segunda vez: 60 lotes de 16 janelas de 8 passos, 698 MB/s, 10.4 lotes/s
+verify: certo, 14048 passos
+2027-01-02 00:42 UTC, commit 75945b0, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 núcleos, Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39, pyarrow 27.0.0; carga da máquina antes: 1.31
+1. 20 robôs a 10 Hz por 60 s, 105 MB/s, 12000 passos de 512 KiB: confirmação em 152 ms na mediana, 271 ms no p99, 398 ms na pior; o cliente saiu até 3 ms atrasado
+2. um robô sem pausa: 2048 passos em 3.72 s, 288 MB/s, até estar tudo no disco
+3. replay, primeira vez: 60 lotes de 16 janelas de 8 passos, 675 MB/s, 10.1 lotes/s
+3. replay, segunda vez: 60 lotes de 16 janelas de 8 passos, 704 MB/s, 10.5 lotes/s
+verify: certo, 14048 passos

@@ -133,7 +133,7 @@ O `search` recebe um vetor de resumo e devolve **uma linha por achado**, do mais
 | `trajectory`, `first_step` | `UInt64`, `UInt32`. O estado achado |
 | `distance` | `Float64`. `1 - cosseno`, ou L2 ao quadrado, conforme `jepadb.metric` |
 | `steps` | `UInt32`. Quantos passos da linha valem, a começar do achado |
-| `stop` | Texto. Por que acabou: `horizon` (veio inteiro), `end` (não há mais passo bom), `gap` (buraco de captura), `unreadable` (o bloco não se leu, e `steps` é 0) |
+| `stop` | Texto. Por que acabou: `horizon` (veio inteiro), `end` (não há mais passo bom), `gap` (buraco de captura), `unreadable` (o bloco não se leu, ou a trajetória foi apagada no meio da resposta, e `steps` é 0) |
 | As de tensor do `replay` | Janela de `horizon + 1` passos: o achado e os seguintes. Depois de `steps` é enchimento, com `absent` todo verdadeiro |
 | `surprise`, `uncertainty`, `gain`, `cost` | Lista fixa de `horizon + 1` `Float32`, só com `signals`. NaN: ninguém mediu. O custo de um crítico se anota com `horizon` 0 |
 

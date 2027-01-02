@@ -164,7 +164,7 @@ fn o_trabalho_sem_falha_faz_o_que_promete() {
 }
 
 #[test]
-fn jepa_0008_r1_queda_em_cada_operacao_do_banco() {
+fn jepa_0008_r1_r10_queda_em_cada_operacao_do_banco() {
     let p = plano(vec![Fault::Crash], 0.0, 2);
     let r = crash_everywhere(&p, trabalho, cobra).unwrap_or_else(|e| panic!("{e}"));
     eprintln!("{r:?}");

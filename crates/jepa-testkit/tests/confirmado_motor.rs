@@ -323,7 +323,7 @@ fn fsync_que_falha_e_morte_do_processo() {
 
 /// 4. Falta energia, o banco reabre, grava, e falta energia de novo, várias vezes.
 #[test]
-fn reabrir_e_faltar_energia_de_novo() {
+fn jepa_0008_r7_reabrir_e_faltar_energia_de_novo() {
     for seed in 0..SEEDS {
         let m = Machine::new(seed);
         let mut done = Vec::new();

@@ -5,10 +5,13 @@
 - só licença permissiva nas dependências (JEPA-0002-R2), e a nossa, que é a da
   decisão D1, em todas as crates daqui;
 - nenhuma crate sem teste (JEPA-0002-R3) e nenhum `unsafe` (JEPA-0002-R4);
-- todo requisito citado num teste existe numa spec (JEPA-0010-R6); se a spec
-  ainda não tem requisito nenhum, é só aviso.
+- nenhuma crate depende de outra em círculo (JEPA-0002-R1), e o Rust fixado é o
+  que as crates declaram (JEPA-0002-R5);
+- nenhuma dependência executa rede neural nem pede GPU (JEPA-0000-R4 e R7);
+- todo requisito citado num teste existe numa spec, e todo requisito de uma spec
+  tem teste ou está nas listas abaixo, com o motivo (JEPA-0010-R6).
 
-Com `--requisitos`, lista também os que ainda não têm teste.
+Com `--requisitos`, lista os que não têm teste, e por quê.
 Só usa a biblioteca padrão.
 """
 import json
@@ -24,6 +27,52 @@ ACEITAS = {
     "BSD-3-Clause", "ISC", "Zlib", "CC0-1.0", "Unlicense", "Unicode-3.0", "0BSD",
     "BSL-1.0", "CDLA-Permissive-2.0",
 }
+
+# Quem roda modelo ou fala com placa de vídeo. O banco não faz nenhuma das duas coisas.
+REDES = {
+    "ash", "burn", "candle-core", "cubecl", "cudarc", "cust", "ndarray-linalg", "onnxruntime",
+    "opencl3", "ort", "rustacuda", "tch", "tensorflow", "tract-core", "tract-onnx", "wgpu",
+}
+
+# Requisitos sem teste com o nome deles, e por quê.
+AQUI = {
+    "JEPA-0000-R4", "JEPA-0000-R7", "JEPA-0002-R1", "JEPA-0002-R2", "JEPA-0002-R3",
+    "JEPA-0002-R4", "JEPA-0002-R5", "JEPA-0010-R6", "JEPA-0011-R5",
+}
+TRABALHO = {
+    "JEPA-0010-R1": "a decisão fica em DECISOES",
+    "JEPA-0010-R2": "quem publica um resultado confere",
+    "JEPA-0010-R3": "quem revisa o texto confere",
+    "JEPA-0010-R4": "quem compara com outro sistema confere",
+    "JEPA-0010-R5": "a licença é conferida na fonte antes de baixar",
+    "JEPA-0011-R6": "quem revisa compara com o código de lá",
+    "JEPA-0011-R7": "a tabela de lições da SPEC-011 diz onde cada uma é cobrada",
+}
+ESPERA = {
+    "JEPA-0000-R3": "busca aproximada, adaptador na busca e codec",
+    "JEPA-0000-R8": "retenção de mídia, fase 5",
+    "JEPA-0004-R1": "codec com previsão",
+    "JEPA-0004-R2": "codec com perda",
+    "JEPA-0004-R3": "codec com previsão",
+    "JEPA-0004-R5": "codec com previsão",
+    "JEPA-0004-R6": "compactação que recodifica; a de hoje copia byte a byte",
+    "JEPA-0004-R7": "codec com perda",
+    "JEPA-0004-R8": "codec com perda",
+}
+
+
+def circulo(pacotes):
+    """Uma volta nas dependências entre as nossas crates, ou nada. As de teste não
+    contam: o Cargo as aceita em círculo."""
+    usa = {n: {d["name"] for d in p["dependencies"] if d["kind"] != "dev" and d["name"] in pacotes}
+           for n, p in pacotes.items()}
+    prontas = set()
+    while len(prontas) < len(usa):
+        mais = {n for n in usa if n not in prontas and usa[n] <= prontas}
+        if not mais:
+            return sorted(set(usa) - prontas)
+        prontas |= mais
+    return []
 
 
 def aceita(expr):
@@ -79,6 +128,17 @@ def main():
         if not aceita(p["license"]):
             erros.append(f"{p['name']} {p['version']}: licença fora da lista: {p['license']}")
 
+        if p["name"] in REDES:
+            erros.append(f"{p['name']}: o banco não executa rede neural nem pede GPU")
+    volta = circulo({p["name"]: p for p in meta["packages"] if p["id"] in nossas})
+    if volta:
+        erros.append(f"crates que dependem umas das outras em círculo: {', '.join(volta)}")
+    fixado = re.search(r'channel = "([\d.]+)"', (RAIZ / "rust-toolchain.toml").read_text("utf-8"))
+    for p in meta["packages"]:
+        if p["id"] in nossas and not (fixado and p["rust_version"]
+                                      and fixado[1].startswith(p["rust_version"])):
+            erros.append(f"{p['name']}: declara o Rust {p['rust_version']}, e o fixado é outro")
+
     specs = set()
     for f in sorted((RAIZ / "docs/specs").glob("*.md")):
         specs |= set(re.findall(r"\*\*(JEPA-\d{4}-R\d+)\*\*", f.read_text("utf-8")))
@@ -98,20 +158,24 @@ def main():
             for spec, rs in re.findall(r"jepa_(\d{4})((?:_r\d+)+)", nome):
                 for r in re.findall(r"\d+", rs):
                     citados.setdefault(f"JEPA-{spec}-R{r}", f.relative_to(RAIZ))
-    avisos = []
     for r in sorted(set(citados) - specs):
-        # Spec ainda sem nenhum requisito numerado: o teste chegou antes do texto.
-        # Do primeiro requisito em diante, citar um que falta volta a ser erro.
-        escrita = any(x.startswith(r[:10]) for x in specs)
-        (erros if escrita else avisos).append(f"{citados[r]}: cita {r}, que não existe nas specs")
+        erros.append(f"{citados[r]}: cita {r}, que não existe nas specs")
+    listas = [("conferido aqui", dict.fromkeys(AQUI, "")), ("regra de trabalho", TRABALHO),
+              ("espera", ESPERA)]
+    sem_teste = {r: (o_que, porque) for o_que, lista in listas for r, porque in lista.items()}
+    for r in sorted(specs - set(citados) - set(sem_teste)):
+        erros.append(f"{r}: sem teste. Escreva um que o cite no nome, ou diga o motivo no regras.py")
+    for r in sorted(set(sem_teste) & set(citados)):
+        erros.append(f"{r}: já tem teste em {citados[r]}; tire-o das listas do regras.py")
+    for r in sorted(set(sem_teste) - specs):
+        erros.append(f"{r}: está nas listas do regras.py, e não existe nas specs")
 
-    print(f"{len(meta['packages']) - len(nossas)} dependências, "
-          f"{len(citados)} de {len(specs)} requisitos com teste")
+    print(f"{len(meta['packages']) - len(nossas)} dependências, {len(specs)} requisitos: "
+          f"{len(citados)} com teste, {len(AQUI)} conferidos aqui, "
+          f"{len(TRABALHO)} são regra de trabalho, {len(ESPERA)} esperam uma fase parada")
     if "--requisitos" in sys.argv:
-        for r in sorted(specs - set(citados), key=lambda r: [int(n) for n in re.findall(r"\d+", r)]):
-            print("sem teste:", r)
-    for a in avisos:
-        print("AVISO:", a)
+        for r in sorted(sem_teste, key=lambda r: [int(n) for n in re.findall(r"\d+", r)]):
+            print(r, *filter(None, sem_teste[r]), sep=": ")
     for e in erros:
         print("ERRO:", e)
     return 1 if erros else 0

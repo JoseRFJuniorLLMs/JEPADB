@@ -42,7 +42,8 @@ fn run(db: &Database, o: &Search) -> Result<(Vec<FoundRow>, RecordBatch)> {
         .iter()
         .map(|c| c.to_data().get_slice_memory_size().unwrap())
         .sum();
-    assert!(bytes <= f.schema.row_bytes() * rows.len());
+    let most = f.schema.row_bytes() * rows.len();
+    assert!(rows.is_empty() || bytes <= most, "{bytes} > {most}");
     Ok((rows, batch))
 }
 
@@ -223,10 +224,10 @@ fn jepa_0009_r14_filtros_e_o_que_se_recusa() {
         code(&q, json!({"sources": ["ninguém"]})),
         "JEPA_E_NOT_FOUND"
     );
-    // Com horizonte 5 são 6 passos por achado, e o teto é de 65.536.
-    assert!(db.search(&order_of(e, &q, json!({"k": 10_922}))).is_ok());
+    // O teto é de 65.536 passos, contados pelo pedido e não pelo que se acha.
+    run(&db, &order_of(e, &q, json!({"k": 1000, "horizon": 64}))).unwrap();
     for big in [
-        json!({"k": 10_923}),
+        json!({"k": 1000, "horizon": 65}),
         json!({"k": u32::MAX}),
         json!({"horizon": u32::MAX}),
     ] {
@@ -384,7 +385,9 @@ fn jepa_0009_r14_cada_papel_tem_os_seus_pesos() {
         let r = db.read(&read_order(e, t.0, json!({"role": role}))).unwrap();
         let steps = db.read_part(&r, r.steps.clone()).unwrap();
         let ask = |w: &str| {
-            let more = json!({"role": role, "weights_sha256": w.repeat(64), "k": 1});
+            let more = json!({
+            "role": role, "weights_sha256": w.repeat(64), "k": 1, "patches": true,
+            });
             order_of(e, &floats(&steps[20]), more)
         };
         let (rows, _) = run(&db, &ask(weights)).unwrap();
@@ -392,5 +395,47 @@ fn jepa_0009_r14_cada_papel_tem_os_seus_pesos() {
         assert_eq!(rows[0].steps, steps[20..26], "{role}");
         let e = run(&db, &ask(other)).unwrap_err();
         assert!(matches!(e, jepa_types::Error::SpaceMismatch(_)), "{e}");
+    }
+}
+
+/// Apagar vale também para o que já tinha começado, e solta a memória do índice.
+#[test]
+fn jepa_0008_r12_apagar_para_a_leitura_e_a_busca_em_andamento() {
+    let m = Machine::new(3);
+    let db = open(m.env(), Path::new(DIR)).unwrap();
+    let (e, ids) = filled(&db);
+    // A 0 está em claro, e a 1, cifrada.
+    for (gone, left) in [(ids[0], 80), (ids[1], 60)] {
+        let q = floats(&all_steps(&db, e, gone)[8]);
+        let o = order_of(e, &q, json!({"k": 200, "min_gap": 0, "horizon": 2}));
+        let mut found = db.search(&o).unwrap();
+        let reading = db.read(&read_order(e, gone, json!({}))).unwrap();
+        let before = db.status()["search"]["vector_bytes"].as_u64().unwrap();
+        let erase = json!({"trajectory": gone, "person": "teste"});
+        db.erase_trajectory(&order(erase)).unwrap();
+
+        // Sem nenhuma busca no meio, os vetores já saíram.
+        let st = db.status();
+        let after = st["search"]["vector_bytes"].as_u64().unwrap();
+        assert!(after < before, "{before} {after}");
+        assert_eq!(st["search"]["vectors"], left, "{st}");
+
+        let r = db.read_part(&reading, reading.steps.clone());
+        assert!(matches!(r, Err(jepa_types::Error::Shredded(_))), "{r:?}");
+        let mut seen = 0;
+        while let Some(rows) = db.next_found(&mut found, 7).unwrap() {
+            for r in rows {
+                let ours = r.hit.at.trajectory.0 == gone;
+                seen += usize::from(ours);
+                assert_eq!(r.steps.is_empty(), ours, "{:?}", r.hit);
+                assert_eq!(r.stop == "unreadable", ours, "{:?}", r.hit);
+            }
+        }
+        assert!(seen > 10, "{seen}");
+        assert!(run(&db, &o)
+            .unwrap()
+            .0
+            .iter()
+            .all(|r| r.hit.at.trajectory.0 != gone));
     }
 }

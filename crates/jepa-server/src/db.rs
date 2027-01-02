@@ -3,7 +3,9 @@
 use crate::api::{self, Append, Hash, OpenTrajectory, RegisterBundle, RegisterEpoch, Replay};
 use crate::arrow::Shape;
 use crate::erase::Collector;
+use crate::pool::{Pool, Sheet};
 use crate::windows::{Content, WindowRow, WindowSchema};
+use arrow_array::RecordBatch;
 use jepa_catalog::{
     Actor, Annotation, EpochCheck, EpochState, Event, Health, Metrics, Reason, Reasons, Signal,
     SignalKey, Snapshot, SourceSpec, StepRange, TrackKey, TrajectorySpec,
@@ -63,7 +65,8 @@ impl Default for DbOptions {
             busy_wait: Duration::from_secs(1),
             max_read_steps: 65_536,
             deliveries_per_record: 64,
-            read_threads: std::thread::available_parallelism().map_or(4, |n| n.get().min(16)),
+            // O dobro dos núcleos: metade do tempo de cada linha é esperar o disco.
+            read_threads: std::thread::available_parallelism().map_or(4, |n| (2 * n.get()).min(16)),
             tables_kept: 4,
             index: IndexOptions::default(),
             watchdog: WatchdogConfig::default(),
@@ -473,8 +476,21 @@ impl Database {
         steps: Range<u32>,
         want: Want,
     ) -> Result<Vec<StepData>> {
+        self.steps_to(s, key, steps, want, None)
+    }
+
+    /// O mesmo. Com `place`, os *patches* vão para lá, um passo atrás do outro.
+    fn steps_to(
+        &self,
+        s: &Snapshot,
+        key: TrackKey,
+        steps: Range<u32>,
+        want: Want,
+        mut place: Option<&mut [u8]>,
+    ) -> Result<Vec<StepData>> {
         let mut out = Vec::with_capacity(steps.len());
         let mut at = steps.start;
+        let per_step = place.as_ref().map_or(0, |p| p.len() / steps.len().max(1));
         for e in s.blocks_in(key, steps.clone()) {
             let of = e.block.steps();
             let part = of.start.max(steps.start)..of.end.min(steps.end);
@@ -482,7 +498,14 @@ impl Database {
                 break;
             }
             at = part.end;
-            out.extend(self.engine.read_steps(&e.block, part, want)?);
+            out.extend(match place.take() {
+                None => self.engine.read_steps(&e.block, part, want)?,
+                Some(p) => {
+                    let (here, rest) = p.split_at_mut(per_step * part.len());
+                    place = Some(rest);
+                    self.engine.read_steps_into(&e.block, part, want, here)?
+                }
+            });
         }
         if at != steps.end {
             s.trajectory_or(key.trajectory)?;
@@ -736,6 +759,7 @@ impl Database {
             precision: o.precision,
             media_only,
             drawn: VecDeque::new(),
+            pool: Pool::default(),
         })
     }
 
@@ -781,10 +805,58 @@ impl Database {
 
     /// O próximo lote, já lido. `None`: acabou.
     pub fn next_batch(&self, r: &mut Replaying) -> Result<Option<Vec<WindowRow>>> {
+        let read = |s: &Snapshot, r: &Replaying, w: &[WindowRef]| {
+            self.contents(s, r, w.iter().map(|w| (*w, None)).collect())
+        };
+        let next = self.next_with(r, read)?;
+        Ok(next.map(|(batch, contents)| rows_of(&batch, contents)))
+    }
+
+    /// O mesmo lote, já em mensagens de até `per_message` janelas. Os *patches* são
+    /// escritos uma vez só, do bloco para o lugar em que a rede os lê.
+    pub fn next_messages(
+        &self,
+        r: &mut Replaying,
+        per_message: usize,
+    ) -> Result<Option<Vec<RecordBatch>>> {
+        let Some(size) = r.schema.patch_bytes() else {
+            let rows = self.next_batch(r)?;
+            let parts = |rows: Vec<WindowRow>| {
+                let parts = rows.chunks(per_message);
+                parts.map(|p| r.schema.batch(p)).collect()
+            };
+            return rows.map(parts).transpose();
+        };
+        let read = |s: &Snapshot, r: &Replaying, w: &[WindowRef]| {
+            let parts = w.chunks(per_message);
+            let mut sheets: Vec<Sheet> = parts.map(|p| r.pool.take(p.len() * size)).collect();
+            let places = sheets
+                .iter_mut()
+                .flat_map(|s| s.bytes_mut().chunks_exact_mut(size));
+            let items = w.iter().copied().zip(places.map(Some)).collect();
+            Ok((self.contents(s, r, items)?, sheets))
+        };
+        let Some((batch, (contents, sheets))) = self.next_with(r, read)? else {
+            return Ok(None);
+        };
+        let rows = rows_of(&batch, contents);
+        let parts = rows.chunks(per_message).zip(sheets);
+        parts
+            .map(|(rows, sheet)| r.schema.batch_with(rows, Some(sheet.freeze())))
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
+    }
+
+    /// Sorteia o próximo lote e o lê com `read`.
+    fn next_with<T>(
+        &self,
+        r: &mut Replaying,
+        read: impl Fn(&Snapshot, &Replaying, &[WindowRef]) -> Result<T>,
+    ) -> Result<Option<(Batch, T)>> {
         // Cada volta pede uma exclusão ou quarentena bem entre o sorteio e a leitura.
         const TRIES: u32 = 16;
         let mut tries = 0;
-        let (batch, contents) = loop {
+        loop {
             tries += 1;
             if tries > TRIES {
                 return Err(Error::Busy {
@@ -805,8 +877,8 @@ impl Database {
             let s = self.engine().snapshot();
             if r.table.is_current(&s, &batch) {
                 let windows: Vec<WindowRef> = batch.draws.iter().map(|d| d.window).collect();
-                match self.contents(&s, r, &windows) {
-                    Ok(contents) => break (batch, contents),
+                match read(&s, r, &windows) {
+                    Ok(content) => return Ok(Some((batch, content))),
                     // Apagada durante a leitura: sorteia de novo.
                     Err(_) if !r.table.is_current(&self.engine().snapshot(), &batch) => {}
                     Err(e) => return Err(e),
@@ -815,26 +887,21 @@ impl Database {
             r.left += 1 + r.drawn.len() as u64;
             r.next = batch.index;
             r.drawn.clear();
-        };
-        let rows = batch.draws.iter().zip(contents);
-        Ok(Some(
-            rows.map(|(d, content)| WindowRow {
-                batch: batch.index,
-                trajectory: d.window.trajectory.0,
-                first_step: d.window.first_step,
-                probability: d.probability,
-                weight: d.weight,
-                content,
-            })
-            .collect(),
-        ))
+        }
     }
 
-    fn contents(&self, s: &Snapshot, r: &Replaying, windows: &[WindowRef]) -> Result<Vec<Content>> {
+    /// O conteúdo de cada janela. Com um lugar, os *patches* dela vão para lá, e não
+    /// nos passos.
+    fn contents(
+        &self,
+        s: &Snapshot,
+        r: &Replaying,
+        windows: Vec<(WindowRef, Option<&mut [u8]>)>,
+    ) -> Result<Vec<Content>> {
         if r.media_only {
             return windows
                 .iter()
-                .map(|w| {
+                .map(|(w, _)| {
                     let t = s.trajectory_or(w.trajectory)?;
                     let m = t.spec.media.as_ref().ok_or_else(|| {
                         Error::Corrupt(format!(
@@ -850,9 +917,9 @@ impl Database {
                 .collect();
         }
         let len = r.table.policy().window_len;
-        let read = |w: &WindowRef| -> Result<Content> {
+        let read = |(w, place): (WindowRef, Option<&mut [u8]>)| -> Result<Content> {
             let key = track(r.space, w.trajectory);
-            let steps = self.steps(s, key, w.first_step..w.first_step + len, r.want)?;
+            let steps = self.steps_to(s, key, w.first_step..w.first_step + len, r.want, place)?;
             for d in &steps {
                 r.precision.check(d.step_index, d.err_rel_max)?;
             }
@@ -862,22 +929,27 @@ impl Database {
     }
 
     /// Lê cada item, repartidos entre as linhas de leitura, e devolve na ordem.
-    pub(crate) fn in_parallel<T: Sync, R: Send>(
+    pub(crate) fn in_parallel<T: Send, R: Send>(
         &self,
-        items: &[T],
-        read: impl Fn(&T) -> Result<R> + Sync,
+        items: Vec<T>,
+        read: impl Fn(T) -> Result<R> + Sync,
     ) -> Result<Vec<R>> {
         let threads = self.options.read_threads.clamp(1, items.len().max(1));
         if threads == 1 {
-            return items.iter().map(read).collect();
+            return items.into_iter().map(read).collect();
         }
-        let per_thread = items.len().div_ceil(threads);
+        let (n, per_thread) = (items.len(), items.len().div_ceil(threads));
+        let mut items = items.into_iter();
+        let (read, mut next) = (&read, || {
+            items.by_ref().take(per_thread).collect::<Vec<_>>()
+        });
         std::thread::scope(|scope| {
-            let parts: Vec<_> = items
-                .chunks(per_thread)
-                .map(|part| scope.spawn(|| part.iter().map(&read).collect::<Result<Vec<_>>>()))
+            let parts: Vec<_> = std::iter::from_fn(|| Some(next()).filter(|p| !p.is_empty()))
+                .map(|part| {
+                    scope.spawn(move || part.into_iter().map(read).collect::<Result<Vec<_>>>())
+                })
                 .collect();
-            let mut out = Vec::with_capacity(items.len());
+            let mut out = Vec::with_capacity(n);
             for p in parts {
                 let part = p
                     .join()
@@ -1007,12 +1079,26 @@ pub struct Replaying {
     precision: api::Precision,
     media_only: bool,
     drawn: VecDeque<Batch>,
+    pool: Pool,
 }
 
 impl Replaying {
     pub fn table(&self) -> &ReplayTable {
         &self.table
     }
+}
+
+fn rows_of(batch: &Batch, contents: Vec<Content>) -> Vec<WindowRow> {
+    let rows = batch.draws.iter().zip(contents);
+    rows.map(|(d, content)| WindowRow {
+        batch: batch.index,
+        trajectory: d.window.trajectory.0,
+        first_step: d.window.first_step,
+        probability: d.probability,
+        weight: d.weight,
+        content,
+    })
+    .collect()
 }
 
 fn without(

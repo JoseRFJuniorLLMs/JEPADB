@@ -247,14 +247,19 @@ fn jepa_0008_r2_bloco_estragado_nao_e_copiado() {
     m.disk.flip_bit(&caminho(ruim.addr.shard), meio, 0).unwrap();
     let s = abre(m.env()).unwrap();
     s.recover(log.clone()).unwrap();
-    let mut w = s.writer().unwrap();
-    for r in &log {
-        match w.copy(r) {
-            Ok(()) => assert_ne!(r.addr, ruim.addr),
+    let mut c = s.copier(ruim.epoch, ruim.role).unwrap();
+    let mut novos = Vec::new();
+    let mesmo = |r: &&BlockRef| (r.epoch, r.role) == (ruim.epoch, ruim.role);
+    for r in log.iter().filter(mesmo) {
+        match c.copy(r) {
+            Ok(a) => novos.push(BlockRef { addr: a, ..*r }),
             Err(e) => assert!(r.addr == ruim.addr && e.code() == "JEPA_E_CORRUPT", "{e}"),
         }
     }
-    assert_eq!(w.sync().unwrap().len(), log.len() - 1);
+    c.finish().unwrap();
+    assert_eq!(novos.len(), log.iter().filter(mesmo).count() - 1);
+    assert!(!novos.is_empty());
+    confere(&s, &novos).unwrap();
 }
 
 /// Lixo à vontade em todos os shards: pedaços trocados, zerados, repetidos de

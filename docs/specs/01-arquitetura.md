@@ -108,7 +108,7 @@ Reenviar depois de uma queda é seguro: se o passo já existe com o mesmo conte�
 
 | Nome | Inicial | Para quê |
 |---|---|---|
-| `ingest.commit_interval_ms` | 50 | Espera máxima para juntar blocos em um commit |
+| `ingest.commit_interval_ms` | 50 | Espera máxima para juntar blocos em um commit. Sem nenhum outro bloco se enchendo, não espera |
 | `ingest.max_block_delay_ms` | 200 | Espera máxima de um passo dentro do bloco |
 | `ingest.queue_max_bytes` | 256 MiB | Teto da fila; cerca de 50 s de um fluxo de referência |
 | `ingest.max_block_steps` | 16 | Passos em um bloco |

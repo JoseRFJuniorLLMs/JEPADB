@@ -1,13 +1,13 @@
 //! A pasta de shards, os arquivos abertos e a leitura.
 
-use crate::writer::Writer;
+use crate::writer::{Copier, Writer};
 use crate::Options;
 use jepa_format::shard::{Footer, ShardHeader, Trailer, SHARD_HEADER_LEN, TRAILER_LEN};
 use jepa_format::{Block, BlockHead, BlockHeader};
 use jepa_types::error::IoContext;
 use jepa_types::io::{File, OpenMode};
 use jepa_types::limits::MAX_BLOCK_BYTES;
-use jepa_types::{BlockAddr, BlockCipher, Env, Error, Result, ShardId, Want};
+use jepa_types::{BlockAddr, BlockCipher, Env, EpochId, Error, Result, Role, ShardId, Want};
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::ops::Range;
@@ -39,6 +39,9 @@ pub(crate) struct Inner {
     pub has_writer: AtomicBool,
     /// Por que não se escreve mais. Só se limpa reabrindo.
     broken: OnceLock<String>,
+    /// Memória de leituras que já acabaram, para as próximas. Pedir 8 MB novos ao
+    /// sistema a cada leitura custa quase o mesmo que ler.
+    spare: Mutex<Vec<Vec<u8>>>,
     _lock: Box<dyn File>,
 }
 
@@ -54,6 +57,10 @@ pub struct ShardInfo {
     pub shard: ShardId,
     pub bytes: u64,
 }
+
+/// Quanta memória de leitura fica guardada, no máximo: 8 blocos.
+const SPARE_BUFFERS: usize = 8;
+const SPARE_BYTES: usize = 16 << 20;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // Nenhum mapa daqui fica pela metade num pânico.
@@ -82,6 +89,7 @@ impl Storage {
             written: Mutex::default(),
             has_writer: AtomicBool::new(false),
             broken: OnceLock::new(),
+            spare: Mutex::default(),
             _lock: trava,
         })))
     }
@@ -96,6 +104,13 @@ impl Storage {
             return Err(Error::Conflict("os shards já têm quem escreva".into()));
         }
         Ok(Writer::new(self.0.clone()))
+    }
+
+    /// Quem copia blocos para liberar os arquivos em que eles estão. Trabalha ao lado
+    /// de quem escreve, e pode haver vários. Enquanto um evento não cita o que ele
+    /// fez, quem chama não pode deixar a [coleta](Self::garbage) escolher.
+    pub fn copier(&self, epoch: EpochId, role: Role) -> Result<Copier> {
+        Copier::new(self.0.clone(), (epoch, role))
     }
 
     /// Por que a escrita parou, se parou.
@@ -155,12 +170,22 @@ impl Storage {
         let (steps, payloads) = match precisa {
             true => {
                 let faixa = head.payload_range(steps.clone())?;
-                (steps, self.0.read(addr, faixa)?)
+                let spare = lock(&self.0.spare).pop().unwrap_or_default();
+                (steps, self.0.read_into(addr, faixa, spare)?)
             }
             false => (0..0, Vec::new()),
         };
         head.load(steps, payloads, cipher)
             .map_err(|e| in_block(addr, e))
+    }
+
+    /// Devolve a memória de um bloco que já se leu, para a próxima leitura.
+    pub fn recycle(&self, b: Block) {
+        let b = b.into_buffer();
+        let mut spare = lock(&self.0.spare);
+        if spare.len() < SPARE_BUFFERS && (1..=SPARE_BYTES).contains(&b.capacity()) {
+            spare.push(b);
+        }
     }
 
     /// A lista de blocos de um shard selado, lida do próprio arquivo. `None` se
@@ -227,27 +252,40 @@ impl Inner {
         Ok(f)
     }
 
+    /// Guarda o arquivo aberto, e solta os menos usados se passou do teto.
     pub fn remember(&self, shard: ShardId, f: Arc<dyn File>) {
+        // Soltos só depois da tranca, como em [`Self::forget`].
+        let mut soltos = Vec::new();
         let mut o = lock(&self.open);
         o.clock += 1;
         let agora = o.clock;
-        o.files.insert(shard, (f, agora));
+        soltos.extend(o.files.insert(shard, (f, agora)));
         while o.files.len() > self.opts.max_open_files.max(1) {
             let velho = o.files.iter().min_by_key(|(_, (_, uso))| *uso);
             let Some(velho) = velho.map(|(s, _)| *s) else {
                 break;
             };
-            o.files.remove(&velho);
+            soltos.extend(o.files.remove(&velho));
         }
+        drop(o);
     }
 
+    /// Larga o arquivo de um shard que saiu da pasta. É ao fechar o último punho que o
+    /// sistema devolve o espaço, e com um giga isso leva 0,2 s: ninguém pode esperar
+    /// por isso para abrir ou criar outro arquivo.
     pub fn forget(&self, shard: ShardId) {
-        lock(&self.open).files.remove(&shard);
+        let solto = lock(&self.open).files.remove(&shard);
+        drop(solto);
     }
 
     /// Lê `part`, contada do começo do bloco. Confere que o arquivo tem o bloco
     /// **antes** de alocar.
     fn read(&self, addr: &BlockAddr, part: Range<u64>) -> Result<Vec<u8>> {
+        self.read_into(addr, part, Vec::new())
+    }
+
+    /// Lê para a memória de `b`, que volta com o tamanho de `part`.
+    fn read_into(&self, addr: &BlockAddr, part: Range<u64>, mut b: Vec<u8>) -> Result<Vec<u8>> {
         if addr.len > MAX_BLOCK_BYTES || part.end > addr.len {
             return Err(damaged(addr, "o tamanho não é possível"));
         }
@@ -261,7 +299,11 @@ impl Inner {
         {
             return Err(damaged(addr, "o arquivo acaba antes do fim do bloco"));
         }
-        let mut b = vec![0u8; (part.end - part.start) as usize];
+        let n = (part.end - part.start) as usize;
+        match b.capacity() < n {
+            true => b = vec![0u8; n],
+            false => b.resize(n, 0),
+        }
         f.read_exact_at(addr.offset + part.start, &mut b)
             .ctx(what)?;
         Ok(b)

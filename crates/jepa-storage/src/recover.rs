@@ -1,6 +1,6 @@
 //! O que se faz ao abrir, e a coleta do que ninguém mais usa.
 
-use crate::files::{lock, read_footer, read_shard_header, Inner, Storage};
+use crate::files::{lock, read_footer, read_shard_header, Inner, ShardInfo, Storage};
 use crate::writer::write_footer;
 use jepa_types::error::IoContext;
 use jepa_types::io::OpenMode;
@@ -23,6 +23,14 @@ pub struct Recovery {
     pub pending: Vec<(ShardId, Error)>,
     /// Shards sem nenhum bloco confirmado. Nada foi apagado: a coleta cuida.
     pub orphans: Vec<ShardId>,
+}
+
+/// Shards que ninguém cita nem vai citar: podem sair a qualquer hora.
+#[derive(Debug)]
+#[must_use]
+pub struct Garbage {
+    ready: Vec<ShardInfo>,
+    waiting: Vec<ShardId>,
 }
 
 /// O que [`Storage::collect`] fez.
@@ -75,13 +83,18 @@ impl Storage {
         Ok(r)
     }
 
-    /// Apaga os shards que nenhum retrato em uso cita.
+    /// Escolhe e apaga os shards que nenhum retrato em uso cita.
+    pub fn collect(&self, live: impl FnOnce() -> HashSet<ShardId>) -> Result<Collected> {
+        self.remove(self.garbage(live)?)
+    }
+
+    /// Só escolhe, e é rápido. Ninguém pode estar entre gravar um bloco e citá-lo.
     ///
     /// `live` devolve os shards citados por **qualquer** retrato ainda em uso. É
     /// chamada depois de escolhidos os candidatos: um candidato já não recebe
     /// bloco, então um retrato pego agora sabe de tudo o que há nele. Quem já abriu
     /// o arquivo continua lendo até soltá-lo.
-    pub fn collect(&self, live: impl FnOnce() -> HashSet<ShardId>) -> Result<Collected> {
+    pub fn garbage(&self, live: impl FnOnce() -> HashSet<ShardId>) -> Result<Garbage> {
         let agora = self.0.env.clock.mono_us();
         let espera = self.0.opts.gc_grace_s.saturating_mul(1_000_000);
         let (mut prontos, mut recentes) = (Vec::new(), Vec::new());
@@ -96,11 +109,21 @@ impl Storage {
         }
         let live = live();
         recentes.retain(|s| !live.contains(s));
-        let mut c = Collected {
+        prontos.retain(|s| !live.contains(&s.shard));
+        Ok(Garbage {
+            ready: prontos,
             waiting: recentes,
+        })
+    }
+
+    /// Apaga o que foi escolhido. Soltar arquivos grandes demora, e quem grava não
+    /// precisa esperar: um endereço novo nunca é de um arquivo velho.
+    pub fn remove(&self, garbage: Garbage) -> Result<Collected> {
+        let mut c = Collected {
+            waiting: garbage.waiting,
             ..Collected::default()
         };
-        for s in prontos.iter().filter(|s| !live.contains(&s.shard)) {
+        for s in garbage.ready {
             let r = self.0.env.fs.remove_file(&self.0.path(s.shard));
             r.ctx(|| format!("apagar o shard {}", s.shard))?;
             self.0.forget(s.shard);

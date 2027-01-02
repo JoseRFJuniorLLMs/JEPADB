@@ -4,13 +4,13 @@
 
 use jepa_format::num::push_f32;
 use jepa_format::{BlockBuilder, BlockSpec, EncodedBlock};
-use jepa_storage::{BlockRef, Options, Storage, Writer};
+use jepa_storage::{BlockAddr, BlockRef, Copier, Options, Storage, Writer};
 use jepa_testkit::{Machine, Rng};
 use jepa_types::{
     BlockId, BundleId, Dtype, Env, EpochId, NonFinite, Result, Role, StepInput, TrajectoryId,
 };
 use jepa_wal::{KeyStore, TrajectoryCipher};
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 
@@ -121,6 +121,22 @@ pub fn grupo(w: &mut Writer, quais: impl IntoIterator<Item = u32>) -> Result<Vec
         .zip(addrs)
         .map(|(b, a)| b.block_ref(a))
         .collect())
+}
+
+/// Copia blocos confirmados para arquivos novos, um por época e papel, e devolve os
+/// endereços na mesma ordem. Cabe a quem chama trocá-los no log.
+pub fn copia(s: &Storage, log: &[BlockRef]) -> Result<Vec<BlockAddr>> {
+    let mut abertos: BTreeMap<_, Copier> = BTreeMap::new();
+    let mut novos = Vec::with_capacity(log.len());
+    for r in log {
+        let c = match abertos.entry((r.epoch, r.role)) {
+            Entry::Occupied(c) => c.into_mut(),
+            Entry::Vacant(v) => v.insert(s.copier(r.epoch, r.role)?),
+        };
+        novos.push(c.copy(r)?);
+    }
+    abertos.into_values().try_for_each(Copier::finish)?;
+    Ok(novos)
 }
 
 /// O número de quem gravou este bloco, tirado do `block_id`.

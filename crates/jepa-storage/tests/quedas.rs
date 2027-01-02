@@ -31,10 +31,8 @@ fn trabalho(m: &Machine) -> Feito {
         }
         // Compacta os blocos pares: o evento troca os endereços de uma vez.
         let pares: Vec<usize> = (0..f.log.len()).filter(|i| i % 2 == 0).collect();
-        for i in &pares {
-            w.copy(&f.log[*i])?;
-        }
-        for (i, a) in pares.into_iter().zip(w.sync()?) {
+        let velhos: Vec<BlockRef> = pares.iter().map(|i| f.log[*i]).collect();
+        for (i, a) in pares.into_iter().zip(copia(&s, &velhos)?) {
             f.log[i].addr = a;
         }
         w.close()?;
@@ -114,6 +112,30 @@ fn jepa_0011_r3_bloco_sem_evento_nao_existe() {
         cobra(m, &f.log[..ate])
     })
     .unwrap();
+}
+
+/// Compactar é o que se faz quando falta espaço. Se nem as cópias cabem, elas saem na
+/// hora, e quem grava continua.
+#[test]
+fn jepa_0008_r5_copia_que_nao_cabe_nao_ocupa_o_disco() {
+    let m = Machine::new(31);
+    let s = abre(m.env()).unwrap();
+    let mut w = s.writer().unwrap();
+    let mut log = Vec::new();
+    for g in 0..4u32 {
+        log.extend(grupo(&mut w, g * 3..g * 3 + 3).unwrap());
+    }
+    let ocupado = || m.disk.files().iter().map(|(_, n)| n).sum::<u64>();
+    let (antes, arquivos) = (ocupado(), s.shards().unwrap());
+    m.disk.set_faults(Faults {
+        capacity: Some(antes + 9_000),
+        ..Faults::default()
+    });
+    assert_eq!(copia(&s, &log).unwrap_err().code(), "JEPA_E_DISK_FULL");
+    assert_eq!((ocupado(), s.shards().unwrap()), (antes, arquivos));
+    assert!(s.broken().is_none());
+    log.extend(grupo(&mut w, 20..21).unwrap());
+    confere(&s, &log).unwrap();
 }
 
 /// Com o disco cheio a escrita para com erro claro, a leitura continua, e com

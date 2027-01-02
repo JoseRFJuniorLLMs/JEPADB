@@ -1,11 +1,12 @@
 //! O que cada ordem faz no banco. Nada aqui fala com a rede.
 
 use crate::api::{self, Append, Hash, OpenTrajectory, RegisterBundle, RegisterEpoch, Replay};
-use crate::arrow::Shape;
+use crate::arrow::{steps_to_batch, steps_to_batch_with, Shape};
 use crate::erase::Collector;
 use crate::pool::{Pool, Sheet};
 use crate::windows::{Content, WindowRow, WindowSchema};
 use arrow_array::RecordBatch;
+use arrow_schema::SchemaRef;
 use jepa_catalog::{
     Actor, Annotation, EpochCheck, EpochState, Event, Health, Metrics, Reason, Reasons, Signal,
     SignalKey, Snapshot, SourceSpec, StepRange, TrackKey, TrajectorySpec,
@@ -556,7 +557,37 @@ impl Database {
             },
             precision: o.precision,
             snapshot: s,
+            pool: Pool::default(),
         })
+    }
+
+    /// Uma parte de uma leitura, já em uma mensagem, com os *patches* escritos direto
+    /// nela. As linhas de leitura a repartem.
+    pub fn read_message(
+        &self,
+        r: &Reading,
+        part: Range<u32>,
+        schema: &SchemaRef,
+    ) -> Result<RecordBatch> {
+        if !r.want.patches || part.is_empty() {
+            return steps_to_batch(&r.shape, schema, &self.read_part(r, part)?);
+        }
+        let per_step = r.shape.step_numbers() * r.shape.dtype.size();
+        let per_thread = part.len().div_ceil(self.options.read_threads.max(1));
+        let mut sheet = r.pool.take(part.len() * per_step);
+        let pieces = part.clone().step_by(per_thread).map(|first| {
+            let end = first.saturating_add(per_thread as u32).min(part.end);
+            first..end
+        });
+        let places = sheet.bytes_mut().chunks_mut(per_thread * per_step);
+        let steps = self.in_parallel(pieces.zip(places).collect(), |(steps, place)| {
+            self.steps_to(&r.snapshot, r.key, steps, r.want, Some(place))
+        })?;
+        let steps = steps.concat();
+        for s in &steps {
+            r.precision.check(s.step_index, s.err_rel_max)?;
+        }
+        steps_to_batch_with(&r.shape, schema, &steps, Some(sheet.freeze()))
     }
 
     /// Os passos de um pedaço da leitura, já conferidos contra a precisão pedida.
@@ -1034,6 +1065,7 @@ pub struct Reading {
     want: Want,
     precision: api::Precision,
     snapshot: Arc<Snapshot>,
+    pool: Pool,
 }
 
 impl Reading {

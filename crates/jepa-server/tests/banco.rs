@@ -4,6 +4,7 @@ mod comum;
 
 use comum::*;
 use jepa_catalog::{decode_record, Actor, Event};
+use jepa_server::arrow::{step_schema_with, steps_to_batch};
 use jepa_server::db::Database;
 use jepa_server::windows::{Content, WindowRow};
 use jepa_testkit::{crash_everywhere, CrashPlan, Machine};
@@ -89,6 +90,29 @@ fn jepa_0009_r5_as_mensagens_sao_o_lote() {
                 }
                 assert!(absent > 10, "{absent}");
                 assert!(db.next_messages(&mut r, per_message).unwrap().is_none());
+            }
+        }
+    }
+}
+
+/// O mesmo na leitura, com o buraco de captura no meio, e partes que cortam blocos.
+#[test]
+fn jepa_0009_r5_a_mensagem_da_leitura_sao_os_passos() {
+    let (_m, db) = machine(4);
+    let (e, ids) = filled(&db);
+    for more in [
+        json!({}),
+        json!({"patches": false}),
+        json!({"from": 3, "to": 29}),
+    ] {
+        let r = db.read(&read_order(e, ids[1], more)).unwrap();
+        let schema = step_schema_with(&r.shape, r.patches(), Default::default());
+        for size in [1, 5, 40] {
+            for from in r.steps.clone().step_by(size) {
+                let part = from..(from + size as u32).min(r.steps.end);
+                let steps = db.read_part(&r, part.clone()).unwrap();
+                let want = steps_to_batch(&r.shape, &schema, &steps).unwrap();
+                assert_eq!(db.read_message(&r, part, &schema).unwrap(), want);
             }
         }
     }

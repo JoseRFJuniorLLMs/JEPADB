@@ -586,18 +586,23 @@ class Database:
 
     def report(self, batch, *, surprise=None, uncertainty=None, gain=None, cost=None, bundle=None, horizon=1,
                mask_policy="none"):
-        """Devolve o que o treino mediu em um lote. Vale na próxima tabela.
+        """Devolve o que um modelo mediu em um lote de treino, ou em um trecho lido com `read`.
 
-        Cada medida tem um número por janela, `(janelas,)`, um por passo previsto,
-        `(janelas, passos - context)`, ou um por passo, `(janelas, passos)`. NaN é "não
-        medido". Um passo que aparece em duas janelas do lote fica com a média.
+        Vale na próxima tabela. Em um trecho, cada medida tem um número por passo, `(passos,)`.
+        Em um lote, um por janela, `(janelas,)`, um por passo previsto, `(janelas, passos -
+        context)`, ou um por passo, `(janelas, passos)`. NaN é "não medido". Um passo que
+        aparece em duas janelas do lote fica com a média.
         """
         given = {"surprise": surprise, "uncertainty": uncertainty, "gain": gain, "cost": cost}
         rows = {k: _per_step(k, v, batch) for k, v in given.items() if v is not None}
         if not rows:
             raise ValueError("nenhuma medida para devolver")
-        track = np.repeat(wire.to_numpy(batch.trajectory).astype(np.uint64), batch.window)
-        step = wire.to_numpy(batch.steps).reshape(-1).astype(np.uint64)
+        if isinstance(batch, Steps):
+            track = np.full(len(batch), batch.trajectory, np.uint64)
+            step = batch.index.astype(np.uint64)
+        else:
+            track = np.repeat(wire.to_numpy(batch.trajectory).astype(np.uint64), batch.window)
+            step = wire.to_numpy(batch.steps).reshape(-1).astype(np.uint64)
         seen = np.any([~np.isnan(v) for v in rows.values()], axis=0)
         where, at = np.unique(np.stack([track[seen], step[seen]]), axis=1, return_inverse=True)
         at = at.reshape(-1)
@@ -640,6 +645,10 @@ def _per_message(epoch):
 
 def _per_step(name, v, batch):
     v = wire.to_numpy(v).astype(np.float64)
+    if isinstance(batch, Steps):
+        if v.shape != (len(batch),):
+            raise ValueError(f"{name}: veio {v.shape}, e cabe ({len(batch)},), um número por passo")
+        return v
     n, w, c = len(batch), batch.window, batch.context
     out = np.full((n, w), np.nan)
     if v.shape == (n,):

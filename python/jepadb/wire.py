@@ -60,6 +60,11 @@ def encode(x, dtype):
     return to_bf16(x) if dtype == "bf16" else x.astype(want)
 
 
+def _plain(kind):
+    """O tipo `numpy` de um número do Arrow. O `to_pandas_dtype` de versões antigas exige o pandas."""
+    return np.dtype({"halffloat": "f2", "float": "f4", "double": "f8"}.get(str(kind), str(kind)))
+
+
 def _item(dtype):
     kind = {"bf16": pa.uint16(), "f16": pa.float16(), "f32": pa.float32()}[dtype]
     return pa.field("item", kind, nullable=False, metadata=BF16 if dtype == "bf16" else None)
@@ -68,7 +73,7 @@ def _item(dtype):
 def _column(rows, item, width):
     """Uma lista fixa por linha; `None` vira nulo, com zeros embaixo."""
     gone = np.array([r is None for r in rows])
-    kind = item.type.to_pandas_dtype()
+    kind = _plain(item.type)
     values = np.zeros((len(rows), width), kind)
     for to, r in zip(values, rows):
         if r is not None:
@@ -145,7 +150,7 @@ def column(batch, name, *shape):
     if pa.types.is_boolean(c.type):
         out = c.fill_null(True).to_numpy(zero_copy_only=False)  # um bit por valor: sempre copia
     else:
-        out = np.frombuffer(c.buffers()[1], c.type.to_pandas_dtype(), len(c), c.offset * (c.type.bit_width // 8))
+        out = np.frombuffer(c.buffers()[1], _plain(c.type), len(c), c.offset * (c.type.bit_width // 8))
     out = out.reshape(batch.num_rows, *shape) if shape else out
     if gone is not None and out.dtype != bool:
         out = out.copy()

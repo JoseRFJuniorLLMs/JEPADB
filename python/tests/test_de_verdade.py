@@ -164,7 +164,7 @@ def test_busca_traz_o_que_veio_depois(db, cheio):
     assert t not in outros.trajectory
     onde = acervo[int(outros.trajectory[0])][0][int(outros.first_step[0]):][:outros.steps[0]]
     assert np.array_equal(outros.patches[0, :outros.steps[0]], onde)
-    nenhum = db.search(ep, perto, sources=["não existe"])
+    nenhum = db.search(ep, perto, except_trajectories=acervo)
     assert len(nenhum) == 0 and nenhum.summary.shape == (0, 17, 3)
 
 

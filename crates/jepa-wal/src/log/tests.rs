@@ -485,4 +485,8 @@ fn registro_trocado_no_segmento_aberto_e_visto() {
     std::fs::write(&p, &b).unwrap();
     let e = log.verify().unwrap_err();
     assert!(e.to_string().contains("trocado"), "{e}");
+    // A cópia de segurança não leva a troca adiante.
+    let copia = tempfile::tempdir().unwrap();
+    let e = log.copy_to(copia.path(), Lsn(3)).unwrap_err();
+    assert!(e.to_string().contains("trocado"), "{e}");
 }

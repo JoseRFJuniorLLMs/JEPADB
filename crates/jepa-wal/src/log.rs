@@ -469,14 +469,16 @@ impl Log {
                 dir.display()
             )));
         }
-        let (segments, len, ..) = self.view();
+        let v = self.view();
         // O primeiro segmento vai sempre: um log vazio também é um log.
-        let n = segments
+        let n = v
+            .segments
             .partition_point(|s| s.header.first_lsn <= upto.0)
             .max(1);
         let mut end = Point::default();
-        for (i, s) in segments[..n].iter().enumerate() {
-            let len = segments.get(i + 1).map_or(len, |s| s.header.prev_len);
+        for (i, s) in v.segments[..n].iter().enumerate() {
+            let seguinte = v.segments.get(i + 1).map(|s| s.header);
+            let len = seguinte.map_or(v.len, |h| h.prev_len);
             let bytes = load(&self.env, &s.path, Some(len))?;
             if SegmentHeader::decode(&bytes, &s.path)? != s.header {
                 return Err(Error::Corrupt(format!(
@@ -485,13 +487,18 @@ impl Log {
                 )));
             }
             let seen = scan(&bytes, &s.header, &s.path, |_, _| Ok(()))?;
-            let next = segments.get(i + 1).map(|s| s.header.first_lsn);
-            let last = upto.0.min(next.map_or(upto.0, |n| n - 1));
+            let last = upto.0.min(seguinte.map_or(upto.0, |h| h.first_lsn - 1));
             if seen.next <= last {
                 return Err(Error::Corrupt(format!(
                     "{}: falta o registro {}",
                     s.path.display(),
                     seen.next
+                )));
+            }
+            if seen.chain != seguinte.map_or(v.chain, |h| h.chain) {
+                return Err(Error::Corrupt(format!(
+                    "{}: algum registro foi trocado desde que foi gravado",
+                    s.path.display()
                 )));
             }
             // O registro depois do último fica de fora, e com ele todos os outros.

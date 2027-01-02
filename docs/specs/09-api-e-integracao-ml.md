@@ -228,7 +228,7 @@ O simples funciona sozinho, e o perigoso não abre sem querer.
 | `server.max_calls` | 64 | Chamadas ao mesmo tempo; acima disso, `JEPA_E_BUSY` |
 | `server.busy_wait_ms` | 1.000 | Com a fila cheia, quanto segurar quem grava antes de responder `JEPA_E_BUSY` |
 | `server.stream_buffer` | 2 lotes | Quanto o servidor prepara antes de o cliente ler |
-| `server.read_threads` | núcleos da máquina, até 16 | Linhas de execução que leem um lote de treino |
+| `server.read_threads` | o dobro dos núcleos, até 16 | Linhas de execução que leem um lote de treino. Parte do tempo delas é esperar o disco |
 | `server.deliveries_per_record` | 64 | Lotes de treino sorteados e anotados no log de uma vez |
 | `server.tables_kept` | 4 | Tabelas de sorteio guardadas entre um pedido e outro |
 | `server.watchdog_pause_ms` | 500 | Descanso do vigia entre duas rondas |

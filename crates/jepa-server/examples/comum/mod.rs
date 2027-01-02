@@ -1,4 +1,5 @@
 //! O banco das medidas, e o servidor de verdade com um cliente ligado a ele.
+#![allow(dead_code)]
 
 use arrow_flight::flight_service_client::FlightServiceClient;
 use arrow_flight::FlightClient;
@@ -104,6 +105,8 @@ pub fn drop_cache() -> bool {
 
 pub struct Running {
     pub client: FlightClient,
+    pub url: String,
+    pub token: String,
     stop: oneshot::Sender<()>,
     served: JoinHandle<jepa_types::Result<()>>,
 }
@@ -121,7 +124,7 @@ impl Running {
         let served = tokio::spawn(serve(listener, db.clone(), auth, options, None, async {
             let _ = stopped.await;
         }));
-        let channel = tonic::transport::Channel::from_shared(url)?
+        let channel = tonic::transport::Channel::from_shared(url.clone())?
             .connect()
             .await?;
         let c = FlightServiceClient::new(channel).max_decoding_message_size(limit);
@@ -129,6 +132,8 @@ impl Running {
         client.add_header("authorization", &format!("Bearer {token}"))?;
         Ok(Self {
             client,
+            url,
+            token,
             stop,
             served,
         })

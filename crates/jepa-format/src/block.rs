@@ -14,6 +14,7 @@ use crate::order::PatchOrder;
 use crate::{corrupt, invalid};
 use jepa_types::{BlockCipher, Dtype, Error, Result, StepData, Want};
 use std::ops::Range;
+use std::sync::OnceLock;
 
 /// O começo de um bloco, aberto e conferido: cabeçalho, tabela de passos, resumos,
 /// ações e estado do corpo. Diz que bytes do arquivo cada passo ocupa.
@@ -123,6 +124,7 @@ pub struct Block {
     buf: Vec<u8>,
     base: usize,
     loaded: Range<usize>,
+    order: OnceLock<PatchOrder>,
 }
 
 impl Block {
@@ -178,6 +180,7 @@ impl Block {
             buf,
             base,
             loaded,
+            order: OnceLock::new(),
         })
     }
 
@@ -298,11 +301,35 @@ impl Block {
 
     /// O passo `i` como o banco o devolve, linha por linha da grade.
     pub fn step_data(&self, i: usize, want: Want) -> Result<StepData> {
+        if !want.patches {
+            return self.data_of(i, want, None);
+        }
+        let h = &self.head.header;
+        let mut patches = vec![0; h.num_patches as usize * h.vector_len()];
+        let d = self.data_of(i, want, Some(&mut patches))?;
+        Ok(StepData { patches, ..d })
+    }
+
+    /// O mesmo, com os *patches* escritos em `out`, que é onde eles vão ficar, e
+    /// `patches` vazio no que volta. `out` pode vir sujo: sai todo escrito, com zeros
+    /// no que falta.
+    pub fn step_data_into(&self, i: usize, want: Want, out: &mut [u8]) -> Result<StepData> {
+        let h = &self.head.header;
+        let cabe = h.num_patches as usize * h.vector_len();
+        if out.len() != cabe {
+            return Err(invalid(
+                "destino",
+                format!("{} bytes, e o passo tem {cabe}", out.len()),
+            ));
+        }
+        self.data_of(i, want, Some(out))
+    }
+
+    fn data_of(&self, i: usize, want: Want, out: Option<&mut [u8]>) -> Result<StepData> {
         let Some(e) = self.head.entries.get(i) else {
             return Err(invalid("passos", format!("o passo {i} não está no bloco")));
         };
-        let h = &self.head.header;
-        let n = h.num_patches as usize;
+        let n = self.head.header.num_patches as usize;
         let mut d = StepData {
             step_index: e.step_index,
             ts_capture_us: e.ts_capture_us,
@@ -310,12 +337,12 @@ impl Block {
             err_rel_max: e.err_rel_max,
             ..StepData::default()
         };
-        if Self::needs_payload(e, want) {
-            let order = h.patch_order()?;
+        if out.is_some() || Self::needs_payload(e, want) {
+            let order = self.order()?;
             let s = self.step(i)?;
             (0..n).for_each(|pos| d.absent[order.to_raster(pos)] = !s.is_present(pos));
-            if want.patches {
-                d.patches = s.dense(&order);
+            if let Some(out) = out {
+                s.dense_into(order, out);
             }
         }
         if want.summary && e.has_summary() {
@@ -328,6 +355,20 @@ impl Block {
             d.proprio = self.proprio(i);
         }
         Ok(d)
+    }
+
+    /// Montar a ordem custa uma ordenação: uma vez por bloco, e não por passo.
+    fn order(&self) -> Result<&PatchOrder> {
+        if let Some(o) = self.order.get() {
+            return Ok(o);
+        }
+        let o = self.head.header.patch_order()?;
+        Ok(self.order.get_or_init(|| o))
+    }
+
+    /// A memória dos payloads, para quem lê o próximo bloco não pedir outra.
+    pub fn into_buffer(self) -> Vec<u8> {
+        self.buf
     }
 
     /// Confere tudo o que o bloco diz de si: cada passo lido, os enchimentos, que
@@ -440,14 +481,23 @@ impl<'a> Step<'a> {
 
     /// A grade inteira, linha por linha, no tipo da época, com zeros nos ausentes.
     pub fn dense(&self, order: &PatchOrder) -> Vec<u8> {
-        let (n, len) = (self.header.num_patches as usize, self.header.vector_len());
-        let mut out = vec![0u8; n * len];
-        let presentes = (0..n).filter(|pos| self.is_present(*pos));
-        for (pos, v) in presentes.zip(self.vectors.chunks_exact(len)) {
-            let r = order.to_raster(pos);
-            out[r * len..(r + 1) * len].copy_from_slice(v);
-        }
+        let mut out = vec![0u8; self.header.num_patches as usize * self.header.vector_len()];
+        self.dense_into(order, &mut out);
         out
+    }
+
+    /// O mesmo em `out`, que sai todo escrito. Tem de ser do tamanho certo.
+    pub fn dense_into(&self, order: &PatchOrder, out: &mut [u8]) {
+        let len = self.header.vector_len();
+        let mut vectors = self.vectors.chunks_exact(len);
+        for pos in 0..self.header.num_patches as usize {
+            let r = order.to_raster(pos);
+            let to = &mut out[r * len..(r + 1) * len];
+            match self.is_present(pos).then(|| vectors.next()).flatten() {
+                Some(v) => to.copy_from_slice(v),
+                None => to.fill(0),
+            }
+        }
     }
 }
 

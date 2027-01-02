@@ -7,6 +7,8 @@ pub mod cli;
 pub mod db;
 pub mod dry;
 mod erase;
+mod pool;
 pub mod search;
 pub mod service;
 pub mod windows;
+mod wire;

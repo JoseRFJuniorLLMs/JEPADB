@@ -4,19 +4,19 @@
 //! cargo run --release -p jepa-server --example medir_entrega -- /pasta/no/disco
 //! ```
 //!
-//! Janelas de 16 passos com os *patches*, 8 por lote: 67 MB. Cada parte do caminho
-//! roda sozinha, sobre o que a anterior deixou, e depois o caminho inteiro pela rede.
+//! Janelas de 16 passos com os *patches*, 8 por lote: 67 MB. Primeiro só o que o
+//! servidor faz, sem rede, e depois o caminho inteiro.
 //! Com um segundo argumento, `rede` ou `dentro`, só repete aquela parte por 15
-//! segundos, para se olhar com o `perf`.
+//! segundos, para se olhar com o `perf`. Com `servir`, deixa o servidor no ar e
+//! espera uma linha na entrada: é para o `medir_entrega.py`, que mede com o cliente
+//! de verdade, o `pyarrow`.
 
 mod comum;
 
-use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::Ticket;
 use comum::*;
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 use jepa_server::db::Database;
-use prost::Message;
 use serde_json::json;
 use std::path::Path;
 use std::time::Instant;
@@ -41,40 +41,22 @@ fn say(name: &str, seconds: f64, batches: u64) {
     );
 }
 
-/// Sem rede: ler, montar as colunas, montar a mensagem, e pô-la nos bytes do gRPC.
-async fn inside(db: &Database, epoch: u32, cold: bool, seed: u64) -> Any<[f64; 4]> {
+/// Sem rede: tudo o que o servidor faz até a mensagem estar pronta para o HTTP/2.
+fn inside(db: &Database, epoch: u32, cold: bool, seed: u64) -> Any<f64> {
     let mut v = ask(epoch, seed);
     v.as_object_mut().map(|o| o.remove("op"));
     let mut r = db.replay(&order(v)?)?;
-    let mut spent = [0.0; 4];
+    let mut spent = 0.0;
     loop {
         if cold {
             drop_cache();
         }
         let t = Instant::now();
-        let Some(rows) = db.next_batch(&mut r)? else {
+        let Some(parts) = db.next_messages(&mut r, 1)? else {
             return Ok(spent);
         };
-        spent[0] += t.elapsed().as_secs_f64();
-        for part in rows.chunks(7) {
-            let t = Instant::now();
-            let b = r.schema.batch(part)?;
-            spent[1] += t.elapsed().as_secs_f64();
-            let t = Instant::now();
-            let all: Vec<_> = FlightDataEncoderBuilder::new()
-                .with_max_flight_data_size(usize::MAX)
-                .build(futures::stream::iter([Ok(b)]))
-                .try_collect()
-                .await?;
-            spent[2] += t.elapsed().as_secs_f64();
-            let t = Instant::now();
-            for m in &all {
-                let mut out = Vec::with_capacity(m.encoded_len());
-                m.encode(&mut out)?;
-                std::hint::black_box(&out);
-            }
-            spent[3] += t.elapsed().as_secs_f64();
-        }
+        std::hint::black_box(&parts);
+        spent += t.elapsed().as_secs_f64();
     }
 }
 
@@ -102,6 +84,11 @@ async fn one(dir: &Path, key: Option<[u8; 32]>, only: Option<&str>) -> Any<()> {
         "\n== Banco {}",
         if key.is_some() { "cifrado" } else { "em claro" }
     );
+    if only == Some("servir") {
+        println!("{} {} {epoch}", r.url, r.token);
+        std::io::stdin().read_line(&mut String::new())?;
+        return r.stop().await;
+    }
     if let Some(part) = only {
         println!("   repetindo: {part}, processo {}", std::process::id());
         let (t, mut n) = (Instant::now(), 0);
@@ -109,7 +96,7 @@ async fn one(dir: &Path, key: Option<[u8; 32]>, only: Option<&str>) -> Any<()> {
             n += 1;
             match part {
                 "rede" => drop(network(&mut r, epoch, false, n).await?),
-                _ => drop(inside(&db, epoch, false, n).await?),
+                _ => drop(inside(&db, epoch, false, n)?),
             }
         }
         say(part, t.elapsed().as_secs_f64(), n * BATCHES);
@@ -120,19 +107,11 @@ async fn one(dir: &Path, key: Option<[u8; 32]>, only: Option<&str>) -> Any<()> {
             "   -- cache de arquivos {}",
             if cold { "solto" } else { "quente" }
         );
-        let parts = inside(&db, epoch, cold, 1).await?;
-        for (name, s) in [
-            "ler, conferir, decifrar e pôr em ordem",
-            "montar as colunas",
-            "montar a mensagem Arrow",
-            "pôr nos bytes do gRPC",
-        ]
-        .iter()
-        .zip(parts)
-        {
-            say(name, s, BATCHES);
-        }
-        say("soma, sem rede", parts.iter().sum(), BATCHES);
+        say(
+            "ler, conferir, decifrar e pôr no lugar",
+            inside(&db, epoch, cold, 1)?,
+            BATCHES,
+        );
         let mut all = Vec::new();
         for seed in 2..5 {
             all.push(network(&mut r, epoch, cold, seed).await?);

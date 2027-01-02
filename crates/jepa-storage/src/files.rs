@@ -39,6 +39,9 @@ pub(crate) struct Inner {
     pub has_writer: AtomicBool,
     /// Por que não se escreve mais. Só se limpa reabrindo.
     broken: OnceLock<String>,
+    /// Memória de leituras que já acabaram, para as próximas. Pedir 8 MB novos ao
+    /// sistema a cada leitura custa quase o mesmo que ler.
+    spare: Mutex<Vec<Vec<u8>>>,
     _lock: Box<dyn File>,
 }
 
@@ -54,6 +57,10 @@ pub struct ShardInfo {
     pub shard: ShardId,
     pub bytes: u64,
 }
+
+/// Quanta memória de leitura fica guardada, no máximo: 8 blocos.
+const SPARE_BUFFERS: usize = 8;
+const SPARE_BYTES: usize = 16 << 20;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // Nenhum mapa daqui fica pela metade num pânico.
@@ -82,6 +89,7 @@ impl Storage {
             written: Mutex::default(),
             has_writer: AtomicBool::new(false),
             broken: OnceLock::new(),
+            spare: Mutex::default(),
             _lock: trava,
         })))
     }
@@ -155,12 +163,22 @@ impl Storage {
         let (steps, payloads) = match precisa {
             true => {
                 let faixa = head.payload_range(steps.clone())?;
-                (steps, self.0.read(addr, faixa)?)
+                let spare = lock(&self.0.spare).pop().unwrap_or_default();
+                (steps, self.0.read_into(addr, faixa, spare)?)
             }
             false => (0..0, Vec::new()),
         };
         head.load(steps, payloads, cipher)
             .map_err(|e| in_block(addr, e))
+    }
+
+    /// Devolve a memória de um bloco que já se leu, para a próxima leitura.
+    pub fn recycle(&self, b: Block) {
+        let b = b.into_buffer();
+        let mut spare = lock(&self.0.spare);
+        if spare.len() < SPARE_BUFFERS && (1..=SPARE_BYTES).contains(&b.capacity()) {
+            spare.push(b);
+        }
     }
 
     /// A lista de blocos de um shard selado, lida do próprio arquivo. `None` se
@@ -248,6 +266,11 @@ impl Inner {
     /// Lê `part`, contada do começo do bloco. Confere que o arquivo tem o bloco
     /// **antes** de alocar.
     fn read(&self, addr: &BlockAddr, part: Range<u64>) -> Result<Vec<u8>> {
+        self.read_into(addr, part, Vec::new())
+    }
+
+    /// Lê para a memória de `b`, que volta com o tamanho de `part`.
+    fn read_into(&self, addr: &BlockAddr, part: Range<u64>, mut b: Vec<u8>) -> Result<Vec<u8>> {
         if addr.len > MAX_BLOCK_BYTES || part.end > addr.len {
             return Err(damaged(addr, "o tamanho não é possível"));
         }
@@ -261,7 +284,11 @@ impl Inner {
         {
             return Err(damaged(addr, "o arquivo acaba antes do fim do bloco"));
         }
-        let mut b = vec![0u8; (part.end - part.start) as usize];
+        let n = (part.end - part.start) as usize;
+        match b.capacity() < n {
+            true => b = vec![0u8; n],
+            false => b.resize(n, 0),
+        }
         f.read_exact_at(addr.offset + part.start, &mut b)
             .ctx(what)?;
         Ok(b)

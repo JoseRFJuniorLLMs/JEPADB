@@ -166,7 +166,7 @@ impl FoundSchema {
             Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.stop))),
         ];
         self.tensors
-            .columns(padded.iter().map(|v| Ok(&v[..])), &mut cols)?;
+            .columns(padded.iter().map(|v| Ok(&v[..])), None, &mut cols)?;
         if self.signals {
             for (_, of) in SIGNAL_COLUMNS {
                 let mut v: Vec<f32> = Vec::with_capacity(rows.len() * self.steps);
@@ -360,7 +360,7 @@ impl Database {
             return Ok(None);
         }
         let hits = &left[..left.len().min(max.max(1))];
-        let rows = self.in_parallel(hits, |h| self.follow_hit(f, h))?;
+        let rows = self.in_parallel(hits.iter().collect(), |h| self.follow_hit(f, h))?;
         f.next += rows.len();
         Ok(Some(rows))
     }

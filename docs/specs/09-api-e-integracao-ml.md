@@ -185,6 +185,8 @@ for lote in db.replay(ep, window=16, context=8, batch_size=32, seed=7):
 
 **Treinar.** Se a conexão cai no meio, o cliente pede de novo a partir do lote em que estava, com o mesmo `lsn`. Se o sorteio de depois não for o mesmo de antes, ele para com erro, e não troca a sequência calado.
 
+**Buscar e apagar.** `db.search(ep, cena)` traz os estados parecidos e o que veio depois deles. `db.erase(source=..., key=..., person=...)` apaga uma trajetória para sempre: quando volta, nenhuma leitura ou busca a traz, e o servidor não a põe em mais nenhum lote. Os lotes que já estavam a caminho do treino ainda podem trazê-la.
+
 **PyTorch.** `jepadb.torch.Replay` é um `IterableDataset` em que cada item já é um lote. O *worker* `k` de `n` pede os lotes `k`, `k + n`, ..., e o `DataLoader` os entrega na ordem dos números: **a sequência é a mesma com qualquer quantidade de processos**. Os processos nascem por `forkserver`: o gRPC não sobrevive ao `fork`, e uma conexão herdada assim é recusada com erro, em vez de travar.
 
 **JAX.** Os lotes são `numpy`, e quem treina faz o `device_put`.
@@ -240,7 +242,7 @@ O simples funciona sozinho, e o perigoso não abre sem querer.
 | `server.max_calls` | 64 | Chamadas ao mesmo tempo; acima disso, `JEPA_E_BUSY` |
 | `server.busy_wait_ms` | 1.000 | Com a fila cheia, quanto segurar quem grava antes de responder `JEPA_E_BUSY` |
 | `server.stream_buffer` | 2 lotes | Quanto o servidor prepara antes de o cliente ler |
-| `server.read_threads` | núcleos da máquina, até 16 | Linhas de execução que leem um lote de treino |
+| `server.read_threads` | o dobro dos núcleos, até 16 | Linhas de execução que leem um lote de treino. Parte do tempo delas é esperar o disco |
 | `server.deliveries_per_record` | 64 | Lotes de treino sorteados e anotados no log de uma vez |
 | `server.tables_kept` | 4 | Tabelas de sorteio guardadas entre um pedido e outro |
 | `server.watchdog_pause_ms` | 500 | Descanso do vigia entre duas rondas |

@@ -6,7 +6,7 @@
 
 **Joint-Embedding Predictive Database:** the living memory of what a JEPA model understood, with the time, the actions and what surprised it.
 
-> **Status: under construction.** Code lands here on `main` as soon as it compiles and passes the tests. There is no usable release yet, and no benchmark. Every performance figure in this README is a calculation, a measurement of something else or a hypothesis, and the text says which.
+> **Status: under construction.** Code lands here on `main` as soon as it compiles and passes the tests. There is no usable release yet. What has been measured comes from small virtual machines, and each result links to its command and its limits. Any other performance figure here is a calculation or a hypothesis, and the text says which.
 
 The specifications, the decision log and the code comments are written in Portuguese; this README is in English.
 
@@ -34,6 +34,7 @@ A pedestrian steps into the lane, the predictor did not expect it, and the surpr
 - **It is for** training predictors and world models on top of a frozen encoder, recording live what robots and cameras see, finding similar segments and monitoring production.
 - **It does not replace the video.** Pre-training the encoder changes the weights at every step and needs the pixels. There, JEPADB only tells you which segment to read again.
 - **It does not save disk space by itself.** Uncompressed, 16 × 16 vectors of 1,024 numbers at 10 steps per second are 5.24 MB/s, more than a compressed video. A codec that stores only what changed is planned, and depends on measuring whether it pays off ([SPEC-004](docs/specs/04-codec-preditivo.md)).
+- **It is not faster than files.** For a finished dataset that nobody is still writing, memory-mapped `.npy` read six times faster in [our comparison](experimentos/arquivos/RESULTADO.md). JEPADB has to pay for itself with what files do not do: recording while someone trains, surviving a crash, erasing, searching, and knowing which model made each vector.
 - **It does not prove causation.** It stores what came after what.
 
 It is a product of its own, in Rust, with code written from scratch, a single commit point and no PostgreSQL. The design builds on the experience of [HeraclitusDB](https://github.com/JoseRFJuniorLLMs/HeraclitusDB) ([what came from there](docs/specs/11-reaproveitamento-heraclitusdb.md)).
@@ -80,9 +81,8 @@ flowchart TB
     ACTOR -->|"a*"| ENV
 ```
 
-- **Already has code and tests:** the log, the epochs (`space_epoch`) with the Procrustes fit, the Collapse Watchdog, Active Replay sampling and exact search.
-- **In progress:** the server and the Python client.
-- **Planned:** the 3-level codec, HNSW/DiskANN, CSR, Arrow Flight and the rollouts.
+- **Already has code and tests:** the log, the epochs (`space_epoch`) with the Procrustes fit, the Collapse Watchdog, Active Replay sampling and exact search, all served over Arrow Flight, with a Python client and PyTorch batches.
+- **Planned:** the 3-level codec, HNSW/DiskANN, CSR and the rollouts.
 
 What each arrow carries, and what stays outside the database, is in [SPEC-000](docs/specs/00-visao-e-principios.md#onde-o-jepadb-entra-em-um-agente).
 
@@ -102,6 +102,18 @@ What each arrow carries, and what stays outside the database, is in [SPEC-000](d
 | Server, command line and Python client | `jepa-server`, `python/` | first version, tested; still growing |
 | Simulated machine that fails on purpose | `jepa-testkit` | written, and used by the tests of the other crates |
 | Codec, approximate index, rollouts | — | waiting for the [value experiment](docs/specs/10-testes-e-roadmap.md#experimento-de-valor-a-pergunta-que-decide-o-projeto) |
+
+## Try it
+
+It needs Rust and Python 3, and runs on Linux.
+
+```bash
+cargo build --release -p jepa-server && export JEPADB_BIN=$PWD/target/release/jepadb
+pip install './python[torch]'
+python python/examples/video_to_training.py
+```
+
+It invents a small video world, trains and freezes a tiny encoder, records what it saw, kills the server halfway through, goes on, checks that every step reads back the same, and trains a predictor with the batches the database delivers. [The Python page](python/README.md) explains how to record, train and search with your own encoder.
 
 ```bash
 cargo test --workspace            # tests, with the simulated machine that fails on purpose

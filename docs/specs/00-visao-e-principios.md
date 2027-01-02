@@ -107,7 +107,7 @@ flowchart TB
     COST -->|custo| SINAL
     SAIDA -->|janelas com peso| WM
     SAIDA -->|trechos com custo| COST
-    PREV -.->|trechos parecidos| ACTOR
+    SAIDA -->|estados parecidos e o que veio depois| ACTOR
 
     classDef previsto stroke-dasharray: 5 5
     class PREV previsto

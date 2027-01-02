@@ -41,6 +41,59 @@ fn filled(db: &Database) -> (u32, Vec<u64>) {
     (e, ids.collect())
 }
 
+/// O caminho da rede, que escreve os *patches* direto na mensagem e reaproveita a
+/// memória dela, dá o mesmo que montar o lote pelos passos lidos.
+#[test]
+fn jepa_0009_r5_as_mensagens_sao_o_lote() {
+    for dtype in ["f16", "bf16", "f32"] {
+        let (_m, db) = machine(4);
+        let w = world(4);
+        let e = epoch(&db, "a", dtype).unwrap();
+        let kind = Dtype::from_name(dtype).unwrap();
+        for k in 0..4 {
+            let t = trajectory(&db, k).unwrap();
+            let mut steps = inputs(&w, k, kind);
+            // *Patches* que faltam, um em cada lugar: têm de sair zerados.
+            for (i, s) in &mut steps {
+                if s.absent.is_empty() && i.is_multiple_of(3) {
+                    s.absent = (0..4).map(|p| p == *i as usize % 4).collect();
+                }
+            }
+            append(&db, e, t, &steps).unwrap();
+            healthy(&db, e, t.0, STEPS).unwrap();
+        }
+        let lsn = db.engine().snapshot().lsn().0;
+        for more in [json!({}), json!({"patches": false})] {
+            for per_message in [1, 4, 100] {
+                let mut o = json!({"lsn": lsn, "batches": 12});
+                for (k, v) in more.as_object().unwrap() {
+                    o[k] = v.clone();
+                }
+                let o = replay_order(e, o);
+                let want = batches(&db, &o).unwrap();
+                let mut r = db.replay(&o).unwrap();
+                let mut absent = 0;
+                for rows in &want {
+                    let got = db.next_messages(&mut r, per_message).unwrap().unwrap();
+                    let parts: Vec<_> = rows.chunks(per_message).collect();
+                    assert_eq!(got.len(), parts.len());
+                    for (got, rows) in got.iter().zip(parts) {
+                        assert_eq!(*got, r.schema.batch(rows).unwrap());
+                    }
+                    for r in rows {
+                        let Content::Steps(s) = &r.content else {
+                            panic!("veio mídia")
+                        };
+                        absent += s.iter().flat_map(|s| &s.absent).filter(|a| **a).count();
+                    }
+                }
+                assert!(absent > 10, "{absent}");
+                assert!(db.next_messages(&mut r, per_message).unwrap().is_none());
+            }
+        }
+    }
+}
+
 /// Em toda queda possível durante a gravação: o que foi respondido volta, e mandar
 /// tudo de novo é aceito sem duplicar nem trocar nada.
 #[test]

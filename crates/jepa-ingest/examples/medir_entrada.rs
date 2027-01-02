@@ -4,6 +4,7 @@
 //! cargo run --release -p jepa-ingest --example medir_entrada -- posto
 //! cargo run --release -p jepa-ingest --example medir_entrada -- alarme
 //! cargo run --release -p jepa-ingest --example medir_entrada -- entrada <pasta nova>
+//! cargo run --release -p jepa-ingest --example medir_entrada -- curtas <pasta nova>
 //! ```
 
 #[path = "../tests/comum/mod.rs"]
@@ -25,7 +26,8 @@ fn main() {
         ["posto"] => rank(),
         ["alarme"] => alarms(),
         ["entrada", dir] => ingest(dir),
-        _ => eprintln!("diga: posto | alarme | entrada <pasta nova>"),
+        ["curtas", dir] => short(dir),
+        _ => eprintln!("diga: posto | alarme | entrada <pasta nova> | curtas <pasta nova>"),
     }
 }
 
@@ -122,18 +124,13 @@ fn world(seed: u64) -> (u64, u64, u64) {
 const GRID: (u16, u16) = (16, 16);
 const LATENT: u32 = 1024;
 
-/// O fluxo de referência no disco de verdade.
-fn ingest(dir: &str) {
-    let env = io::Env::os();
-    let options = Options::default();
-    let (db, report) = Engine::open(env.clone(), dir.as_ref(), options).unwrap();
+/// Um banco novo no disco de verdade, com uma época pronta para receber dado.
+fn bank(dir: &str, spec: &EpochSpec) -> (Arc<Engine>, EpochId) {
+    let (db, report) = Engine::open(io::Env::os(), dir.as_ref(), Options::default()).unwrap();
     assert!(report.created, "a pasta já tem um banco");
-    let db = Arc::new(db);
-    let mut spec = epoch_spec(1, LATENT as usize);
-    (spec.grid, spec.dtype) = (GRID, Dtype::F16);
     let epoch = db
         .update(|d| {
-            let e = d.epoch("referência", &spec)?;
+            let e = d.epoch("referência", spec)?;
             d.push(Event::EpochChecked(EpochCheck {
                 epoch: e,
                 passed: true,
@@ -145,24 +142,77 @@ fn ingest(dir: &str) {
             Ok(e)
         })
         .unwrap();
-    let track = |ingest: &Arc<Ingest>, name: &str| {
-        let t = db.update(|d| {
-            let source = d.source(&SourceSpec {
-                name: name.into(),
-                domain: "medida".into(),
-                without_people: true,
-            })?;
-            d.trajectory(&TrajectorySpec {
-                source,
-                key: "0".into(),
-                origin: Origin::Simulated,
-                media: None,
-            })
+    (Arc::new(db), epoch)
+}
+
+fn open(db: &Engine, ingest: &Arc<Ingest>, epoch: EpochId, name: &str) -> TrackWriter {
+    let t = db.update(|d| {
+        let source = d.source(&SourceSpec {
+            name: name.into(),
+            domain: "medida".into(),
+            without_people: true,
+        })?;
+        d.trajectory(&TrajectorySpec {
+            source,
+            key: "0".into(),
+            origin: Origin::Simulated,
+            media: None,
+        })
+    });
+    let w = ingest.writer(t.unwrap()).unwrap();
+    w.track(&TrackSpec::new(epoch, Role::Shared, [1; 32]))
+        .unwrap()
+}
+
+/// Importar um acervo: trajetórias curtas, cada uma confirmada antes da próxima.
+fn short(dir: &str) {
+    const STEPS: u32 = 200;
+    let (db, epoch) = bank(dir, &epoch_spec(1, 64));
+    let ingest = Ingest::new(db.clone(), io::Env::os(), IngestConfig::default()).unwrap();
+    let worker = IngestWorker::start(ingest.clone()).unwrap();
+    let mut rng = Rng::new(1);
+    let steps: Vec<StepInput> = (0..STEPS)
+        .map(|_| {
+            let z: Vec<f32> = (0..comum::PATCHES * 64)
+                .map(|_| rng.normal() as f32)
+                .collect();
+            comum::input(&z)
+        })
+        .collect();
+    println!(
+        "{STEPS} passos de {} bytes por trajetória, confirmada antes da próxima",
+        steps[0].patches.len()
+    );
+    for writers in [1, 8, 32] {
+        let (t, each) = (Instant::now(), 200 / writers);
+        std::thread::scope(|s| {
+            for w in 0..writers {
+                let (db, ingest, steps) = (&db, &ingest, &steps);
+                s.spawn(move || {
+                    for i in 0..each {
+                        let track = open(db, ingest, epoch, &format!("{writers}/{w}/{i}"));
+                        let ticket = track.submit(0, steps).unwrap();
+                        drop(track);
+                        ticket.wait(Duration::from_secs(60)).unwrap().unwrap();
+                    }
+                });
+            }
         });
-        let w = ingest.writer(t.unwrap()).unwrap();
-        w.track(&TrackSpec::new(epoch, Role::Shared, [1; 32]))
-            .unwrap()
-    };
+        println!(
+            "{writers:>3} ao mesmo tempo: {:.0} trajetórias por segundo",
+            f64::from(writers * each) / t.elapsed().as_secs_f64()
+        );
+    }
+    worker.close();
+}
+
+/// O fluxo de referência no disco de verdade.
+fn ingest(dir: &str) {
+    let env = io::Env::os();
+    let mut spec = epoch_spec(1, LATENT as usize);
+    (spec.grid, spec.dtype) = (GRID, Dtype::F16);
+    let (db, epoch) = bank(dir, &spec);
+    let track = |ingest: &Arc<Ingest>, name: &str| open(&db, ingest, epoch, name);
     // Números ao acaso: nada que o disco ou a cifra possam encurtar.
     let mut rng = Rng::new(1);
     let steps: Vec<StepInput> = (0..8)

@@ -78,6 +78,13 @@ proptest! {
             let quero = esperado(&s, i, p);
             let mut veio = b.step_data(i, Want::ALL).unwrap();
             prop_assert_eq!(&aberto.step_data(i, Want::ALL).unwrap(), &veio);
+            // Direto no lugar, que vem sujo.
+            let mut lugar = vec![0xA5; veio.patches.len()];
+            let mut d = aberto.step_data_into(i, Want::ALL, &mut lugar).unwrap();
+            prop_assert!(std::mem::replace(&mut d.patches, lugar).is_empty());
+            prop_assert_eq!(&d, &veio);
+            let mut curto = vec![0; veio.patches.len() - 1];
+            prop_assert!(aberto.step_data_into(i, Want::ALL, &mut curto).is_err());
             if p.summary.is_none() {
                 // JEPA-0003-R9: sem resumo da fonte, é a média dos presentes.
                 let presentes = quero.absent.iter().filter(|a| !**a).count();

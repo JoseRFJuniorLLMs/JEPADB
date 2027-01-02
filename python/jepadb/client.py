@@ -489,6 +489,18 @@ class Database:
             raise JepaError("JEPA_E_NOT_FOUND", f"nenhum passo de {start} a {stop} na trajetória {trajectory}")
         return Steps(trajectory, *_join([c for _, c in got]), meta)
 
+    def erase(self, trajectory=None, *, source=None, key=None, person, with_imagined=False):
+        """Apaga uma trajetória **para sempre**: pelo número dela, ou por `source` e `key`.
+
+        Quando volta, nenhuma leitura ou busca a traz, o servidor não a põe em mais nenhum
+        lote, e a chave que a abria foi destruída. Os lotes que já estavam a caminho do
+        treino ainda podem trazê-la. `person` é quem mandou, e fica registrado. A resposta diz em
+        `clear_bytes_left` quantos bytes de trajetória sem cifra ainda esperam a
+        compactação. Repetir pelo número é seguro; o nome é apagado junto.
+        """
+        who = {"trajectory": int(trajectory)} if trajectory is not None else {"source": source, "key": key}
+        return self._act("erase_trajectory", {**who, "person": person, "with_imagined": with_imagined})
+
     def search(self, epoch, vector, *, k=10, horizon=16, role=None, patches=False, sources=None,
                except_trajectories=None, bundle=None, signal_horizon=1, mask_policy="none", **more):
         """Os `k` estados mais parecidos com `vector`, e os `horizon` passos que vieram depois.

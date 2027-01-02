@@ -39,7 +39,8 @@ pub struct IngestConfig {
     pub max_block_bytes: u64,
     /// Espera máxima de um passo dentro do bloco.
     pub max_block_delay_ms: u64,
-    /// Espera máxima de um bloco para se juntar a outros no mesmo commit.
+    /// Espera máxima de um bloco para se juntar a outros no mesmo commit. Só há por
+    /// quem esperar enquanto outro bloco está se enchendo.
     pub commit_interval_ms: u64,
     /// Bytes a partir dos quais o grupo é confirmado sem esperar.
     pub max_group_bytes: u64,
@@ -227,8 +228,12 @@ impl Ingest {
             let ready = locked(&self.ready);
             let waiting: u64 = ready.iter().map(|r| r.bytes).sum();
             let due = ready.front().map(|r| r.since_us + interval);
-            due.filter(|due| *due > now && waiting < self.config.max_group_bytes)
-                .map_or_else(|| Ok(ready.is_empty()), Err)
+            // Sem nenhum bloco aberto, esperar só atrasa: quem importa um acervo, uma
+            // trajetória depois da outra, esperaria o prazo inteiro em cada uma.
+            due.filter(|due| {
+                *due > now && blocks.is_some() && waiting < self.config.max_group_bytes
+            })
+            .map_or_else(|| Ok(ready.is_empty()), Err)
         };
         let group = match group {
             Ok(true) => None,

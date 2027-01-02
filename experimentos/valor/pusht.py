@@ -38,6 +38,12 @@ MEXEU = 0.03                                  # fração dos pixels do bloco que
 # ── dados ───────────────────────────────────────────────────────────────────
 
 
+def da_cor(ims, cor, folga):
+    """Que pixels têm esta cor. Aos pedaços: o acervo inteiro em inteiros maiores não cabe na memória."""
+    return np.concatenate([np.abs(p.astype(np.int16) - np.array(cor, np.int16)).max(-1) < folga
+                           for p in np.array_split(ims, max(1, len(ims) // 512))])
+
+
 def preparar(pasta, saida, licenca, versao):
     """Lê a pasta do LeRobot, na arrumação de um arquivo por demonstração (v2) ou de várias por
     arquivo (v3). Nas duas, a ordem dos nomes é a das demonstrações."""
@@ -51,19 +57,22 @@ def preparar(pasta, saida, licenca, versao):
     t = pa.concat_tables([pq.read_table(f, columns=["observation.state", "action", "episode_index", "frame_index"])
                           for f in sorted((pasta / "data").rglob("*.parquet"))], promote_options="permissive")
     t = t.sort_by([("episode_index", "ascending"), ("frame_index", "ascending")])
-    ims = []
+    estado, acao = (np.stack(t[c].to_pylist()).astype(np.float32) for c in ("observation.state", "action"))
+    ep = t["episode_index"].to_numpy()
+    ims, n = np.empty((len(ep), LADO, LADO, 3), np.uint8), 0
     for f in sorted((pasta / "videos").rglob("*.mp4")):
         with av.open(str(f)) as v:
-            ims += [im.to_ndarray(format="rgb24") for im in v.decode(video=0)]
-    ims, estado, acao = np.stack(ims), *(np.stack(t[c].to_pylist()).astype(np.float32) for c in ("observation.state", "action"))
-    ep = t["episode_index"].to_numpy()
-    if not len(ims) == len(ep) == info["total_frames"] or ims.shape[1:] != (LADO, LADO, 3):
-        raise SystemExit(f"vieram {ims.shape} e {len(ep)} linhas, e o conjunto diz ter {info['total_frames']} quadros")
+            for im in v.decode(video=0):
+                if n < len(ims):
+                    ims[n] = im.to_ndarray(format="rgb24")      # outro tamanho de quadro dá erro aqui
+                n += 1
+    if not n == len(ep) == info["total_frames"]:
+        raise SystemExit(f"vieram {n} quadros e {len(ep)} linhas, e o conjunto diz ter {info['total_frames']}")
     # quadro e linha são do mesmo instante? O círculo azul tem de estar onde a linha diz.
     y, x_ = np.mgrid[0:LADO, 0:LADO] + 0.5
-    azul = np.abs(ims.astype(np.int16) - np.array([65, 105, 225])).max(-1) < 50
+    azul = da_cor(ims, [65, 105, 225], 50)
     visto = azul.sum((1, 2)) >= 5
-    c = np.stack([(azul * k).sum((1, 2)) / np.maximum(azul.sum((1, 2)), 1) for k in (x_, y)], 1)
+    c = np.stack([np.einsum("nij,ij->n", azul, k) / np.maximum(azul.sum((1, 2)), 1) for k in (x_, y)], 1)
     longe = np.hypot(*(c - estado * LADO / TELA).T)[visto]
     print(f"empurrador visto em {100 * visto.mean():.0f} % dos quadros, a {np.median(longe):.2f} pixel de onde a tabela diz "
           f"(99 %: {np.quantile(longe, 0.99):.2f})")
@@ -77,10 +86,10 @@ def bloco_mexeu(ims, estado, ep):
     """A transição t -> t+1 mudou o bloco de lugar? Vê-se pela cor dele, cinza-azulado, longe
     do empurrador: passar na frente do bloco também muda os pixels dele."""
     y, x_ = np.mgrid[0:LADO, 0:LADO] + 0.5
-    v = ims.astype(np.int16)
-    bloco = np.abs(v - np.array([119, 136, 153])).max(-1) < 40
-    px = estado * LADO / TELA
-    longe = np.hypot(x_[None] - px[:, 0, None, None], y[None] - px[:, 1, None, None]) > 6
+    bloco = da_cor(ims, [119, 136, 153], 40)
+    px = (estado * LADO / TELA).astype(np.float32)[:, :, None, None]
+    x_, y = x_.astype(np.float32), y.astype(np.float32)
+    longe = (x_ - px[:, 0]) ** 2 + (y - px[:, 1]) ** 2 > 36
     mudou = ((bloco[1:] ^ bloco[:-1]) & longe[1:] & longe[:-1]).sum((1, 2)) / np.maximum(bloco[:-1].sum((1, 2)), 1)
     return np.r_[(mudou > MEXEU) & (ep[1:] == ep[:-1]), False]
 
@@ -195,13 +204,13 @@ def treinar_encoder(ims, a, ep, treino, semente, passos=PASSOS_ENCODER):
     return z, hashlib.sha256(pesos).hexdigest()
 
 
-def encoders(quadros, saida, passos):
+def encoders(quadros, saida, passos, partes):
     q = np.load(quadros)
     ims, ep, parte = q["ims"], q["ep"], parte_de(q["ep"])
     a = 2.0 * q["acao"] / TELA - 1.0
     saida = Path(saida)
     saida.mkdir(parents=True, exist_ok=True)
-    for p in range(PARTES):
+    for p in partes:
         z, pesos = treinar_encoder(ims, a, ep, parte != p, p, passos)
         np.savez(saida / f"parte{p}.npz", z=z, a=a, ep=ep, parte=parte, teste=parte == p, mexeu=bloco_mexeu(ims, q["estado"], ep),
                  estado=q["estado"], pesos=pesos, licenca=q["licenca"], versao=q["versao"])
@@ -378,13 +387,15 @@ def main():
             c.add_argument("--versao", required=True, help="o commit do conjunto que foi baixado")
         if nome == "encoder":
             c.add_argument("--passos", type=int, default=PASSOS_ENCODER)
+            c.add_argument("--partes", type=lambda s: [int(p) for p in s.split(",")], default=range(PARTES),
+                           help="quais divisões; uma por processo aproveita melhor os núcleos")
         if nome == "validar":
             c.add_argument("--jepadb", default=str(x.RAIZ / "target/release/jepadb"))
     a = p.parse_args()
     if a.cmd == "preparar":
         preparar(a.pasta, a.saida, a.licenca, a.versao)
     elif a.cmd == "encoder":
-        encoders(a.quadros, a.saida, a.passos)
+        encoders(a.quadros, a.saida, a.passos, a.partes)
     elif a.cmd == "validar":
         sys.exit(0 if validar(a.quadros, a.latentes, a.jepadb) else 1)
     elif a.cmd == "piloto":

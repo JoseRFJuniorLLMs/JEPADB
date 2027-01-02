@@ -257,8 +257,15 @@ def test_jepa_0009_r8_senha_errada(servidor, tmp_path):
 def test_sem_servidor_e_sem_programa(tmp_path, monkeypatch):
     monkeypatch.delenv("JEPADB_BIN", raising=False)
     monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr("sysconfig.get_path", lambda nome: str(tmp_path / nome))
     with pytest.raises(jepadb.Unreachable, match="jepadb serve"):
-        jepadb.connect(tmp_path)
+        jepadb.connect(tmp_path / "banco")
+    # instalado pelo pip em um ambiente que ninguém ativou
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/jepadb").write_text("#!/bin/sh\necho fui eu\nexit 1\n")
+    (tmp_path / "scripts/jepadb").chmod(0o755)
+    with pytest.raises(jepadb.Unreachable, match="fui eu"):
+        jepadb.connect(tmp_path / "banco")
 
 
 def test_jepa_0009_r11_so_numpy_e_pyarrow():

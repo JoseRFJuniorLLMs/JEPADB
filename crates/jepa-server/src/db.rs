@@ -697,11 +697,12 @@ impl Database {
         let log = self.engine().log();
         // Um retrato antigo se refaz do log: é assim que um treino continua igual
         // depois de o servidor reiniciar.
-        let past;
+        let mut past;
         let snapshot = if lsn == now.lsn() {
             &*now
         } else {
             past = Snapshot::open(None, &Until { log, last: lsn })?.0;
+            self.engine().unlock(&mut past)?;
             &past
         };
         let table =
@@ -987,6 +988,9 @@ impl Database {
                 .iter()
                 .map(|(w, _)| {
                     let t = s.trajectory_or(w.trajectory)?;
+                    if t.is_locked() {
+                        return Err(Error::KeyMissing(t.id));
+                    }
                     let m = t.spec.media.as_ref().ok_or_else(|| {
                         Error::Corrupt(format!(
                             "a trajetória {} entrou no modo de mídia sem ter mídia",
@@ -1107,6 +1111,7 @@ impl Database {
             "read_only": self.engine().read_only(),
             "epochs": s.epochs().map(epoch_json).collect::<Vec<_>>(),
             "trajectories": s.trajectories().filter(|t| !t.erased).count(),
+            "trajectories_without_key": s.trajectories().filter(|t| t.is_locked()).count(),
             "steps": steps,
             "steps_by_health": health,
             "blocks": s.blocks().count(),

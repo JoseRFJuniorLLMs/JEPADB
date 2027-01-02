@@ -336,9 +336,9 @@ fn abrir_de_novo_devolve_o_mesmo_e_diferente_e_conflito() {
     let mut other = trajectory(s, "a");
     other.origin = Origin::Simulated;
     assert_eq!(code(w.update(|d| d.trajectory(&other))), "JEPA_E_CONFLICT");
-    let mut people = source("cam");
-    people.without_people = false;
-    assert_eq!(code(w.update(|d| d.source(&people))), "JEPA_E_CONFLICT");
+    let mut other = source("cam");
+    other.without_people = !other.without_people;
+    assert_eq!(code(w.update(|d| d.source(&other))), "JEPA_E_CONFLICT");
     // Dois pedidos ao mesmo tempo planejam sobre o mesmo retrato: o segundo não
     // se aplica mais.
     let late = Event::TrajectoryOpened {
@@ -346,6 +346,100 @@ fn abrir_de_novo_devolve_o_mesmo_e_diferente_e_conflito() {
         spec: trajectory(s, "b"),
     };
     assert_eq!(code(w.apply(late)), "JEPA_E_CONFLICT");
+}
+
+/// O que o log e o *checkpoint* guardam de uma trajetória de fonte com pessoas.
+#[test]
+fn jepa_0008_r17_o_nome_so_vai_em_claro_se_a_fonte_nao_tem_pessoas() {
+    for (cam, people) in [("com gente", true), ("deserto!", false)] {
+        let mut w = World::default();
+        let s = w.source(cam);
+        assert_eq!(!w.snap.source(s).unwrap().without_people, people);
+        let mut spec = trajectory(s, "consulta da Ana");
+        spec.media = Some(Media {
+            uri: "file:///ana.mp4".into(),
+            sha256: Some([0x5A; 32]),
+        });
+        let t = w.update(|d| d.trajectory(&spec)).unwrap();
+        // Quem está com o banco aberto vê tudo.
+        assert_eq!(w.snap.trajectory(t).unwrap().spec, spec);
+        assert_eq!(w.snap.trajectory_named(s, &spec.key).unwrap().id, t);
+        assert!(w.snap.trajectory(t).unwrap().has_media());
+
+        let (_, log) = w.log.read_one(w.snap.lsn()).unwrap();
+        let saved = w.snap.to_checkpoint();
+        for clear in [&b"Ana"[..], b"ana.mp4", &[0x5A; 32]] {
+            for (place, bytes) in [("log", &log), ("checkpoint", &saved)] {
+                let there = bytes.windows(clear.len()).any(|b| b == clear);
+                assert_eq!(there, !people, "{place}, {cam}");
+            }
+        }
+
+        // Reaberto sem a chave: o mesmo catálogo, e a trajetória só com o número.
+        for checkpoint in [None, Some(&saved[..])] {
+            let (mut again, _) = Snapshot::open(checkpoint, &w.log).unwrap();
+            assert_eq!(again.state_hash(), w.snap.state_hash());
+            let x = again.trajectory_or(t).unwrap().clone();
+            assert_eq!((x.is_locked(), x.name().is_none()), (people, people));
+            assert!(x.has_media());
+            assert_eq!(again.trajectory_named(s, &spec.key).is_none(), people);
+            let left = again.unlock(|_, _| Ok(None)).unwrap();
+            assert_eq!(left.no_key.len(), people as usize);
+            // Com uma chave que não serve, é estrago, e o banco abre do mesmo jeito.
+            let left = again.unlock(|_, b| Ok(Some(b.to_vec()))).unwrap();
+            assert_eq!(left.damaged.len(), people as usize);
+            // E com a certa volta tudo, sem mudar o catálogo.
+            let again = unlocked(again);
+            assert_eq!(again.trajectory(t), w.snap.trajectory(t));
+            assert_eq!(again.trajectory_named(s, &spec.key).unwrap().id, t);
+            assert_eq!(again.to_checkpoint(), saved);
+        }
+    }
+}
+
+/// Sem passar pela cifra, a transação não sai.
+#[test]
+fn jepa_0008_r17_nome_em_claro_de_fonte_com_pessoas_nao_se_grava() {
+    let mut w = World::default();
+    let s = w.source("com gente");
+    let mut d = Draft::new(&w.snap);
+    d.trajectory(&trajectory(s, "Ana")).unwrap();
+    assert_eq!(d.finish().unwrap_err().code(), "JEPA_E_INVALID");
+}
+
+/// Quem reabre sem a chave não sabe que o nome já existe, e abre outra. Com a chave de
+/// volta ficam as duas: o nome leva à mais nova, e apagar uma não esconde a outra.
+#[test]
+fn o_mesmo_nome_em_duas_depois_de_perder_a_chave() {
+    let mut w = World::default();
+    let s = w.source("com gente");
+    let old = w.trajectory(s, "a");
+    let (locked, _) = Snapshot::open(None, &w.log).unwrap();
+    w.snap = locked;
+    let new = w.trajectory(s, "a");
+    assert!(new > old);
+    for checkpoint in [None, Some(w.snap.to_checkpoint())] {
+        let (again, _) = Snapshot::open(checkpoint.as_deref(), &w.log).unwrap();
+        let mut w = World {
+            log: w.log.cut(w.log.head().0 as usize),
+            snap: unlocked(again),
+            next_offset: 0,
+        };
+        assert_eq!(w.snap.trajectory_named(s, "a").unwrap().id, new);
+        assert_eq!(w.snap.trajectory(old).unwrap().name(), Some("a"));
+        for (gone, left) in [(new, Some(old)), (old, None)] {
+            w.apply(Event::TrajectoryErased {
+                trajectory: gone,
+                actor: Actor::Person("Ana".into()),
+                at_us: 0,
+            })
+            .unwrap();
+            assert_eq!(w.snap.trajectory_named(s, "a").map(|t| t.id), left);
+            let (again, _) = Snapshot::open(None, &w.log).unwrap();
+            let again = unlocked(again);
+            assert_eq!(again.trajectory_named(s, "a").map(|t| t.id), left);
+        }
+    }
 }
 
 #[test]

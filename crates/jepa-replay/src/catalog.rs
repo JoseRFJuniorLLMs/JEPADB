@@ -248,7 +248,7 @@ fn push_segment(
             born_lsn,
             eligible: policy.admits(v.segment.health),
             imagined: v.trajectory.is_imagined(),
-            has_media: v.trajectory.spec.media.is_some(),
+            has_media: v.trajectory.has_media(),
             missing_steps,
         });
     };

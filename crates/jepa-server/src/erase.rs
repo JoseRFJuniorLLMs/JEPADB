@@ -88,9 +88,18 @@ fn which(s: &Snapshot, o: &api::EraseTrajectory) -> Result<TrajectoryId> {
             let source_id = s.sources().find(|(_, x)| x.name == *source).map(|x| x.0);
             let t = source_id.and_then(|x| s.trajectory_named(x, key));
             t.map(|t| t.id).ok_or_else(|| {
-                Error::NotFound(format!(
-                    "trajetória {key:?} da fonte {source:?}; se já foi apagada, o nome dela também foi"
-                ))
+                let locked = s
+                    .trajectories()
+                    .filter(|t| t.is_locked() && Some(t.spec.source) == source_id)
+                    .count();
+                let why = match locked {
+                    0 => "se já foi apagada, o nome dela também foi".into(),
+                    n => format!(
+                        "{n} trajetórias desta fonte estão sem a chave aqui, e o nome pode ser de uma \
+                         delas: apague pelo número"
+                    ),
+                };
+                Error::NotFound(format!("trajetória {key:?} da fonte {source:?}; {why}"))
             })
         }
         _ => Err(Error::Invalid(

@@ -7,8 +7,9 @@
 
 use crate::event::*;
 use crate::ids::SourceId;
-use crate::snapshot::{record_hash, Snapshot};
+use crate::snapshot::{record_hash, Snapshot, Trajectory};
 use jepa_types::{BundleId, BundleSpec, EpochId, EpochSpec, Error, Result, TrajectoryId};
+use std::sync::Arc;
 
 /// Uma transação em montagem.
 #[derive(Debug, Clone)]
@@ -62,10 +63,57 @@ impl Draft {
         Ok(())
     }
 
-    /// Fecha a transação. `None` se não há nada a gravar.
+    /// Cifra o nome e a mídia das trajetórias novas de fonte com pessoas. `seal`
+    /// recebe os bytes em claro e devolve os que vão ao log. A chave de cada uma já
+    /// tem de estar no disco.
+    pub fn seal(
+        &mut self,
+        mut seal: impl FnMut(TrajectoryId, Vec<u8>) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        for ev in &mut self.events {
+            let Event::TrajectoryOpened { id, spec } = ev else {
+                continue;
+            };
+            if !self.snap.has_people(spec.source) {
+                continue;
+            }
+            let sealed = Sealed {
+                has_media: spec.media.is_some(),
+                bytes: seal(*id, spec.secret())?.into(),
+            };
+            // Aberta e apagada na mesma transação, não guarda nada.
+            if let Some(t) = self.snap.trajectory(*id).filter(|t| !t.erased) {
+                let sealed = Some(sealed.clone());
+                let t = Trajectory {
+                    sealed,
+                    ..t.clone()
+                };
+                self.snap.trajectories.insert(*id, Arc::new(t));
+            }
+            *ev = Event::TrajectorySealed {
+                id: *id,
+                source: spec.source,
+                origin: spec.origin,
+                sealed,
+            };
+        }
+        Ok(())
+    }
+
+    /// Fecha a transação. `None` se não há nada a gravar. Recusa o nome em claro de
+    /// uma trajetória de fonte com pessoas: falta o [`Draft::seal`].
     pub fn finish(mut self) -> Result<Option<Prepared>> {
         if self.events.is_empty() {
             return Ok(None);
+        }
+        for ev in &self.events {
+            if let Event::TrajectoryOpened { id, spec } = ev {
+                if self.snap.has_people(spec.source) {
+                    return Err(Error::Invalid(format!(
+                        "o nome da trajetória {id} ia em claro para o log"
+                    )));
+                }
+            }
         }
         let record = encode_record(&self.events)?;
         self.snap.last_record = record_hash(RECORD_KIND, &record);
@@ -151,15 +199,14 @@ impl Draft {
 
     /// Abre uma trajetória, ou acha a do mesmo nome na mesma fonte.
     pub fn trajectory(&mut self, spec: &TrajectorySpec) -> Result<TrajectoryId> {
-        let key = (spec.source, spec.key.clone());
-        if let Some(id) = self.snap.trajectory_by_key.get(&key) {
-            if self.snap.trajectory_or(*id)?.spec != *spec {
+        if let Some(t) = self.snap.trajectory_named(spec.source, &spec.key) {
+            if t.spec != *spec {
                 return Err(Error::Conflict(format!(
-                    "{} já é a trajetória {id} desta fonte, com outra origem ou mídia",
-                    spec.key
+                    "{} já é a trajetória {} desta fonte, com outra origem ou mídia",
+                    spec.key, t.id
                 )));
             }
-            return Ok(*id);
+            return Ok(t.id);
         }
         let id = self.snap.next_trajectory();
         self.push(Event::TrajectoryOpened {

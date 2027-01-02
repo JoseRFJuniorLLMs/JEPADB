@@ -3,7 +3,7 @@
 use crate::backup::{CATALOG, KEYS, LOCK, LOG, SHARDS};
 use crate::checkpoint::Checkpoints;
 use crate::identity::Identity;
-use jepa_catalog::{Actor, CommittedBlock, Draft, Event, Snapshot, TrackKey, RECORD_KIND};
+use jepa_catalog::{Actor, CommittedBlock, Draft, Event, Locked, Snapshot, TrackKey, RECORD_KIND};
 use jepa_format::{Block, BlockHeader, EncodedBlock};
 use jepa_storage::{Storage, Writer};
 use jepa_types::error::IoContext;
@@ -69,6 +69,9 @@ pub struct OpenReport {
     pub keys: KeyStoreReport,
     /// Trajetórias cifradas cuja chave não está aqui. Os blocos delas não se leem.
     pub missing_keys: Vec<TrajectoryId>,
+    /// Trajetórias que só se conhecem pelo número: o nome está cifrado, e a chave não
+    /// está aqui, ou a chave mestra não é a deste banco. Devolva as chaves e reabra.
+    pub locked_names: Locked,
     /// Chaves cuja destruição uma queda tinha interrompido.
     pub erasures_finished: Vec<TrajectoryId>,
     pub storage: jepa_storage::Recovery,
@@ -194,7 +197,7 @@ impl Engine {
             options.checkpoints_kept,
         )?;
         let (found, mut rejected_checkpoints) = checkpoints.newest(&log)?;
-        let (snapshot, catalog) = Snapshot::open(found.as_deref(), &log)?;
+        let (mut snapshot, catalog) = Snapshot::open(found.as_deref(), &log)?;
         rejected_checkpoints.extend(catalog.rejected.clone());
 
         // Uma trajetória apagada cuja chave continua viva: a queda foi entre o
@@ -212,6 +215,8 @@ impl Engine {
             }
         }
 
+        let locked_names = unlock(&keys, &mut snapshot)?;
+
         let storage = Storage::open(env.clone(), &dir.join(SHARDS), options.storage)?;
         let recovery = storage.recover(snapshot.blocks().map(|b| b.block))?;
         let writer = storage.writer()?;
@@ -224,6 +229,7 @@ impl Engine {
             rejected_checkpoints,
             keys: keys_report,
             missing_keys,
+            locked_names,
             erasures_finished,
             storage: recovery,
             catalog,
@@ -323,9 +329,9 @@ impl Engine {
     /// no arquivo até [`Engine::compact`], ou até o arquivo inteiro morrer e a coleta
     /// passar.
     ///
-    /// `actor` é quem mandou apagar, e fica no log com a hora. O nome e o endereço
-    /// da mídia da trajetória também ficam lá, em claro: não ponha neles nada que
-    /// diga quem é a pessoa.
+    /// `actor` é quem mandou apagar, e fica no log com a hora. O nome e o endereço da
+    /// mídia vão cifrados para o log, com a chave que se destrói aqui. Em fonte sem
+    /// pessoas eles estão em claro, e ficam.
     pub fn erase(&self, trajectory: TrajectoryId, actor: &Actor) -> Result<()> {
         self.db
             .update(|d| match d.snapshot().trajectory(trajectory) {
@@ -339,6 +345,12 @@ impl Engine {
         // Da primeira vez já foi; aqui é para quem repete.
         let _g = lock(&self.db.erasing);
         self.db.destroy_key(trajectory)
+    }
+
+    /// Abre os nomes de um retrato refeito do log: veja [`Snapshot::unlock`]. Os que
+    /// [`Engine::snapshot`] devolve já vêm abertos.
+    pub fn unlock(&self, s: &mut Snapshot) -> Result<Locked> {
+        unlock(&self.db.keys, s)
     }
 
     /// A cifra dos blocos de uma trajetória. `None`: ela é gravada em claro.
@@ -507,6 +519,7 @@ impl Db {
                         true => self.stop_writing("gravar chaves", e),
                         false => e,
                     })?;
+                d.seal(|t, name| self.keys.seal_name(t, name))?;
             }
             (value, self.append(&mut newest, d)?, erased)
         };
@@ -850,6 +863,45 @@ impl Db {
             }
         }
     }
+}
+
+/// Trajetórias que uma linha de execução abre sozinha. Abaixo disto é uma só, e os
+/// testes veem as mesmas operações de disco toda vez.
+const NAMES_PER_THREAD: usize = 20_000;
+
+fn unlock(keys: &KeyStore, s: &mut Snapshot) -> Result<Locked> {
+    let closed: Vec<_> = s
+        .trajectories()
+        .filter(|t| t.is_locked())
+        .filter_map(|t| Some((t.id, t.sealed.as_ref()?.bytes.clone())))
+        .collect();
+    let open = |part: &[(TrajectoryId, Arc<[u8]>)]| -> Vec<Result<Option<Vec<u8>>>> {
+        let mut names = keys.names();
+        let all = part.iter().map(|(t, sealed)| match names.open(*t, sealed) {
+            Ok(name) => Ok(Some(name)),
+            // Sem a chave, ou sem a chave mestra que a abre.
+            Err(Error::KeyMissing(_) | Error::Shredded(_) | Error::Invalid(_)) => Ok(None),
+            Err(e) => Err(e),
+        });
+        all.collect()
+    };
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let threads = closed.len().div_ceil(NAMES_PER_THREAD).clamp(1, cores);
+    let opened = match threads {
+        1 => open(&closed),
+        _ => std::thread::scope(|scope| {
+            let parts = closed.chunks(closed.len().div_ceil(threads));
+            let parts: Vec<_> = parts.map(|p| scope.spawn(|| open(p))).collect();
+            let joined = parts.into_iter().map(|p| {
+                p.join()
+                    .map_err(|_| Error::ReadOnly("abrir os nomes parou no meio".into()))
+            });
+            joined.collect::<Result<Vec<_>>>().map(|v| v.concat())
+        })?,
+    };
+    // Na mesma ordem em que `Snapshot::unlock` pergunta.
+    let mut opened = opened.into_iter();
+    s.unlock(|_, _| opened.next().unwrap_or(Ok(None)))
 }
 
 fn event(n: &NewBlock, addr: BlockAddr) -> Event {

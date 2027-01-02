@@ -141,6 +141,39 @@ Cada vaga de 96 bytes leva a trajetória, o estado, a chave (cifrada com a chave
 
 A chave mestra fica **fora** da pasta do banco. Uma cópia da pasta sem ela não abre nenhum bloco cifrado. Uma cópia antiga da pasta **com** ela ainda traz as chaves que foram destruídas depois: apagar de verdade inclui as cópias ([D6](../DECISOES.md#d6-dado-pessoal)).
 
+### O nome da trajetória
+
+O nome que o cliente dá à trajetória, o endereço da mídia e o *hash* dela costumam dizer quem é a pessoa: "consulta da Ana", `ana.mp4`. Em fonte com pessoas os três vão ao log **cifrados**, em um evento só (`trajectory_sealed`), e por isso somem quando a chave some. Fonte declarada sem pessoas continua em claro.
+
+- **A chave** é outra, derivada da chave da trajetória com BLAKE3. Os blocos e os nomes nunca usam a mesma.
+- **Os bytes:** 12 de *nonce* sorteado, o texto com zeros até um múltiplo de 32, e 16 de etiqueta ChaCha20-Poly1305, presa ao banco e ao número da trajetória. O enchimento é para o tamanho, que fica no log depois de apagar, dizer menos.
+- **Em claro, no mesmo evento:** o número, a fonte, a origem, e se há mídia, só o sim ou não.
+- **A ordem:** a chave vai ao disco, o nome é cifrado, e só então o evento vai ao log. O catálogo recusa a transação que leve o nome em claro de uma fonte com pessoas.
+
+**O catálogo continua saindo só do log.** Refazê-lo não pede chave nenhuma: ele guarda o nome cifrado, como está no log, e os *checkpoints* também. Por isso um *checkpoint* velho não entrega o nome de quem foi apagado, e o *hash* do catálogo é o mesmo com as chaves e sem elas. Abrir os nomes é um passo à parte, na abertura do banco, e o resultado fica só na memória.
+
+**Sem a chave** (pasta `chaves` perdida, chave mestra errada ou esquecida) o banco abre, e isso não é estrago:
+
+| O quê | Como fica |
+|---|---|
+| A trajetória | Aparece pelo número, com os passos e a saúde dela. Sem nome e sem mídia |
+| O aviso | Na abertura, e em `trajectories_without_key` no `status` |
+| Ler, treinar ou buscar nela | `JEPA_E_KEY_MISSING`, ou `JEPA_E_INVALID` se falta a chave mestra. O treino para, em vez de pular calado |
+| Apagar pelo nome | Não acha, e a resposta diz que pode ser uma das que estão sem chave. Pelo número funciona |
+| Gravar com o mesmo nome | Abre **outra** trajetória: não há como saber que o nome já existe |
+| A chave voltou | Reabrir traz tudo. Se o nome ficou em duas, ele leva à mais nova, e a antiga segue pelo número |
+
+Nome que não abre com a chave **certa** é estrago: a abertura avisa, e o `verify` diz qual.
+
+**Medido** com um milhão de trajetórias, em 4 núcleos de 2,1 GHz divididos com outros programas (`cargo run --release -p jepa-engine --example medir_nomes -- /pasta 1000000`):
+
+| | Em claro | Cifrado |
+|---|---|---|
+| Abrir pelo *checkpoint* | 0,7 s | 2,9 s |
+| Abrir só pelo log | 1,1 s | 2,8 s |
+| Memória do catálogo | 400 MB | 680 MB |
+| Log | 119 MB | 168 MB |
+
 ## Apagar uma trajetória
 
 Exemplo: uma pessoa filmada na "consulta 12" pede para sair. `jepadb erase PASTA --source sala --key "consulta 12" --person Ana`, ou a ordem `erase_trajectory` ([SPEC-009](09-api-e-integracao-ml.md)). Não há volta.
@@ -153,7 +186,8 @@ Um evento no log diz que ela foi apagada, quem mandou e quando. Depois do `fsync
 | Busca, e vetores na memória do índice e do vigia | Saem. O vigia solta os dele na ronda seguinte |
 | Fila de gravação | Esvaziada, e quem grava recebe `JEPA_E_SHREDDED` |
 | Treino em andamento | O lote seguinte já não a traz, e continua com o tamanho pedido |
-| Nome, mídia e anotações no catálogo e no *checkpoint* novo | Saem. Fica o número, que não se reusa |
+| Nome, mídia e anotações no catálogo | Saem. Fica o número, que não se reusa |
+| Nome e mídia no log e nos *checkpoints* já gravados, de fonte com pessoas | Ficam cifrados, sem chave que os abra |
 | Chave, no disco | Não está em nenhum arquivo do banco |
 | Bytes cifrados | Ficam no arquivo até a compactação, sem chave que os abra |
 | Bytes em claro, de fonte declarada sem pessoas | Ficam até a compactação. A resposta diz quantos |
@@ -162,7 +196,9 @@ O servidor compacta sozinho: a cada 60 s, copia o que há de vivo nos arquivos c
 
 **O que a exclusão não apaga:**
 
-- **O nome da trajetória e o endereço da mídia, no log**, e por um tempo nos dois *checkpoints* guardados. Por isso eles não podem dizer quem é a pessoa: use um código. Ver a Q2.
+- **O nome e o endereço da mídia, no log, se a fonte foi declarada sem pessoas.**
+- O nome e o assunto da **fonte**, e as âncoras dos adaptadores: são do banco, e não de uma trajetória. Não ponha neles nada que diga quem é a pessoa.
+- Que a trajetória existiu, quando foi gravada, e mais ou menos o tamanho do nome: de 32 em 32 bytes.
 - As medidas por passo (surpresa, custo) e as decisões do vigia, no log. São números, sem conteúdo.
 - O vídeo de origem. O banco só guarda o endereço dele.
 - O que foi **imaginado** a partir dela. A resposta lista, e `with_imagined` apaga junto.
@@ -208,6 +244,8 @@ O último passo é o que torna a pasta um banco. Antes dele ela tem um arquivo `
 - **JEPA-0008-R14** A cópia de segurança DEVE abrir como um banco inteiro, com tudo o que estava confirmado quando ela começou e a mesma corrente do log, sem parar quem grava, apaga ou compacta. Bloco que já estava estragado DEVE ser listado.
 - **JEPA-0008-R15** Cópia interrompida NÃO DEVE abrir, nem parecer um banco vazio. Repetir para a mesma pasta DEVE funcionar, e o banco copiado NÃO DEVE ser afetado.
 - **JEPA-0008-R16** O que foi apagado antes de a cópia terminar de ler as chaves NÃO DEVE ter nela nem chave, nem bytes em claro.
+- **JEPA-0008-R17** Em fonte não declarada sem pessoas, o nome da trajetória, o endereço e o *hash* da mídia NÃO DEVEM estar em claro em nenhum arquivo do banco, nem antes de apagar. Depois, nenhuma chave guardada DEVE abri-los.
+- **JEPA-0008-R18** Falta de chave NÃO DEVE impedir a abertura, nem mudar o catálogo, nem ser dita como estrago. O banco DEVE dizer quantas trajetórias estão assim, e a chave devolvida DEVE trazer tudo de volta.
 
 ## Parâmetros
 
@@ -225,7 +263,7 @@ O último passo é o que torna a pasta um banco. Antes dele ela tem um arquivo `
 | `fsync` com erro | `JEPA_E_READ_ONLY` até reabrir |
 | Segmento do log sumido, trocado ou encurtado | Não abre: `JEPA_E_CORRUPT`, com o arquivo |
 | Bloco confirmado ausente ou estragado | O banco abre; o trecho fica indisponível e aparece na abertura e no `verify` |
-| Chave mestra errada ou ausente | Não lê bloco cifrado: `JEPA_E_INVALID` |
+| Chave mestra errada ou ausente | O banco abre, sem os nomes cifrados. Não lê bloco cifrado: `JEPA_E_INVALID` |
 | Chave de uma trajetória sumida | `JEPA_E_KEY_MISSING`. Só `JEPA_E_SHREDDED` quer dizer "foi destruída de propósito" |
 
 ## Critérios de aceitação
@@ -242,6 +280,8 @@ O último passo é o que torna a pasta um banco. Antes dele ela tem um arquivo `
 - `crates/jepa-engine/tests/sorteado.rs`: criar, gravar, apagar, compactar, copiar, reabrir e cair, em ordem sorteada, e a cada passo o banco é comparado com um modelo simples na memória. 30 histórias de 80 passos a cada envio; 4.000 em 02/01/2027, com 31.418 quedas e 357.622 blocos, sem diferença (cobre JEPA-0008-R1, JEPA-0008-R3, JEPA-0008-R8 e JEPA-0008-R12).
 - Queda, erro e disco cheio em cada operação da cópia: a origem continua inteira, e a cópia abre inteira ou se recusa; repetir funciona (cobre JEPA-0008-R15). Com a cópia parada no meio, apagar, compactar e gravar (cobre JEPA-0008-R14 e JEPA-0008-R16). No disco de verdade, oito cópias seguidas com três gravando e apagando (cobre JEPA-0008-R14).
 - Leitura e busca que já tinham começado param na trajetória apagada, em claro ou cifrada, e os vetores dela saem da memória na hora (cobre JEPA-0008-R12).
+- O nome e a mídia procurados byte a byte em todos os arquivos do banco, antes e depois de apagar, com queda e erro em cada operação de abrir e apagar; e o log de antes da exclusão relido com as chaves de depois (cobre JEPA-0008-R17). Em `crates/jepa-engine/tests/nomes.rs`, `crates/jepa-testkit/tests/exclusao.rs` e `crates/jepa-catalog/tests/regras.rs`.
+- Banco aberto sem a pasta das chaves, com a chave mestra errada e sem ela, e depois com tudo de volta; pelo servidor também (cobre JEPA-0008-R18).
 
 ## Fora do MVP
 
@@ -250,4 +290,4 @@ Raft, *object store* e escrita condicional exigem consenso, cerca entre nós e t
 ## Questões em aberto
 
 - **Q1. Cortar o log antigo?** Recomendação: não. Um commit tem cerca de 130 bytes por bloco, e o log inteiro é o que prova que dado treinou que modelo.
-- **Q2. Cifrar no log o nome e o endereço da mídia?** Com a chave da trajetória, a exclusão os levaria junto. Muda a arquitetura: refazer o catálogo passaria a precisar das chaves, e hoje ele sai só do log. Recomendação: antes do primeiro dado com pessoa, decidir entre isso e recusar, em fonte com pessoas, nome que não seja um código.
+- **Q2. Cifrar no log o nome e o endereço da mídia?** Decidida: sim ([D9](../DECISOES.md#d9-nome-da-trajetória-cifrado)).

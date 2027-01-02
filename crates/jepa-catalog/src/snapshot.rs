@@ -68,7 +68,11 @@ pub struct Bundle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trajectory {
     pub id: TrajectoryId,
+    /// Com o nome vazio e sem mídia se ela foi apagada, ou se a chave não está aqui:
+    /// veja [`Trajectory::name`].
     pub spec: TrajectorySpec,
+    /// O nome e a mídia como estão no log, se vão cifrados.
+    pub sealed: Option<Sealed>,
     /// O número do escritor atual. Quem tem outro é recusado.
     pub writer_token: u64,
     pub closed: bool,
@@ -82,6 +86,38 @@ impl Trajectory {
     pub fn is_imagined(&self) -> bool {
         matches!(self.spec.origin, Origin::Imagined { .. })
     }
+
+    /// O nome que o cliente deu. `None`: foi apagada, ou o nome está cifrado e a chave
+    /// não está aqui. Sobra o número.
+    pub fn name(&self) -> Option<&str> {
+        Some(self.spec.key.as_str()).filter(|k| !k.is_empty())
+    }
+
+    /// Há mídia, ainda que o endereço não se leia.
+    pub fn has_media(&self) -> bool {
+        self.spec.media.is_some() || self.sealed.as_ref().is_some_and(|s| s.has_media)
+    }
+
+    /// O que o log diz em claro.
+    pub(crate) fn without_names(&self) -> TrajectorySpec {
+        TrajectorySpec {
+            key: String::new(),
+            media: None,
+            ..self.spec
+        }
+    }
+
+    /// O nome está no log, e não se consegue ler.
+    pub fn is_locked(&self) -> bool {
+        self.sealed.is_some() && self.spec.key.is_empty()
+    }
+}
+
+/// Nomes que continuaram cifrados depois de [`Snapshot::unlock`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Locked {
+    pub no_key: Vec<TrajectoryId>,
+    pub damaged: Vec<TrajectoryId>,
 }
 
 /// Os passos gravados de uma trilha: `first..end`, sem falha no meio.
@@ -270,8 +306,12 @@ pub struct Snapshot {
     pub(crate) waiting: CowMap<StepKey, ()>,
     pub(crate) epoch_by_print: CowMap<[u8; 32], EpochId>,
     pub(crate) source_by_name: CowMap<String, SourceId>,
-    pub(crate) trajectory_by_key: CowMap<(SourceId, String), TrajectoryId>,
+    /// O número vai na chave porque o nome pode repetir: quem reabre sem uma chave, e
+    /// grava de novo com o mesmo nome, abre outra trajetória. Vale a mais nova.
+    pub(crate) trajectory_by_key: CowMap<NameKey, ()>,
 }
+
+pub(crate) type NameKey = (SourceId, String, TrajectoryId);
 
 pub(crate) fn invalid<T>(s: impl Into<String>) -> Result<T> {
     Err(Error::Invalid(s.into()))
@@ -353,6 +393,23 @@ impl Snapshot {
                 s.sources.insert(*id, Arc::new(spec.clone()));
             }
             Event::TrajectoryOpened { id, spec } => s.trajectory_opened(*id, spec)?,
+            Event::TrajectorySealed {
+                id,
+                source,
+                origin,
+                sealed,
+            } => {
+                let spec = TrajectorySpec {
+                    source: *source,
+                    key: String::new(),
+                    origin: *origin,
+                    media: None,
+                };
+                if s.source_or(*source)?.without_people || sealed.bytes.len() > MAX_SEALED {
+                    return invalid(format!("o nome cifrado da trajetória {id} não cabe aqui"));
+                }
+                s.new_trajectory(*id, spec, Some(sealed.clone()))?;
+            }
             Event::WriterAcquired { trajectory, token } => {
                 let mut t = s.trajectory_or(*trajectory)?.clone();
                 expect_id("o escritor", *token, t.writer_token + 1)?;
@@ -471,12 +528,24 @@ impl Snapshot {
     }
 
     fn trajectory_opened(&mut self, id: TrajectoryId, spec: &TrajectorySpec) -> Result<()> {
+        spec.check_names()?;
+        if let Some(other) = self.trajectory_named(spec.source, &spec.key) {
+            return Err(Error::Conflict(format!(
+                "{} já é a trajetória {} desta fonte",
+                spec.key, other.id
+            )));
+        }
+        self.new_trajectory(id, spec.clone(), None)
+    }
+
+    fn new_trajectory(
+        &mut self,
+        id: TrajectoryId,
+        spec: TrajectorySpec,
+        sealed: Option<Sealed>,
+    ) -> Result<()> {
         expect_id("a trajetória", id.0, self.next_trajectory().0)?;
         self.source_or(spec.source)?;
-        check_name("o nome da trajetória", &spec.key)?;
-        if let Some(m) = &spec.media {
-            check_name("o endereço da mídia", &m.uri)?;
-        }
         if let Origin::Imagined {
             from: Some((t, step)),
         } = spec.origin
@@ -487,17 +556,14 @@ impl Snapshot {
                 ));
             }
         }
-        let key = (spec.source, spec.key.clone());
-        if let Some(other) = self.trajectory_by_key.get(&key) {
-            return Err(Error::Conflict(format!(
-                "{} já é a trajetória {other} desta fonte",
-                spec.key
-            )));
+        if !spec.key.is_empty() {
+            self.trajectory_by_key
+                .insert((spec.source, spec.key.clone(), id), ());
         }
-        self.trajectory_by_key.insert(key, id);
         let t = Trajectory {
             id,
-            spec: spec.clone(),
+            spec,
+            sealed,
             writer_token: 0,
             closed: false,
             erased: false,
@@ -775,13 +841,10 @@ impl Snapshot {
     fn erased(&mut self, id: TrajectoryId) -> Result<()> {
         let t = self.trajectory_or(id)?.clone();
         self.trajectory_by_key
-            .remove(&(t.spec.source, t.spec.key.clone()));
+            .remove(&(t.spec.source, t.spec.key.clone(), id));
         let gone = Trajectory {
-            spec: TrajectorySpec {
-                key: String::new(),
-                media: None,
-                ..t.spec
-            },
+            sealed: None,
+            spec: t.without_names(),
             closed: true,
             erased: true,
             ..t
@@ -1160,8 +1223,50 @@ impl Snapshot {
     }
     /// A trajetória que a fonte chama de `key`. O nome de uma apagada sumiu com ela.
     pub fn trajectory_named(&self, source: SourceId, key: &str) -> Option<&Trajectory> {
-        let id = self.trajectory_by_key.get(&(source, key.to_owned()))?;
-        self.trajectories.get(id).map(|t| &**t)
+        let last = (source, key.to_owned(), TrajectoryId(u64::MAX));
+        let ((s, k, id), ()) = self.trajectory_by_key.last_le(&last)?;
+        let found = *s == source && k == key;
+        self.trajectory(*id).filter(|_| found)
+    }
+
+    /// Abre os nomes que vieram cifrados do log. `open` devolve os bytes em claro, ou
+    /// `None` se a chave não está aqui: a trajetória fica só com o número, e isso não é
+    /// estrago. Volta com as que ficaram fechadas, e com as que têm chave e não abrem.
+    ///
+    /// O catálogo do log não depende disto: [`Snapshot::state_hash`] e o *checkpoint*
+    /// são os mesmos com as chaves e sem elas.
+    pub fn unlock(
+        &mut self,
+        mut open: impl FnMut(TrajectoryId, &[u8]) -> Result<Option<Vec<u8>>>,
+    ) -> Result<Locked> {
+        let mut report = Locked::default();
+        let mut named = Vec::new();
+        for t in self.trajectories().filter(|t| t.is_locked()) {
+            let Some(sealed) = &t.sealed else { continue };
+            let mut spec = t.spec.clone();
+            let opened = open(t.id, &sealed.bytes).and_then(|secret| {
+                let Some(secret) = secret else {
+                    return Ok(None);
+                };
+                spec.reveal(&secret)?;
+                if spec.media.is_some() != sealed.has_media {
+                    return Err(Error::Corrupt("a mídia não é a que o log diz".into()));
+                }
+                Ok(Some(()))
+            });
+            match opened {
+                Ok(Some(())) => named.push(Trajectory { spec, ..t.clone() }),
+                Ok(None) => report.no_key.push(t.id),
+                Err(e @ (Error::Io { .. } | Error::ReadOnly(_))) => return Err(e),
+                Err(_) => report.damaged.push(t.id),
+            }
+        }
+        for t in named {
+            let key = (t.spec.source, t.spec.key.clone(), t.id);
+            self.trajectory_by_key.insert(key, ());
+            self.trajectories.insert(t.id, Arc::new(t));
+        }
+        Ok(report)
     }
     pub fn trajectories(&self) -> impl Iterator<Item = &Trajectory> {
         self.trajectories.values().map(|t| &**t)
@@ -1178,7 +1283,11 @@ impl Snapshot {
     /// Os blocos desta trajetória são cifrados com uma chave só dela. Vale para
     /// toda fonte que ninguém declarou sem pessoas.
     pub fn is_encrypted(&self, t: &Trajectory) -> bool {
-        !self.source(t.spec.source).is_some_and(|s| s.without_people)
+        self.has_people(t.spec.source)
+    }
+    /// Sem a declaração do dono de que não há, há.
+    pub(crate) fn has_people(&self, source: SourceId) -> bool {
+        !self.source(source).is_some_and(|s| s.without_people)
     }
 
     /// A época aceita escrita neste papel.

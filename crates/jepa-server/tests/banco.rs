@@ -402,6 +402,56 @@ fn jepa_0006_r9_jepa_0007_r13_o_treino_em_andamento_larga_o_que_saiu() {
     }
 }
 
+/// Sem a pasta das chaves o servidor abre, lê o que não é cifrado, e diz o que falta. Apagar pelo número continua funcionando.
+#[test]
+fn jepa_0008_r18_sem_a_chave_o_servidor_abre_e_diz_o_que_falta() {
+    let (m, db) = machine(12);
+    let (e, ids) = filled(&db);
+    assert_eq!(db.status()["trajectories_without_key"], 0);
+    db.close().unwrap();
+    let keys = Path::new(DIR).join("chaves");
+    for (p, _) in m.disk.files() {
+        if p.starts_with(&keys) {
+            m.env().fs.remove_file(&p).unwrap();
+        }
+    }
+
+    // `camera-1` tem pessoas: as trajetórias 1 e 3.
+    let db = open(m.env(), Path::new(DIR)).unwrap();
+    let s = db.status();
+    assert_eq!(
+        (&s["trajectories"], &s["trajectories_without_key"]),
+        (&json!(4), &json!(2))
+    );
+    assert_eq!(
+        read(&db, e, ids[1]).unwrap_err().code(),
+        "JEPA_E_KEY_MISSING"
+    );
+    assert!(read(&db, e, ids[0]).is_ok());
+    // O treino não pula calado o que não consegue ler.
+    for media_only in [false, true] {
+        let o = replay_order(e, json!({"media_only": media_only}));
+        assert_eq!(batches(&db, &o).unwrap_err().code(), "JEPA_E_KEY_MISSING");
+    }
+
+    let named = json!({"source": "camera-1", "key": "t1"});
+    let text = erase(&db, named).unwrap_err().to_string();
+    assert!(
+        text.contains("2 trajetórias desta fonte estão sem a chave"),
+        "{text}"
+    );
+    assert!(text.contains("apague pelo número"), "{text}");
+    erase(&db, json!({"trajectory": ids[1]})).unwrap();
+    assert_eq!(db.status()["trajectories_without_key"], 1);
+    assert_eq!(read(&db, e, ids[1]).unwrap_err().code(), "JEPA_E_SHREDDED");
+
+    // O nome serve para gravar de novo: é outra trajetória.
+    let again = trajectory(&db, 3).unwrap();
+    assert!(!ids.contains(&again.0));
+    append(&db, e, again, &inputs(&world(4), 3, Dtype::F16)).unwrap();
+    assert!(read(&db, e, again.0).is_ok());
+}
+
 fn erase(db: &Database, more: serde_json::Value) -> Result<serde_json::Value> {
     let mut o = more;
     o["person"] = json!("Ana");

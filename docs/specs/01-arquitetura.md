@@ -97,7 +97,7 @@ Reenviar depois de uma queda é seguro: se o passo já existe com o mesmo conte�
 ## Requisitos
 
 - **JEPA-0001-R1** A resposta de sucesso DEVE vir depois dos passos 3 e 5.
-- **JEPA-0001-R2** O catálogo em RAM DEVE ser função só do log: mesma sequência de eventos, mesmo catálogo, *hash* igual.
+- **JEPA-0001-R2** O catálogo em RAM DEVE ser função só do log: mesma sequência de eventos, mesmo catálogo, *hash* igual. O nome de trajetória cifrada, que se abre na memória com a chave, não entra nessa conta ([SPEC-008](08-durabilidade-e-recuperacao.md#o-nome-da-trajetória)).
 - **JEPA-0001-R3** O leitor DEVE usar um retrato imutável do começo ao fim. Troca de retrato NÃO DEVE bloquear leitura.
 - **JEPA-0001-R4** Índice atrasado DEVE declarar seu LSN, e a consulta DEVE completar com os passos mais novos ou avisar que faltam.
 - **JEPA-0001-R5** Com a fila cheia, a ingestão DEVE responder `JEPA_E_BUSY` com tempo sugerido. NÃO DEVE descartar em silêncio.

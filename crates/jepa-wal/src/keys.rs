@@ -22,6 +22,9 @@
 //! arquivos para um milhão de trajetórias.
 //!
 //! Nenhuma chave fica na memória além do uso.
+//!
+//! O nome da trajetória e o endereço da mídia vão ao log cifrados por outra chave,
+//! derivada desta: some junto com ela.
 
 use crate::frame::u64_at;
 use chacha20poly1305::aead::AeadInOut;
@@ -45,6 +48,9 @@ const EXT: &str = ".jpk";
 const LIVE: u8 = 1;
 const DESTROYED: u8 = 2;
 const TAG: usize = 16;
+const NONCE: usize = 12;
+/// Separa a chave dos nomes da dos blocos: as duas sorteiam *nonces* à sua maneira.
+const NAMES: &str = "jepadb 2027-01-02 nome e mídia da trajetória v1";
 
 /// A chave que cifra as outras. Fica fora da pasta do banco: sem ela, uma cópia
 /// da pasta não abre nenhum bloco cifrado.
@@ -122,6 +128,51 @@ impl BlockCipher for TrajectoryCipher {
     }
 }
 
+fn names_cipher(key: &[u8; 32]) -> TrajectoryCipher {
+    let k = Zeroizing::new(blake3::derive_key(NAMES, key));
+    TrajectoryCipher(ChaCha20Poly1305::new(&(*k).into()))
+}
+
+/// Abre nomes. Veja [`KeyStore::names`].
+pub struct Names<'a> {
+    keys: &'a KeyStore,
+    /// O último arquivo de chaves lido.
+    file: Option<(u32, Zeroizing<Vec<u8>>)>,
+}
+
+impl fmt::Debug for Names<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Names(..)")
+    }
+}
+
+impl Names<'_> {
+    /// O contrário de [`KeyStore::seal_name`].
+    pub fn open(&mut self, t: TrajectoryId, sealed: &[u8]) -> Result<Vec<u8>> {
+        let place = self.keys.lock().places.get(&t.0).copied();
+        let p = place.ok_or(Error::KeyMissing(t))?;
+        if p.destroyed {
+            return Err(Error::Shredded(t));
+        }
+        if self.file.as_ref().is_none_or(|(n, _)| *n != p.file) {
+            let path = self.keys.dir.join(name(p.file));
+            let b = self.keys.env.read(&path, MAX_FILE);
+            let b = b.ctx(|| format!("ler {}", path.display()))?;
+            self.file = Some((p.file, Zeroizing::new(b)));
+        }
+        let at = HEADER + p.slot as usize * SLOT;
+        let slot = self.file.as_ref().and_then(|(_, b)| b.get(at..at + SLOT));
+        let key = self.keys.unwrap(t, slot.unwrap_or_default())?;
+        let (nonce, text) = sealed
+            .split_first_chunk::<NONCE>()
+            .ok_or_else(|| Error::Corrupt(format!("o nome cifrado da trajetória {t} é curto")))?;
+        let mut text = text.to_vec();
+        names_cipher(&key).open(nonce, &self.keys.name_aad(t.0), &mut text)?;
+        text.truncate(text.len() - TAG);
+        Ok(text)
+    }
+}
+
 /// O que a abertura encontrou.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeyStoreReport {
@@ -190,7 +241,7 @@ impl Slot {
         b
     }
     fn decode(b: &[u8]) -> Option<Self> {
-        if !checks(b) || !matches!(b[8], LIVE | DESTROYED) || b[9] > 1 {
+        if b.len() != SLOT || !checks(b) || !matches!(b[8], LIVE | DESTROYED) || b[9] > 1 {
             return None;
         }
         let mut s = Self {
@@ -448,6 +499,36 @@ impl KeyStore {
 
     /// A cifra da trajetória, com a chave lida agora do disco.
     pub fn cipher(&self, t: TrajectoryId) -> Result<TrajectoryCipher> {
+        let key = self.key(t)?;
+        Ok(TrajectoryCipher(ChaCha20Poly1305::new(&(*key).into())))
+    }
+
+    /// Cifra o nome de uma trajetória, que já tem chave: *nonce*, texto e etiqueta.
+    pub fn seal_name(&self, t: TrajectoryId, mut name: Vec<u8>) -> Result<Vec<u8>> {
+        let nonce: [u8; NONCE] = self
+            .env
+            .random()
+            .ctx(|| "cifrar o nome da trajetória".to_owned())?;
+        name.resize(name.len() + TAG, 0);
+        let c = names_cipher(&*self.key(t)?);
+        c.seal(&nonce, &self.name_aad(t.0), &mut name)?;
+        Ok([&nonce[..], &name].concat())
+    }
+
+    /// Para abrir os nomes de muitas trajetórias: em ordem de número, cada arquivo de
+    /// chaves é lido uma vez só.
+    pub fn names(&self) -> Names<'_> {
+        Names {
+            keys: self,
+            file: None,
+        }
+    }
+
+    fn name_aad(&self, t: u64) -> Vec<u8> {
+        [b"jepadb.name.v1\0", &self.db_id[..], &t.to_le_bytes()].concat()
+    }
+
+    fn key(&self, t: TrajectoryId) -> Result<Zeroizing<[u8; 32]>> {
         // Com a tranca: uma chave sendo destruída não pode ser lida no meio.
         let k = self.lock();
         let p = *k.places.get(&t.0).ok_or(Error::KeyMissing(t))?;
@@ -462,7 +543,12 @@ impl KeyStore {
             .and_then(|f| f.read_exact_at((HEADER + p.slot as usize * SLOT) as u64, &mut b[..]))
             .ctx(|| format!("ler uma chave em {}", path.display()))?;
         drop(k);
-        let s = Slot::decode(&b[..])
+        self.unwrap(t, &b[..])
+    }
+
+    /// A chave que está nesta vaga.
+    fn unwrap(&self, t: TrajectoryId, slot: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+        let s = Slot::decode(slot)
             .filter(|s| s.trajectory == t.0)
             .ok_or_else(|| Error::Corrupt(format!("a chave da trajetória {t} não confere")))?;
         if s.state != LIVE {
@@ -481,7 +567,7 @@ impl KeyStore {
         } else {
             key.copy_from_slice(&s.key[..32]);
         }
-        Ok(TrajectoryCipher(ChaCha20Poly1305::new(&(*key).into())))
+        Ok(key)
     }
 
     /// Destrói a chave. Depois disto os dados não voltam. Repetir não é erro.
@@ -596,6 +682,63 @@ mod tests {
         // Menor que a etiqueta.
         assert!(c.open(&[1; 12], b"", &mut [0; 15]).is_err());
         assert!(c.seal(&[1; 12], b"", &mut [0; 15]).is_err());
+    }
+
+    #[test]
+    fn jepa_0008_r17_o_nome_cifrado_so_abre_onde_foi_feito() {
+        let (d, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for master in [None, Some([8; 32])] {
+            let d = d.path().join(format!("{}", master.is_some()));
+            let (k, _) = open(&d, master).unwrap();
+            k.create(&ids(1..1500)).unwrap();
+            let (t, name) = (TrajectoryId(1), b"consulta da Ana".to_vec());
+            let sealed = k.seal_name(t, name.clone()).unwrap();
+            assert_eq!(k.names().open(t, &sealed).unwrap(), name);
+
+            // Cada vez com outro *nonce*: dois nomes iguais não se parecem.
+            let again = k.seal_name(t, name.clone()).unwrap();
+            assert!(again[..NONCE] != sealed[..NONCE] && again[NONCE..] != sealed[NONCE..]);
+            // A chave dos blocos não abre: a dos nomes é outra.
+            let (nonce, text) = sealed.split_first_chunk().unwrap();
+            let blocks = k.cipher(t).unwrap();
+            let aad = k.name_aad(t.0);
+            assert!(blocks.open(nonce, &aad, &mut text.to_vec()).is_err());
+            // Nem com a própria chave, se o que vai junto é de outra trajetória ou de
+            // outro banco.
+            let names = names_cipher(&k.key(t).unwrap());
+            assert!(names.open(nonce, &aad, &mut text.to_vec()).is_ok());
+            assert!(names
+                .open(nonce, &k.name_aad(2), &mut text.to_vec())
+                .is_err());
+            let (far, _) = KeyStore::open(Env::os(), other.path(), [4; 16], None).unwrap();
+            assert!(names
+                .open(nonce, &far.name_aad(1), &mut text.to_vec())
+                .is_err());
+
+            let code = |t, b: &[u8]| k.names().open(TrajectoryId(t), b).unwrap_err().code();
+            for bit in 0..sealed.len() * 8 {
+                let mut bad = sealed.clone();
+                bad[bit / 8] ^= 1 << (bit % 8);
+                assert_eq!(code(1, &bad), "JEPA_E_CORRUPT");
+            }
+            for n in 0..sealed.len() {
+                assert_eq!(code(1, &sealed[..n]), "JEPA_E_CORRUPT");
+            }
+            assert_eq!(code(2, &sealed), "JEPA_E_CORRUPT");
+            assert_eq!(code(9999, &sealed), "JEPA_E_KEY_MISSING");
+
+            // Muitos de uma vez, em mais de um arquivo de chaves, e fora de ordem.
+            let all: Vec<_> = ids(1..1500)
+                .into_iter()
+                .map(|t| (t, k.seal_name(t, t.0.to_string().into()).unwrap()))
+                .collect();
+            let mut names = k.names();
+            for (t, s) in all.iter().chain(all.iter().rev().step_by(700)) {
+                assert_eq!(names.open(*t, s).unwrap(), t.0.to_string().into_bytes());
+            }
+            k.destroy(t).unwrap();
+            assert_eq!(code(1, &sealed), "JEPA_E_SHREDDED");
+        }
     }
 
     #[test]

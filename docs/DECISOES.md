@@ -132,3 +132,14 @@ Até ele decidir, seguimos com a saída mais fácil de desfazer:
 - O resto do banco não depende disto: guardar latentes com versão, recuperar depois de queda, recusar mistura de épocas, entregar janelas.
 
 Muda se o teste com dados reais der ganho, ou se o dono escolher outra saída: seguir com o plano inteiro, ou encerrar.
+
+### D9. Nome da trajetória cifrado
+
+**Decidido em 02/01/2027, às 01:02 UTC, pela coordenação dos agentes.** A pergunta foi feita ao dono, com a recomendação de cifrar, e ele deixou a escolha com ela.
+
+Em fonte com pessoas, o nome da trajetória, o endereço e o *hash* da mídia vão ao log cifrados com uma chave derivada da chave dela. Apagar a trajetória leva os três, também dos *checkpoints* antigos. Como ficou está na [SPEC-008](specs/08-durabilidade-e-recuperacao.md#o-nome-da-trajetória).
+
+- **Por quê agora:** depois do primeiro dado com pessoa, o que já está em claro no log não sai mais.
+- **O que não mudou:** o catálogo ainda sai só do log. Ele guarda o nome cifrado, e quem tem a chave o abre na memória.
+- **O que custa:** abrir um banco com um milhão de trajetórias cifradas leva perto de 2 s a mais, e o catálogo pede 280 MB a mais. E perder a pasta das chaves passa a esconder os nomes.
+- **O que se recusou:** exigir do cliente um código no lugar do nome, porque o banco não tem como conferir; e guardar no log um resumo do nome para achá-lo sem a chave, porque quem tem o log poderia testar nomes até acertar, mesmo depois de apagar.

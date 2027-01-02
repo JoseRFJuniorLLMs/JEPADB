@@ -49,6 +49,18 @@ impl EventLog for MemLog {
     }
 }
 
+/// Uma cifra de brinquedo: o contrário dela é ela mesma.
+pub fn seal(t: TrajectoryId, name: &[u8]) -> Vec<u8> {
+    name.iter().map(|b| b ^ 0xA5 ^ t.0 as u8).collect()
+}
+
+/// Abre os nomes, como o motor ao abrir o banco.
+pub fn unlocked(mut s: Snapshot) -> Snapshot {
+    let left = s.unlock(|t, sealed| Ok(Some(seal(t, sealed)))).unwrap();
+    assert_eq!(left, Locked::default());
+    s
+}
+
 /// Um catálogo com o log dele, como o motor faria: valida antes de gravar.
 #[derive(Debug, Default)]
 pub struct World {
@@ -62,6 +74,7 @@ impl World {
     pub fn update<T>(&mut self, f: impl FnOnce(&mut Draft) -> Result<T>) -> Result<T> {
         let mut d = Draft::new(&self.snap);
         let value = f(&mut d)?;
+        d.seal(|t, name| Ok(seal(t, &name)))?;
         if let Some(p) = d.finish()? {
             let lsn = self.log.append(RECORD_KIND, &p.record)?;
             assert_eq!(lsn, p.snapshot.lsn());
@@ -191,7 +204,8 @@ pub fn source(name: &str) -> SourceSpec {
     SourceSpec {
         name: name.into(),
         domain: "rua".into(),
-        without_people: true,
+        // Das duas espécies, conforme o nome.
+        without_people: name.len().is_multiple_of(2),
     }
 }
 

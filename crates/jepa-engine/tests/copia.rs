@@ -226,6 +226,38 @@ fn bloco_estragado_vai_como_esta_e_e_dito() {
     }
 }
 
+/// Um arquivo inteiro que se perdeu, no todo ou no fim, ou com o começo ilegível: o
+/// resto se salva, e cada bloco perdido é dito uma vez.
+#[test]
+fn arquivo_perdido_nao_impede_de_salvar_o_resto() {
+    for (semente, dano) in [(48, "sumiu"), (49, "só o começo"), (50, "sem começo")] {
+        let m = Machine::new(semente);
+        let db = abre(m.env()).unwrap();
+        vida(&db).unwrap();
+        let todos = blocos(&db);
+        let shard = todos[3].addr.shard;
+        let arquivo = Path::new(DIR).join("shards").join(format!("{shard}.jps"));
+        match dano {
+            "sumiu" => m.env().fs.remove_file(&arquivo).unwrap(),
+            "só o começo" => m.disk.truncate(&arquivo, 4096).unwrap(),
+            _ => m.disk.flip_bit(&arquivo, 9, 1).unwrap(),
+        }
+        // Quem já tinha o arquivo aberto não notaria.
+        drop(db);
+        let (db, _) = abre_em(m.env(), Path::new(DIR)).unwrap();
+        let feita = db.backup(Path::new(COPIA)).unwrap();
+        let mut perdidos: Vec<_> = todos.iter().filter(|b| b.addr.shard == shard).collect();
+        let mut ditos: Vec<_> = feita.damaged.iter().map(|(b, _)| b).collect();
+        perdidos.sort_unstable_by_key(|b| b.addr.offset);
+        ditos.sort_unstable_by_key(|b| b.addr.offset);
+        assert_eq!(ditos, perdidos, "{dano}");
+        let (copia, _) = abre_em(m.env(), Path::new(COPIA)).unwrap();
+        for b in todos.iter().filter(|b| b.addr.shard != shard) {
+            confere(&copia, b).unwrap();
+        }
+    }
+}
+
 /// O banco parou de aceitar escrita porque o disco falhou: é quando mais se quer copiar.
 #[test]
 fn copia_um_banco_que_ficou_so_de_leitura() {
@@ -414,4 +446,37 @@ fn jepa_0008_r14_copiar_enquanto_gravam_apagam_e_compactam() {
         feito.unwrap();
     });
     sem_problemas(&db).unwrap();
+}
+
+/// Conferir enquanto gravam: os *checkpoints* antigos saem no meio da conferência, e
+/// isso não é estrago.
+#[test]
+fn conferir_enquanto_gravam_nao_acusa_checkpoint_que_ja_saiu() {
+    let pasta = tempfile::tempdir().unwrap();
+    let opcoes = Options {
+        checkpoint_every: 1,
+        checkpoints_kept: 1,
+        ..opcoes()
+    };
+    let db = Engine::open(Env::os(), pasta.path(), opcoes).unwrap().0;
+    let x = trilha(&db, "a", true).unwrap();
+    for r in 0..100 {
+        grava(&db, &x, r * 2..r * 2 + 2).unwrap();
+    }
+    let fim = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for r in 100.. {
+                if fim.load(Relaxed) {
+                    break;
+                }
+                grava(&db, &x, r * 2..r * 2 + 2).unwrap();
+            }
+        });
+        let problemas: Vec<_> = (0..20)
+            .flat_map(|_| db.verify().unwrap().problems)
+            .collect();
+        fim.store(true, Relaxed);
+        assert_eq!(problemas, []);
+    });
 }

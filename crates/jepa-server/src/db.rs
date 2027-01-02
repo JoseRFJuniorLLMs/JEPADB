@@ -277,7 +277,14 @@ impl Database {
             })
         })?;
         let (id, token) = (writer.trajectory(), writer.token());
-        lock(&self.writers).insert(id, writer);
+        {
+            // Dois que abrem juntos podem chegar aqui fora de ordem: fica o último a
+            // assumir, que é o que o catálogo aceita.
+            let mut all = lock(&self.writers);
+            if all.get(&id).is_none_or(|w| w.token() < token) {
+                all.insert(id, writer);
+            }
+        }
         let s = self.engine().snapshot();
         // Quem retoma precisa saber até onde foi, em cada espaço.
         let tracks: Vec<Value> = s
@@ -311,7 +318,12 @@ impl Database {
             }
             d.push(Event::TrajectoryClosed { trajectory: id })
         })?;
-        lock(&self.writers).remove(&id);
+        // Quem reabriu entre uma linha e outra não perde a vez.
+        let mut all = lock(&self.writers);
+        if all.get(&id).is_some_and(|w| w.token() == o.writer_token) {
+            all.remove(&id);
+        }
+        drop(all);
         Ok(json!({"trajectory": o.trajectory, "closed": true}))
     }
 

@@ -295,7 +295,8 @@ impl Ingest {
             let mut st = lane.lock();
             if let Some(since) = st.open.as_ref().map(|o| o.since_us) {
                 if st.leaving || limit.is_some_and(|limit| since <= limit) {
-                    self.seal(lane, &mut st);
+                    // Falhando, os donos dos passos já foram avisados.
+                    drop(self.seal(lane, &mut st));
                 } else {
                     oldest = oldest.into_iter().chain([since]).min();
                 }
@@ -411,16 +412,20 @@ impl Ingest {
                 false => least + self.config.max_block_delay_ms,
             };
             return Err(Error::Busy {
-                retry_after_ms: wait.clamp(least, 5_000),
+                retry_after_ms: wait.clamp(least, least.max(5_000)),
             });
         }
         b.status.queued_bytes += bytes;
         Ok(())
     }
 
-    /// Fecha o bloco aberto da trilha e o põe na fila.
-    fn seal(&self, lane: &Arc<Lane>, st: &mut LaneState) {
-        let Some(open) = st.open.take() else { return };
+    /// Fecha o bloco aberto da trilha e o põe na fila. Se não der, a fila da trilha
+    /// já foi desfeita, e quem esperava já soube: `next` voltou, e quem estava no meio
+    /// de um pedido não pode seguir com ele.
+    fn seal(&self, lane: &Arc<Lane>, st: &mut LaneState) -> Result<()> {
+        let Some(open) = st.open.take() else {
+            return Ok(());
+        };
         let steps = open.builder.spec().first_step..open.builder.next_step() as u32;
         match lane.finish(st, open.builder, &*self.env.entropy) {
             Ok(block) => {
@@ -436,8 +441,12 @@ impl Ingest {
                 });
                 drop(ready);
                 self.signal.notify();
+                Ok(())
             }
-            Err(e) => self.undo(st, &e, open.bytes),
+            Err(e) => {
+                self.undo(st, &e, open.bytes);
+                Err(e)
+            }
         }
     }
 
@@ -533,7 +542,7 @@ impl Writer {
         let mut reached = t.next_step;
         for l in lanes.iter().filter(ours) {
             let mut st = l.lock();
-            ingest.seal(l, &mut st);
+            ingest.seal(l, &mut st)?;
             reached = reached.max(st.next);
         }
         let (start, after_gap) = match snap.track(&track) {
@@ -653,13 +662,14 @@ impl TrackWriter {
                 let bytes = (o.builder.payload_bytes() + s.patches.len()) as u64;
                 o.builder.len() as u32 >= config.max_block_steps || bytes > config.max_block_bytes
             });
-            if full {
-                ingest.seal(&self.lane, st);
-            }
-            let r = match st.open {
+            let r = match full {
+                true => ingest.seal(&self.lane, st),
+                false => Ok(()),
+            };
+            let r = r.and_then(|()| match st.open {
                 Some(_) => Ok(()),
                 None => self.open(st, steps.len() - i, s.patches.len()),
-            };
+            });
             if let Err(e) = r.and_then(|()| st.push(s, c)) {
                 let left = checked[i..].iter().map(|c| c.bytes).sum();
                 ingest.undo(st, &e, left);
@@ -668,7 +678,7 @@ impl TrackWriter {
         }
         let full = |o: &Open| o.builder.len() as u32 >= config.max_block_steps;
         if st.open.as_ref().is_some_and(full) {
-            ingest.seal(&self.lane, st);
+            ingest.seal(&self.lane, st)?;
         }
         // Há um prazo novo: o do bloco aberto.
         ingest.signal.notify();

@@ -10,6 +10,8 @@ Então: para um conjunto pronto, parado, de um escritor só, use arquivo. O que 
 
 O desenho e os limites estão em [PLANO.md](PLANO.md). Medido em 2 de janeiro de 2027, 4 núcleos Xeon de 2,1 GHz, 15,7 GB, só processador. As medidas cruas estão em [resultados/bruto.jsonl](resultados/bruto.jsonl).
 
+O banco medido é o do commit `b1a8fb1`, antes da cifra em partes (`7afd095`) e do trabalho, já começado, na entrega de lotes grandes. Quando ele entrar, as linhas do JEPADB se medem de novo.
+
 ## Passos grandes: 197 kB cada, 944 MB, janelas de 16
 
 Janelas por segundo: mediana, com a menor e a maior de três.

@@ -113,9 +113,9 @@ O MVP são as fases 0 a 3.
 | *Fuzz* dos *parsers* críticos | Blocos (`malformado.rs`), arquivos de blocos (`estragos.rs`), registros do log, e as mensagens que chegam pela rede (`jepa-server/tests/malformado.rs`) |
 | Medidas que se repetem | Saída e comando em [contas](contas/) e em `experimentos/` |
 | SBOM | Vai dentro do pacote, com as licenças de terceiros (`pacote/montar.py`) |
-| Auditoria de dependências | `cargo audit` a cada mudança do `Cargo.lock` e uma vez por semana (`pacote.yml`) |
+| Auditoria de dependências | `cargo audit` a cada mudança do `Cargo.lock` e uma vez por semana (`pacote.yml`). Nenhuma falha conhecida. Uma exceção anotada em `.cargo/audit.toml`: o `chrono`, que vem com o Arrow, está sem quem o mantenha |
 | Política de segurança | [SECURITY.md](../../SECURITY.md) |
-| Instalação limpa | O pacote é instalado, usado, derrubado, conferido e removido em três sistemas sem Rust (`pacote/testar.py`) |
+| Instalação limpa | O pacote é instalado, usado, derrubado, conferido e removido em três sistemas sem Rust, e com o `pyarrow` e o `numpy` mais velhos que o cliente aceita (`pacote/testar.py`) |
 
 As notas estão em [0.1.0](../lancamentos/0.1.0.md), como rascunho. Publicar depende do dono.
 

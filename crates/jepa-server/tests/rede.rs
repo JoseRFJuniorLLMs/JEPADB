@@ -641,6 +641,10 @@ async fn jepa_0009_r14_busca_pela_rede() {
         let e = get(&mut c, ask(wrong)).await.unwrap_err();
         assert_eq!(code(e), want);
     }
+    // Um pedido maior que o teto nem chega a ser lido.
+    let big = ask(json!({"vector": vec![0.5; 64 << 10]}));
+    let e = get(&mut c, big).await.unwrap_err();
+    assert_eq!(code(e), "JEPA_E_TOO_LARGE");
     let st = action(&mut c, "status", json!({})).await.unwrap();
     assert_eq!(st["search"]["vectors"], 3);
 }

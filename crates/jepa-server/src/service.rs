@@ -2,15 +2,17 @@
 //! traduz; o trabalho está em [`crate::db`].
 
 use crate::api::{self, parse};
-use crate::arrow::{batch_to_steps, list_len, step_schema_with, steps_to_batch, Shape};
+use crate::arrow::{
+    arrow_error, batch_to_steps, list_len, step_schema_with, steps_to_batch, Shape,
+};
 use crate::auth::Auth;
 use crate::db::{Database, Reading, Replaying};
 use crate::search::{Found, Search};
+use crate::wire::{Direct, Encoder, Parts};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, UInt32Type, UInt64Type};
 use arrow_array::{Array, RecordBatch};
 use arrow_flight::decode::FlightRecordBatchStream;
-use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::error::FlightError;
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
 use arrow_flight::{
@@ -18,7 +20,7 @@ use arrow_flight::{
     HandshakeRequest, HandshakeResponse, PollInfo, PutResult, Result as FlightResult, SchemaResult,
     Ticket,
 };
-use arrow_schema::SchemaRef;
+use arrow_schema::{ArrowError, SchemaRef};
 use futures::stream::BoxStream;
 use futures::{StreamExt, TryStreamExt};
 use jepa_catalog::Signal;
@@ -36,8 +38,8 @@ use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Identity, Server, ServerTlsConfig};
 use tonic::{Code, Request, Response, Status, Streaming};
 
-/// Mensagem que o servidor tenta montar em uma leitura comum. Menor que o teto:
-/// quem lê passo a passo recebe o primeiro mais cedo.
+/// Mensagem que o servidor tenta montar. Menor que o teto, de propósito: o primeiro
+/// pedaço sai mais cedo, e a memória de uma mensagem serve à seguinte ainda quente.
 const READ_MESSAGE: usize = 16 << 20;
 
 /// Passos no conjunto de referência de uma época.
@@ -110,6 +112,8 @@ fn incoming(e: FlightError) -> Status {
 }
 
 type Reply<T> = Result<Response<T>, Status>;
+/// Mensagens já prontas para a rede.
+type Answer = BoxStream<'static, Result<Parts, Status>>;
 
 #[derive(Debug, Clone)]
 pub struct JepaFlight {
@@ -341,43 +345,64 @@ impl JepaFlight {
         permit: OwnedSemaphorePermit,
         schema: SchemaRef,
         mut make: impl FnMut(&Database) -> jepa_types::Result<Option<Vec<RecordBatch>>> + Send + 'static,
-    ) -> BoxStream<'static, Result<FlightData, Status>> {
-        let (tx, rx) =
-            mpsc::channel::<Result<RecordBatch, FlightError>>(self.options.stream_buffer.max(1));
+    ) -> Answer {
+        let (tx, rx) = mpsc::channel(self.options.stream_buffer.max(1));
         let db = self.db.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            loop {
-                let item = match make(&db) {
-                    Ok(None) => return,
-                    Ok(Some(batches)) => batches,
-                    Err(e) => {
-                        let _ = tx.blocking_send(Err(status(&e).into()));
-                        return;
-                    }
-                };
-                for b in item {
-                    // O cliente foi embora.
-                    if tx.blocking_send(Ok(b)).is_err() {
-                        return;
+            let mut run = || -> Result<(), Option<Status>> {
+                let bad = |e: ArrowError| Some(status(&arrow_error(e)));
+                // `None` no erro: o cliente foi embora.
+                let send = |m| tx.blocking_send(Ok(m)).map_err(|_| None);
+                let (mut encoder, first) = Encoder::new(&schema).map_err(bad)?;
+                send(first)?;
+                while let Some(batches) = make(&db).map_err(|e| Some(status(&e)))? {
+                    for b in batches {
+                        encoder
+                            .encode(&b)
+                            .map_err(bad)?
+                            .into_iter()
+                            .try_for_each(send)?;
                     }
                 }
+                Ok(())
+            };
+            if let Err(Some(e)) = run() {
+                let _ = tx.blocking_send(Err(e));
             }
         });
-        FlightDataEncoderBuilder::new()
-            .with_schema(schema)
-            // Os lotes já saem daqui do tamanho certo.
-            .with_max_flight_data_size(usize::MAX)
-            .build(ReceiverStream::new(rx))
-            .map_err(Status::from)
-            .boxed()
+        ReceiverStream::new(rx).boxed()
     }
 
-    fn send_steps(
-        &self,
-        permit: OwnedSemaphorePermit,
-        r: Reading,
-    ) -> BoxStream<'static, Result<FlightData, Status>> {
+    /// O `DoGet`: as leituras que devolvem tensores.
+    pub(crate) async fn get(&self, r: Request<Ticket>) -> Result<Answer, Status> {
+        let permit = self.admit(&r)?;
+        let (op, body) = api::operation(&r.into_inner().ticket).map_err(|e| status(&e))?;
+        Ok(match op.as_str() {
+            "read" => {
+                let o: api::Read = parse(&body).map_err(|e| status(&e))?;
+                let r = self.run(move |db| db.read(&o)).await?;
+                self.send_steps(permit, r)
+            }
+            "replay" => {
+                let o: api::Replay = parse(&body).map_err(|e| status(&e))?;
+                let r = self.run(move |db| db.replay(&o)).await?;
+                self.send_windows(permit, r)?
+            }
+            "search" => {
+                let o: Search = parse(&body).map_err(|e| status(&e))?;
+                let r = self.run(move |db| db.search(&o)).await?;
+                self.send_found(permit, r)?
+            }
+            other => {
+                return Err(status(&Error::Unsupported(format!(
+                    "leitura {other}; as que existem são read, replay, search"
+                ))))
+            }
+        })
+    }
+
+    fn send_steps(&self, permit: OwnedSemaphorePermit, r: Reading) -> Answer {
         let schema = step_schema_with(&r.shape, r.patches(), r.metadata().into_iter().collect());
         let size = READ_MESSAGE.min(self.options.max_message_bytes);
         let per_message = (size / r.shape.step_bytes()).max(1) as u32;
@@ -401,14 +426,10 @@ impl JepaFlight {
             let e = Error::too_large("bytes em uma sequência de passos", row as u64, max as u64);
             return Err(status(&e));
         }
-        Ok(max / row)
+        Ok((READ_MESSAGE.min(max) / row).max(1))
     }
 
-    fn send_found(
-        &self,
-        permit: OwnedSemaphorePermit,
-        mut r: Found,
-    ) -> Result<BoxStream<'static, Result<FlightData, Status>>, Status> {
+    fn send_found(&self, permit: OwnedSemaphorePermit, mut r: Found) -> Result<Answer, Status> {
         let per_message = self.rows_per_message(r.schema.row_bytes())?;
         let schema = r.schema.schema().clone();
         Ok(self.send(permit, schema, move |db| {
@@ -423,17 +444,11 @@ impl JepaFlight {
         &self,
         permit: OwnedSemaphorePermit,
         mut r: Replaying,
-    ) -> Result<BoxStream<'static, Result<FlightData, Status>>, Status> {
+    ) -> Result<Answer, Status> {
         let per_message = self.rows_per_message(r.schema.row_bytes())?;
         let schema = r.schema.schema().clone();
         Ok(self.send(permit, schema, move |db| {
-            let Some(rows) = db.next_batch(&mut r)? else {
-                return Ok(None);
-            };
-            rows.chunks(per_message)
-                .map(|part| r.schema.batch(part))
-                .collect::<jepa_types::Result<Vec<_>>>()
-                .map(Some)
+            db.next_messages(&mut r, per_message)
         }))
     }
 }
@@ -563,32 +578,11 @@ impl FlightService for JepaFlight {
     type ListActionsStream = BoxStream<'static, Result<ActionType, Status>>;
     type DoExchangeStream = BoxStream<'static, Result<FlightData, Status>>;
 
-    async fn do_get(&self, r: Request<Ticket>) -> Reply<Self::DoGetStream> {
-        let permit = self.admit(&r)?;
-        let (op, body) = api::operation(&r.into_inner().ticket).map_err(|e| status(&e))?;
-        let stream = match op.as_str() {
-            "read" => {
-                let o: api::Read = parse(&body).map_err(|e| status(&e))?;
-                let r = self.run(move |db| db.read(&o)).await?;
-                self.send_steps(permit, r)
-            }
-            "replay" => {
-                let o: api::Replay = parse(&body).map_err(|e| status(&e))?;
-                let r = self.run(move |db| db.replay(&o)).await?;
-                self.send_windows(permit, r)?
-            }
-            "search" => {
-                let o: Search = parse(&body).map_err(|e| status(&e))?;
-                let r = self.run(move |db| db.search(&o)).await?;
-                self.send_found(permit, r)?
-            }
-            other => {
-                return Err(status(&Error::Unsupported(format!(
-                    "leitura {other}; as que existem são read, replay, search"
-                ))))
-            }
-        };
-        Ok(Response::new(stream))
+    /// Nunca chega aqui: quem atende é [`crate::wire::Direct`], que não copia.
+    async fn do_get(&self, _: Request<Ticket>) -> Reply<Self::DoGetStream> {
+        Err(Status::unimplemented(
+            "JEPA_E_UNSUPPORTED: DoGet sem wire::Direct",
+        ))
     }
 
     async fn do_put(&self, r: Request<Streaming<FlightData>>) -> Reply<Self::DoPutStream> {
@@ -706,10 +700,12 @@ pub async fn serve(
     tls: Option<Tls>,
     stop: impl Future<Output = ()>,
 ) -> jepa_types::Result<()> {
-    let service = FlightServiceServer::new(JepaFlight::new(db, auth, options))
-        .max_decoding_message_size(options.max_message_bytes)
-        // O que sai já foi medido; o teto daqui é só contra defeito nosso.
-        .max_encoding_message_size(options.max_message_bytes.saturating_mul(2));
+    let flight = JepaFlight::new(db, auth, options);
+    let service = Direct {
+        flight: flight.clone(),
+        rest: FlightServiceServer::new(flight).max_decoding_message_size(options.max_message_bytes),
+        max_ticket_bytes: options.max_message_bytes,
+    };
     let bad =
         |e: tonic::transport::Error| Error::io("servidor", &std::io::Error::other(error_chain(&e)));
     let mut server = Server::builder()

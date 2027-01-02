@@ -3,7 +3,7 @@
 use crate::checkpoint::Checkpoints;
 use crate::identity::Identity;
 use jepa_catalog::{Actor, CommittedBlock, Draft, Event, Snapshot, TrackKey, RECORD_KIND};
-use jepa_format::{BlockHeader, EncodedBlock};
+use jepa_format::{Block, BlockHeader, EncodedBlock};
 use jepa_storage::{Storage, Writer};
 use jepa_types::error::IoContext;
 use jepa_types::io::{Clock, Env, File, OpenMode};
@@ -405,6 +405,21 @@ impl Drop for Engine {
     }
 }
 
+impl Engine {
+    /// Como [`BlockReader::read_steps`], com os *patches* escritos em `out`, um passo
+    /// atrás do outro, e vazios no que volta. Cada passo sai todo escrito, com zeros
+    /// no que falta. Se der erro, o que está em `out` não serve.
+    pub fn read_steps_into(
+        &self,
+        block: &BlockRef,
+        steps: Range<u32>,
+        want: Want,
+        out: &mut [u8],
+    ) -> Result<Vec<StepData>> {
+        self.db.read_steps_into(block, steps, want, out)
+    }
+}
+
 impl BlockReader for Engine {
     fn read_steps(&self, block: &BlockRef, steps: Range<u32>, want: Want) -> Result<Vec<StepData>> {
         self.db.read_steps(block, steps, want)
@@ -697,6 +712,40 @@ impl Db {
     }
 
     fn read_steps(&self, b: &BlockRef, steps: Range<u32>, want: Want) -> Result<Vec<StepData>> {
+        self.read_with(b, steps, want, |block, i| block.step_data(i, want))
+    }
+
+    fn read_steps_into(
+        &self,
+        b: &BlockRef,
+        steps: Range<u32>,
+        want: Want,
+        out: &mut [u8],
+    ) -> Result<Vec<StepData>> {
+        let want = Want {
+            patches: true,
+            ..want
+        };
+        let per_step = out.len() / steps.len().max(1);
+        if per_step == 0 || !out.len().is_multiple_of(per_step) {
+            return Err(Error::Invalid(format!(
+                "{} bytes para {steps:?}",
+                out.len()
+            )));
+        }
+        let mut out = out.chunks_exact_mut(per_step);
+        self.read_with(b, steps, want, |block, i| {
+            block.step_data_into(i, want, out.next().unwrap_or_default())
+        })
+    }
+
+    fn read_with(
+        &self,
+        b: &BlockRef,
+        steps: Range<u32>,
+        want: Want,
+        mut step: impl FnMut(&Block, usize) -> Result<StepData>,
+    ) -> Result<Vec<StepData>> {
         let all = b.steps();
         if steps.is_empty() || steps.start < all.start || steps.end > all.end {
             return Err(Error::Invalid(format!(
@@ -712,7 +761,9 @@ impl Db {
             cipher.as_ref().map(|c| c as &dyn BlockCipher),
         )?;
         same_block(block.header(), b)?;
-        rel.map(|i| block.step_data(i, want)).collect()
+        let out = rel.map(|i| step(&block, i)).collect();
+        self.storage.recycle(block);
+        out
     }
 
     /// Só com `tidying`.

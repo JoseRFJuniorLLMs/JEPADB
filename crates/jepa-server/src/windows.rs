@@ -110,10 +110,18 @@ impl Tensors {
         self.steps * step + 64
     }
 
+    /// Bytes dos *patches* de uma linha.
+    pub(crate) fn patch_bytes(&self) -> usize {
+        self.steps * self.shape.step_numbers() * self.shape.dtype.size()
+    }
+
     /// Uma linha por sequência, cada uma com todos os passos que o esquema diz.
+    ///
+    /// `patches` são os de todas as linhas, já em ordem. Sem eles, vêm dos passos.
     pub(crate) fn columns<'a>(
         &self,
         rows: impl ExactSizeIterator<Item = Result<&'a [StepData]>>,
+        patches: Option<Buffer>,
         cols: &mut Vec<ArrayRef>,
     ) -> Result<()> {
         let s = &self.shape;
@@ -139,7 +147,14 @@ impl Tensors {
         cols.extend(put(ts_item(), 1, Arc::new(ts))?);
         if self.patches {
             let n = s.step_numbers();
-            let v = numbers(all.iter().map(|d| &d.patches[..]), n, s.dtype)?;
+            let v = match patches {
+                Some(b) => {
+                    let want = all.len() * n * s.dtype.size();
+                    same("bytes de latente", b.len(), want)?;
+                    typed(b, s.dtype)
+                }
+                None => numbers(all.iter().map(|d| &d.patches[..]), n, s.dtype)?,
+            };
             cols.extend(put(item(s.dtype), n, v)?);
         }
 
@@ -240,7 +255,21 @@ impl WindowSchema {
         self.tensors.row_bytes()
     }
 
+    /// Bytes dos *patches* de uma linha. `None`: a resposta não os leva.
+    pub(crate) fn patch_bytes(&self) -> Option<usize> {
+        (self.tensors.patches && !self.media_only).then(|| self.tensors.patch_bytes())
+    }
+
     pub fn batch(&self, rows: &[WindowRow]) -> Result<RecordBatch> {
+        self.batch_with(rows, None)
+    }
+
+    /// O mesmo, com os *patches* de todas as linhas já em ordem.
+    pub(crate) fn batch_with(
+        &self,
+        rows: &[WindowRow],
+        patches: Option<Buffer>,
+    ) -> Result<RecordBatch> {
         let mut cols: Vec<ArrayRef> = vec![
             Arc::new(UInt64Array::from_iter_values(rows.iter().map(|r| r.batch))),
             Arc::new(UInt64Array::from_iter_values(
@@ -263,7 +292,7 @@ impl WindowSchema {
                 Content::Steps(v) => Ok(&v[..]),
                 Content::Media { .. } => Err(wrong_kind()),
             });
-            self.tensors.columns(steps, &mut cols)?;
+            self.tensors.columns(steps, patches, &mut cols)?;
         }
         RecordBatch::try_new(self.schema.clone(), cols).map_err(arrow_error)
     }
@@ -320,12 +349,17 @@ fn numbers<'a>(
             buf.extend_from_slice(s);
         }
     }
-    let b: Buffer = buf.into();
-    Ok(match dtype {
+    Ok(typed(buf.into(), dtype))
+}
+
+/// Os mesmos bytes, como números do tipo da época.
+fn typed(b: Buffer, dtype: Dtype) -> ArrayRef {
+    let n = b.len() / dtype.size();
+    match dtype {
         Dtype::F16 => Arc::new(Float16Array::new(ScalarBuffer::new(b, 0, n), None)),
         Dtype::F32 => Arc::new(Float32Array::new(ScalarBuffer::new(b, 0, n), None)),
         Dtype::Bf16 => Arc::new(UInt16Array::new(ScalarBuffer::new(b, 0, n), None)),
-    })
+    }
 }
 
 #[cfg(test)]

@@ -13,7 +13,8 @@ use jepa_catalog::{
 };
 use jepa_engine::{Engine, VerifyReport};
 use jepa_index_vector::{IndexOptions, VectorIndex};
-use jepa_ingest::watchdog::{check_reference, set_health, WatchdogStatus, WatchdogWorker};
+use jepa_ingest::watchdog::{check_reference, set_health, Wait, Waiting};
+use jepa_ingest::watchdog::{WatchdogStatus, WatchdogWorker};
 use jepa_ingest::{
     Ack, Ingest, IngestConfig, IngestWorker, Ticket, TrackSpec, TrackWriter, Watchdog,
     WatchdogConfig, Writer,
@@ -720,14 +721,54 @@ impl Database {
             .filter(|g| g.segment.health == Health::Unknown)
             .map(|g| (g.segment.end - g.segment.first) as u64)
             .sum();
-        match e {
-            Error::NotFound(text) if waiting > 0 => Error::NotFound(format!(
-                "{text}; {waiting} passos ainda esperam o vigia, que avalia uma fonte parada depois de {} ms. \
-                 Para treinar com eles agora, peça include_unjudged",
-                self.options.watchdog.idle_ms
-            )),
-            e => e,
+        let Error::NotFound(text) = e else { return e };
+        if waiting == 0 {
+            return Error::NotFound(text);
         }
+        let seen = self.worker.as_ref().map(|w| w.status().total.waiting);
+        let stuck = seen.and_then(|all| {
+            let here = all
+                .into_iter()
+                .filter(|w| w.space == (space.epoch, space.role));
+            here.filter(|w| w.why != Wait::Arriving)
+                .max_by_key(|w| w.steps)
+        });
+        let why = match stuck {
+            Some(w) => explain(&w),
+            None => format!(
+                "uma fonte parada é avaliada depois de {} ms",
+                self.options.watchdog.idle_ms
+            ),
+        };
+        Error::NotFound(format!(
+            "{text}; {waiting} passos ainda esperam o vigia: {why}. Para treinar com eles agora, peça \
+             include_unjudged"
+        ))
+    }
+
+    /// Quem espera o vigia, os de mais passos primeiro. São as primeiras [`SHOWN`]: um
+    /// banco pode ter milhares de fontes.
+    fn waiting_json(&self, s: &Snapshot, mut all: Vec<Waiting>) -> Vec<Value> {
+        all.sort_by_key(|w| {
+            (
+                w.why == Wait::Arriving,
+                std::cmp::Reverse(w.steps),
+                w.source,
+            )
+        });
+        let first = all.iter().take(SHOWN).map(|w| {
+            json!({
+                "epoch": w.space.0 .0,
+                "role": w.space.1.name(),
+                "source": s.source(w.source).map(|x| x.name.as_str()),
+                "steps": w.steps,
+                "vectors": w.vectors,
+                "missing_steps": w.missing,
+                "reason": w.why.name(),
+                "why": explain(w),
+            })
+        });
+        first.collect()
     }
 
     pub fn replay(&self, o: &Replay) -> Result<Replaying> {
@@ -1046,6 +1087,8 @@ impl Database {
                 "rounds": rounds,
                 "decisions": total.decisions,
                 "pending_steps": total.pending_steps,
+                "waiting_sources": total.waiting.len(),
+                "waiting": self.waiting_json(&s, total.waiting),
                 "error": error.map(|e| e.to_string()),
             })
         });
@@ -1077,6 +1120,26 @@ impl Database {
                 "failed_steps": queue.failed_steps,
             },
         })
+    }
+}
+
+/// Quantas fontes à espera o `status` mostra.
+const SHOWN: usize = 20;
+
+fn explain(w: &Waiting) -> String {
+    match w.why {
+        Wait::Arriving => "a janela ainda não encheu; enche com mais passos, ou fecha quando a fonte parar".into(),
+        Wait::Short if w.missing == 0 => "a fonte parou com poucos passos e está para ser avaliada".into(),
+        Wait::Short => format!(
+            "a fonte parou com poucos passos para medir; faltam pelo menos {} passos que mudem de um \
+             para o outro, desta fonte ou de qualquer outra da mesma época",
+            w.missing
+        ),
+        Wait::Recovering => "são poucos passos para medir; quem devolveu o trecho ao vigia precisa decidir".into(),
+        Wait::NoBaseline => "a época não tem linha de base; mande o conjunto de referência".into(),
+        Wait::Unreadable => {
+            "não se consegue ler: falta a chave, ou o bloco é de uma versão que este programa não conhece".into()
+        }
     }
 }
 

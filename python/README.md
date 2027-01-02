@@ -42,7 +42,7 @@ with db.record(ep, source="cam04", media="cam04.mp4") as t:
 - **When the database is full, goes down or restarts, the client waits and sends again.** `t.waited` says for how long. It gives up with an error after `timeout` seconds without progress, and never drops a step silently. `t.confirmed` says up to where the steps are on disk, and `t.flush()` waits for all of them.
 - **Data is encrypted** unless you state `without_people=True`.
 - **Importing many short trajectories? Record several at once**, in threads: closing one waits for the disk, and 8 at a time went 4 times faster than one by one.
-- **A source needs at least as many steps as the vector has dimensions** (1,024 for `dim=1024`) before the watchdog releases it for training, not counting steps nearly equal to the one before. Give short clips of the same camera the same `source`.
+- **Short clips are fine, one per source or not.** The watchdog judges them together, never mixed with data it has already approved. Only in a database with nothing approved yet do they wait, until they add up to as many varied steps as the vector has dimensions (1,024 for `dim=1024`), not counting steps nearly equal to the one before. `db.status()["watchdog"]["waiting"]` says which sources wait, why, and how many steps are missing.
 
 ## Train
 

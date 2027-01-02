@@ -77,7 +77,7 @@ Por janela, que é de uma fonte e pode juntar muitas trajetórias curtas dela:
 
 "Repete o anterior" é mudança menor que 10 % da variedade **dentro do passo**. A norma não serve de régua: em vetores longe do zero, qualquer mudança é pequena perto dela, e toda cena pareceria parada.
 
-A janela fecha quando a amostra enche; ou com 4 vezes os passos que a encheriam, se quase nada muda; ou logo, se os *patches* de cada passo são quase iguais entre si, porque aí esperar novidade não adianta. Se a fonte para, a sobra é avaliada depois de `watchdog.idle_ms`: o posto e o desvio, que pedem muitos vetores, medem-se junto com a janela anterior, e o resto só nela. A decisão diz isso.
+A janela fecha quando a amostra enche; ou com 4 vezes os passos que a encheriam, se quase nada muda; ou logo, se os *patches* de cada passo são quase iguais entre si, porque aí esperar novidade não adianta. Se a fonte para, a sobra é avaliada depois de `watchdog.idle_ms`: sozinha, se dá o mínimo de vetores, ou como trecho curto.
 
 ```text
 posto_efetivo = exp( - soma_k p_k ln p_k ),   p_k = s_k / soma s    s_k = raiz dos autovalores da covariância
@@ -86,6 +86,59 @@ posto_efetivo = exp( - soma_k p_k ln p_k ),   p_k = s_k / soma s    s_k = raiz d
 Diferenças para o RankMe, que não devem ser esquecidas: centralizamos os dados, e medimos a saída do *encoder*. Por isso só se compara com a linha de base da mesma época, nunca com números de artigo. Com `n` amostras o posto não passa de `n-1`: a amostra precisa ser bem maior que `d`.
 
 **Medido** ([saída e comando](contas/resultado-entrada.txt)): 0,71 ms por passo de 256 vetores de 1.024, e 2,5 s por janela para o posto. Uma câmera a 10 passos por segundo custa perto de 2 % de um núcleo de 2,1 GHz; cem câmeras pedem dois núcleos.
+
+## Trechos curtos
+
+Um vídeo de dez segundos em cada fonte, ou o fim de uma gravação longa: a fonte parou, e não dará nunca os 4 × d vetores que o posto pede. Na primeira versão esses passos ficavam `unknown` para sempre, e o fim das gravações era medido junto com os passos bons de antes.
+
+**Isso escondia o colapso.** Com 64 dimensões e o *encoder* estragado (posto 4) nos últimos 12 passos, a mistura com a janela anterior tem posto de bom. Por isso a regra é: **o que chega nunca se mistura com o que já foi aprovado.** O que é curto demais junta-se só a outros trechos que também esperam, da mesma época e papel, e é julgado por uma destas comparações:
+
+1. **Contra outros tantos vetores bons**, quando o espaço já tem trecho `healthy`. Cada trecho curto ganha três pares: os mesmos passos seguidos, da própria fonte se ela tem passado, ou de outras. Dos dois lados usa-se a mesma quantidade de vetores, e vale o par do meio. O posto de poucos vetores é baixo até em um *encoder* bom, e assim o desconto é igual nos dois lados.
+2. **Contra a linha de base da época**, quando nada ainda foi aprovado. Aí as curtas esperam somar 4 × d vetores.
+
+Norma, não finitos, saída constante e cena parada são de cada trecho. Quem falha nisso sai antes, e não estraga a mistura dos outros.
+
+Não há segunda janela para confirmar, então o que pediria quarentena "em duas janelas seguidas" a dá já na primeira. **Na dúvida, o trecho curto fica fora do treino**: uma pessoa o devolve com uma ordem, e um modelo que já treinou com lixo não desaprende.
+
+Poucos vetores também não provam que o *encoder* está bom: `n` vetores não mostram um colapso de posto perto de `n`, nem mais alto. Então:
+
+- com menos de **d** vetores, o que passa é `suspect`, com o motivo `few_distinct`. Entra no treino com a marca;
+- quando os marcados e os novos somam d vetores, são julgados de novo, todos juntos: ficam `healthy`, ou saem todos;
+- depois de uma saída dessas, os próximos curtos nem com a marca passam, e esperam somar d. Uma janela inteira aprovada no mesmo espaço desfaz a desconfiança;
+- com menos de `watchdog.short_vectors`, até um colapso grave parece meio colapso, e o que seria `suspect` por posto baixo vai para a quarentena.
+
+**Medido** com dado inventado (`cargo test --release -p jepa-ingest --test curtas -- --ignored --nocapture`). Um vídeo só, com 64 dimensões e 4 vetores por passo, em um banco que já tem dado bom, 100 sorteios por casa. Quantos **entraram** no treino, todos com a marca:
+
+| Passos | *Encoder* bom | Posto 16 | Posto 8 | Posto 4 | Posto 2 | Posto 1 |
+|---|---|---|---|---|---|---|
+| 1 | 100 | 100 | 100 | 100 | 0 | 0 |
+| 2 | 100 | 100 | 99 | 0 | 0 | 0 |
+| 3 | 100 | 100 | 27 | 0 | 0 | 0 |
+| 5 | 100 | 100 | 0 | 0 | 0 | 0 |
+| 7 | 100 | 0 | 0 | 0 | 0 | 0 |
+| 8 e 12 | 100 | 100 | 0 | 0 | 0 | 0 |
+
+Com 384 dimensões e vídeos de 10 passos (40 vetores cada):
+
+| *Encoder* | 120 vídeos, em banco vazio | Um vídeo, em banco com dado bom | Mais vinte, logo depois |
+|---|---|---|---|
+| Bom | todos no treino | entra com a marca | os 21 no treino, sem marca |
+| Posto 4 | nenhum: 101 em quarentena, 19 esperam | não entra | nenhum |
+| Posto 12 | nenhum | não entra | nenhum |
+| Postos 32 e 64 | nenhum | entra com a marca | nenhum, e o primeiro sai |
+| Posto 128 | nenhum | entra com a marca | os 21 com a marca de posto baixo |
+
+O limite que fica: um vídeo só, com colapso de posto 32 em 384 dimensões, entra com a marca. São no máximo d vetores assim por espaço, perto de 96 passos com 384 dimensões, até os marcados somarem o bastante e saírem. Os lotes que os usaram ficam localizáveis (JEPA-0006-R9).
+
+**O que ainda espera, e como se sabe.** O `status` do servidor lista as fontes que esperam, com o motivo, os passos, quantos vetores diferentes eles deram e quantos passos faltam:
+
+| `reason` | O que falta |
+|---|---|
+| `arriving` | A janela não encheu, e a fonte ainda grava |
+| `short` | Passos que mudem de um para o outro, **de qualquer fonte** da mesma época. Passo quase igual ao anterior não conta |
+| `recovering` | Uma pessoa devolveu ao vigia um trecho curto demais para medir: só ela decide |
+| `no_baseline` | A época foi aprovada sem conjunto de referência |
+| `unreadable` | A chave, ou um programa que conheça a versão do bloco |
 
 ## Estados
 
@@ -107,7 +160,7 @@ stateDiagram-v2
 
 Acrescentamos `unknown` aos cinco estados do texto inicial: dado recém-chegado ainda não foi avaliado, e chamá-lo de saudável seria mentira. Por padrão `unknown` **não** entra no replay. Quem treina ao vivo pode pedir que entre (`include_unjudged`, [SPEC-007](07-active-replay-e-consultas.md#treinar-ao-vivo)). De `unknown` se vai direto para `quarantined`: o trecho com muitos NaN, ou a segunda janela de um colapso, não precisa passar por um estado que o deixaria ser sorteado.
 
-`healthy` e `suspect` são elegíveis; `suspect` vai com a marca. Depois que uma **pessoa** decide, o vigia não mexe mais naqueles passos, a não ser que ela os devolva com `recovering`. Trecho em `recovering` curto demais para medir espera uma pessoa: medido junto com os vizinhos bons, pareceria bom.
+`healthy` e `suspect` são elegíveis; `suspect` vai com a marca. Depois que uma **pessoa** decide, o vigia não mexe mais naqueles passos, a não ser que ela os devolva com `recovering`. Trecho em `recovering` curto demais para medir espera uma pessoa.
 
 A mudança de estado é um evento novo no log. O dado não é tocado.
 
@@ -119,12 +172,14 @@ A mudança de estado é um evento novo no log. O dado não é tocado.
 | Posto efetivo da fonte, em relação à linha de base dela | `low_rank` | abaixo de 0,70 | nunca |
 | O mesmo, enquanto ela não tem linha de base: em relação à da época | `low_rank` | abaixo de 0,40 | nunca |
 | Posto efetivo na janela global, em relação à linha de base da época | `low_rank` | abaixo de 0,70 | abaixo de 0,40 em duas janelas seguidas |
+| Posto efetivo de trechos curtos juntos, em relação a outros tantos vetores bons, ou à linha de base da época | `low_rank` | abaixo de 0,70 | abaixo de 0,40, já na primeira vez; abaixo de 0,70 se são menos de `watchdog.short_vectors` |
 | Variação entre todas as fontes, ou dentro do passo, em relação à da época | `constant_output` | abaixo de 0,05 | a global, em duas janelas seguidas |
 | p5 do desvio, em relação à linha de base da fonte | `low_spread` | abaixo de 0,50 | nunca |
 | Norma média, em relação à linha de base | `norm_shift` | fora de 4 desvios | fora de 8 desvios, em duas janelas |
 | Passos quase repetidos | `still_scene` | acima de 95 % | nunca: é cena parada |
-| Poucos vetores diferentes para medir o posto | `few_distinct` | sempre | nunca |
+| Poucos vetores diferentes para medir o posto; trechos curtos que juntos dão menos de d vetores | `few_distinct` | sempre | nunca |
 | Bloco que não passa na conferência de leitura | `unreadable` | | sempre, só o trecho dele |
+| Bloco sem chave, ou de versão desconhecida | | nunca | nunca: fica `unknown`, e o `status` diz |
 
 "Em duas janelas seguidas" põe **as duas** em quarentena. A primeira linha de base da época vem do conjunto de referência; a de cada fonte, da média das suas 4 primeiras janelas saudáveis. O desvio da norma nunca conta como menor que 2 % da norma: em época normalizada ele é quase zero, e arredondamento viraria alarme.
 
@@ -138,6 +193,7 @@ A mudança de estado é um evento novo no log. O dado não é tocado.
 | `watchdog.baseline_windows` | 4 |
 | `watchdog.reference_rank` | 0,05 × d: abaixo, a época não vira `active` |
 | `watchdog.idle_ms` | 5.000 |
+| `watchdog.short_vectors` | 32 |
 | `watchdog.still` | 0,95 dos passos repetidos |
 | `watchdog.non_finite_quarantine` | 0,001 dos vetores |
 | `watchdog.rank_suspect` | 0,70 da linha de base |
@@ -159,21 +215,25 @@ Estes valores, que são os da tabela de cima, são hipóteses, a ajustar com um 
 - **JEPA-0006-R5** Segmento `quarantined` ou `unknown` NÃO DEVE entrar em replay nem em índice padrão, e DEVE poder ser lido em modo diagnóstico. A única exceção é o `unknown` no replay de quem pede `include_unjudged`.
 - **JEPA-0006-R6** O vigia NÃO DEVE atrasar a confirmação da escrita, nem apagar dado.
 - **JEPA-0006-R7** Mudança manual DEVE registrar quem e por quê, sem apagar a decisão anterior.
-- **JEPA-0006-R8** Com menos de `watchdog.min_samples` (inicial: 4 × d) vetores, o resultado DEVE ser `unknown`.
+- **JEPA-0006-R8** Com menos de `watchdog.min_samples` (inicial: 4 × d) vetores, o posto NÃO DEVE ser comparado com a linha de base, e sem outra comparação o resultado DEVE ser `unknown`.
 - **JEPA-0006-R9** Mudança de saúde depois de um sorteio DEVE valer para os próximos lotes; os lotes já entregues DEVEM ser localizáveis, também se o trecho saiu do banco depois.
 - **JEPA-0006-R10** O vigia NÃO DEVE mudar o que uma pessoa decidiu, a menos que ela devolva o trecho a ele.
+- **JEPA-0006-R11** Fonte que para com menos que o mínimo DEVE ser avaliada com as outras curtas da mesma época. O trecho curto NÃO DEVE ser medido junto com dado já aprovado, e enquanto espera o `status` DEVE dizer qual fonte é, por quê, e quanto falta.
+- **JEPA-0006-R12** Bloco que não se lê por falta de chave, ou por ser de versão desconhecida, NÃO DEVE ir para a quarentena.
 
 ## Falhas e recuperação
 
 - Vigia parado: a escrita segue, e os segmentos ficam `unknown`. O atraso aparece em métrica.
 - Linha de base errada: uma pessoa registra outra e pede a reavaliação da fonte. As decisões antigas ficam.
 - Queda entre duas janelas: o que estava na memória se perde, e só atrasa. A segunda janela seguida de um colapso vira a primeira, e a linha de base de uma fonte nova recomeça a contar.
-- Bloco ilegível, ou de chave perdida: o trecho dele vai para a quarentena, e o resto da fonte é avaliado.
+- Bloco que não confere: o trecho dele vai para a quarentena, e o resto da fonte é avaliado.
+- Chave perdida, ou bloco de versão mais nova que o programa: o dado pode estar perfeito. O trecho fica `unknown`, o `status` diz, e o vigia tenta de novo quando o banco reabre.
+- Reabrir o banco esquece a desconfiança dos trechos curtos: até d vetores podem passar de novo com a marca.
 - Disco que falha ao ler uma fonte: ela fica para a ronda seguinte, e as outras são avaliadas.
 
 ## Critérios de aceitação
 
-Com teste, em `crates/jepa-ingest/tests/vigia.rs` e `banco.rs`:
+Com teste, em `crates/jepa-ingest/tests/vigia.rs`, `curtas.rs` e `banco.rs`:
 
 - Banco de casos sintéticos, cada um com a resposta esperada escrita antes (cobre JEPA-0006-R1, JEPA-0006-R2 e JEPA-0006-R8). Com d = 64, cinco câmeras, e o defeito começando no meio:
 

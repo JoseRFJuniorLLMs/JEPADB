@@ -12,7 +12,7 @@ use std::time::Duration;
 pub struct WatchdogStatus {
     /// Rondas terminadas, com ou sem erro.
     pub rounds: u64,
-    /// Janelas e decisões somadas; `pending_steps` é o da última ronda.
+    /// Janelas e decisões somadas; `pending_steps` e `waiting` são da última ronda.
     pub total: WatchdogReport,
     /// O erro da última ronda. Ele continua tentando.
     pub error: Option<Error>,
@@ -54,6 +54,7 @@ impl WatchdogWorker {
                         st.total.global_windows += r.global_windows;
                         st.total.decisions += r.decisions;
                         st.total.pending_steps = r.pending_steps;
+                        st.total.waiting = r.waiting;
                     }
                 }
                 let stop = s.stop.lock().unwrap_or_else(|e| e.into_inner());

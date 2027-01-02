@@ -173,9 +173,8 @@ pub fn reassess(
     let back = watchdog.run_once(store)?;
     Ok(WatchdogReport {
         windows: again.windows + back.windows,
-        global_windows: back.global_windows,
         decisions: again.decisions + back.decisions,
-        pending_steps: back.pending_steps,
+        ..back
     })
 }
 

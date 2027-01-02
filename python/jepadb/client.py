@@ -390,19 +390,21 @@ class Database:
         """Espera o vigia avaliar tudo o que já foi gravado.
 
         Passo novo só entra no treino depois disso. Uma fonte que parou de gravar é
-        avaliada em 5 s; uma que continua, quando enche a janela do vigia.
+        avaliada em 5 s, e em 10 s se são poucos passos; uma que continua, quando enche
+        a janela do vigia.
 
-        Uma fonte que parou sem dar amostra para decidir espera para sempre. Ela precisa
-        de pelo menos tantos passos quanto a dimensão do vetor, e **passo que muda menos
-        de 10 % do anterior não conta**. Grave mais nela, ou ponha as trajetórias curtas
-        na mesma `source`.
+        Trechos curtos são avaliados juntos, mesmo de fontes diferentes. Em um banco que
+        ainda não tem nada aprovado, eles esperam até somar tantos passos quanto a
+        dimensão do vetor, e **passo que muda menos de 10 % do anterior não conta**. O
+        erro diz qual fonte espera, e quanto falta.
         """
         deadline = time.monotonic() + timeout
-        while waiting := self.status()["steps_by_health"].get("unknown", 0):
+        while (now := self.status())["steps_by_health"].get("unknown", 0):
             if time.monotonic() > deadline:
-                raise TimeoutError(f"{waiting} passos ainda esperam o vigia depois de {timeout} s. Uma fonte "
-                                   "precisa de tantos passos quanto a dimensão do vetor, sem contar os quase "
-                                   "iguais ao anterior: junte as trajetórias curtas na mesma `source`")
+                waiting = now["steps_by_health"]["unknown"]
+                seen = (now.get("watchdog") or {}).get("waiting", [])[:3]
+                why = "".join(f"\n- fonte {w['source']!r}, {w['steps']} passos: {w['why']}" for w in seen)
+                raise TimeoutError(f"{waiting} passos ainda esperam o vigia depois de {timeout} s{why}")
             time.sleep(0.1)
 
     # ----------------------------------------------------------------- modelos

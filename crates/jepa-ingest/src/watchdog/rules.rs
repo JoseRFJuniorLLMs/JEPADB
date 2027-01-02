@@ -11,7 +11,7 @@
 use jepa_catalog::{Health, Metrics, Reason, Reasons};
 
 /// A versão destas regras. Vai em toda decisão: mudou a regra, muda o número.
-pub const WATCHDOG_VERSION: u32 = 1;
+pub const WATCHDOG_VERSION: u32 = 2;
 
 /// Os parâmetros `watchdog.*`. **Os valores iniciais são hipóteses**, a ajustar
 /// com dado real; ver a SPEC-006.
@@ -53,6 +53,9 @@ pub struct WatchdogConfig {
     pub reference_rank: f64,
     /// Sem passo novo por este tempo, a fonte é avaliada com o que houver.
     pub idle_ms: u64,
+    /// Com menos vetores que isto, mesmo um colapso grave parece meio colapso: o que
+    /// seria `suspect` vai para a quarentena, e o que passa fica `suspect`.
+    pub short_vectors: usize,
 }
 
 impl Default for WatchdogConfig {
@@ -75,6 +78,7 @@ impl Default for WatchdogConfig {
             baseline_windows: 4,
             reference_rank: 0.05,
             idle_ms: 5_000,
+            short_vectors: 32,
         }
     }
 }
@@ -118,6 +122,16 @@ impl Verdict {
 
     fn rate(&mut self, x: f64) {
         self.score = self.score.min(x.clamp(0.0, 1.0));
+    }
+
+    /// Junta a este o que outro viu de ruim.
+    pub(super) fn blame(&mut self, other: &Self) {
+        if self.reasons.has(Reason::Passed) {
+            self.reasons = Reasons::default();
+        }
+        other.reasons.iter().for_each(|r| self.reasons.add(r));
+        self.to = self.to.max(other.to);
+        self.score = self.score.min(other.score);
     }
 
     fn done(mut self) -> Self {

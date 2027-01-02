@@ -498,8 +498,11 @@ impl Bench {
         }
     }
 
-    /// O vigia avalia o que dá, e depois a sobra, como se as fontes parassem.
+    /// O vigia avalia o que dá, e depois a sobra, como se as fontes parassem: uma
+    /// ronda para ver que pararam, e outra para juntar as curtas.
     pub fn watch(&self) -> WatchdogReport {
+        self.watchdog.run_once(&*self.store).unwrap();
+        self.clock.advance_us(10_000_000);
         self.watchdog.run_once(&*self.store).unwrap();
         self.clock.advance_us(10_000_000);
         self.watchdog.run_once(&*self.store).unwrap()

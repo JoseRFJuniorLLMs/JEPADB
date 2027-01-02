@@ -31,7 +31,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
-use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Identity, Server, ServerTlsConfig};
 use tonic::{Code, Request, Response, Status, Streaming};
 
@@ -689,6 +690,13 @@ pub async fn bind(listen: SocketAddr, tls: Option<&Tls>) -> jepa_types::Result<T
         .map_err(|e| Error::io(format!("escutar em {listen}"), &e))
 }
 
+/// As conexões que chegam, sem juntar pacotes pequenos: com a junção, o fim de cada
+/// resposta espera 40 ms. O `Server::tcp_nodelay` não serve, porque só vale para a
+/// porta que ele mesmo abre.
+fn connections(listener: TcpListener) -> TcpIncoming {
+    TcpIncoming::from(listener).with_nodelay(Some(true))
+}
+
 /// Atende até `stop` terminar.
 pub async fn serve(
     listener: TcpListener,
@@ -705,7 +713,6 @@ pub async fn serve(
     let bad =
         |e: tonic::transport::Error| Error::io("servidor", &std::io::Error::other(error_chain(&e)));
     let mut server = Server::builder()
-        .tcp_nodelay(true)
         .http2_keepalive_interval(Some(Duration::from_secs(30)))
         .initial_stream_window_size(Some(8 << 20))
         .initial_connection_window_size(Some(32 << 20));
@@ -717,7 +724,7 @@ pub async fn serve(
     }
     server
         .add_service(service)
-        .serve_with_incoming_shutdown(TcpListenerStream::new(listener), stop)
+        .serve_with_incoming_shutdown(connections(listener), stop)
         .await
         .map_err(bad)
 }
@@ -731,4 +738,19 @@ fn error_chain(e: &dyn std::error::Error) -> String {
         next = e.source();
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Medido: 44 ms por resposta quando o TCP segura o último pacote.
+    #[tokio::test]
+    async fn a_resposta_nao_espera_para_sair() {
+        let listener = bind("127.0.0.1:0".parse().unwrap(), None).await.unwrap();
+        let to = listener.local_addr().unwrap();
+        let _client = tokio::net::TcpStream::connect(to).await.unwrap();
+        let accepted = connections(listener).next().await.unwrap().unwrap();
+        assert!(accepted.nodelay().unwrap());
+    }
 }

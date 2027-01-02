@@ -18,7 +18,7 @@ with jepadb.connect("my-data/") as db:     # creates the folder and starts the s
     db.approve(ep, person="me", why="trying it out")
     with db.record(ep, source="robot-1") as t:
         for i in range(200):
-            t.append(np.random.randn(16, 16).astype("f32"), action=None if i == 0 else [0.1, 0.2])
+            t.append(np.random.randn(16, 16).astype("float32"), action=None if i == 0 else [0.1, 0.2])
     db.settle()                            # the collapse watchdog looks at what arrived
     batch = next(iter(db.replay(ep, window=2, batch_size=8)))
     print(batch.patches.shape, batch.actions.shape)

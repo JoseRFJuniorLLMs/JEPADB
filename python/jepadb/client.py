@@ -355,16 +355,17 @@ class Database:
         Passo novo só entra no treino depois disso. Uma fonte que parou de gravar é
         avaliada em 5 s; uma que continua, quando enche a janela do vigia.
 
-        Uma fonte que parou com **menos passos que a dimensão do vetor** não dá amostra
-        para decidir, e espera para sempre. Grave mais nela, ou ponha as trajetórias
-        curtas na mesma `source`.
+        Uma fonte que parou sem dar amostra para decidir espera para sempre. Ela precisa
+        de pelo menos tantos passos quanto a dimensão do vetor, e **passo que muda menos
+        de 10 % do anterior não conta**. Grave mais nela, ou ponha as trajetórias curtas
+        na mesma `source`.
         """
         deadline = time.monotonic() + timeout
         while waiting := self.status()["steps_by_health"].get("unknown", 0):
             if time.monotonic() > deadline:
-                raise TimeoutError(f"{waiting} passos ainda esperam o vigia depois de {timeout} s. Fonte com menos "
-                                   "passos que a dimensão do vetor não dá amostra para decidir: junte as "
-                                   "trajetórias curtas na mesma `source`")
+                raise TimeoutError(f"{waiting} passos ainda esperam o vigia depois de {timeout} s. Uma fonte "
+                                   "precisa de tantos passos quanto a dimensão do vetor, sem contar os quase "
+                                   "iguais ao anterior: junte as trajetórias curtas na mesma `source`")
             time.sleep(0.1)
 
     # ----------------------------------------------------------------- modelos

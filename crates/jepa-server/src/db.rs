@@ -757,7 +757,16 @@ impl Database {
 
     /// O próximo lote, já lido. `None`: acabou.
     pub fn next_batch(&self, r: &mut Replaying) -> Result<Option<Vec<WindowRow>>> {
+        // Cada volta pede uma exclusão ou quarentena bem entre o sorteio e a leitura.
+        const TRIES: u32 = 16;
+        let mut tries = 0;
         let (batch, contents) = loop {
+            tries += 1;
+            if tries > TRIES {
+                return Err(Error::Busy {
+                    retry_after_ms: 1000,
+                });
+            }
             if r.drawn.is_empty() {
                 if r.left == 0 {
                     return Ok(None);

@@ -567,6 +567,48 @@ fn copia_antiga_so_abre_com_as_chaves_antigas() {
     }
 }
 
+/// O disco falha em cada operação da exclusão, e o banco continua aberto. Pedir de
+/// novo termina: a chave sai do disco sem esperar a próxima abertura.
+#[test]
+fn pedir_de_novo_termina_o_que_o_disco_recusou() {
+    let (mut refused, mut by_repeating) = (0, 0);
+    for fault in [Fault::Full, Fault::Error] {
+        for n in 1.. {
+            let m = Machine::new(81);
+            let db = open(&m, false).unwrap();
+            let s = fill(&db, &m).unwrap();
+            let old = refs(&db, &s, 0);
+            let key = [key_on_disk(&m, s.tracks[0])];
+            let start = m.disk.ops();
+            m.disk.plan(n, fault);
+            let first = erase(&db, &s, 0);
+            let hit = m.disk.ops() - start >= n;
+            m.disk.heal();
+            if first.is_ok() {
+                assert_eq!(on_disk(&m, &key), 0, "{fault:?} na operação {n}");
+                nothing_left(&db, &s, 0, &old).unwrap();
+                if hit {
+                    continue;
+                }
+                // A falha caiu depois do fim: já se passou por todas as operações.
+                assert!(n > 4);
+                break;
+            }
+            refused += 1;
+            if db.read_only().is_some() {
+                // O log não sabe o que ficou no disco. Quem termina é a abertura.
+                continue;
+            }
+            by_repeating += u32::from(on_disk(&m, &key) > 0);
+            erase(&db, &s, 0).unwrap();
+            assert_eq!(on_disk(&m, &key), 0, "{fault:?} na operação {n}");
+            nothing_left(&db, &s, 0, &old).unwrap();
+        }
+    }
+    println!("{refused} recusadas, {by_repeating} terminadas ao repetir");
+    assert!(by_repeating >= 4, "{by_repeating} de {refused}");
+}
+
 /// O que se ouviu do banco antes de ele cair.
 #[derive(Debug, Default)]
 struct Told {

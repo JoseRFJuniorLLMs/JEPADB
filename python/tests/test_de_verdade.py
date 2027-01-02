@@ -169,6 +169,16 @@ def test_busca_traz_o_que_veio_depois(db, cheio):
     assert len(nenhum) == 0 and nenhum.summary.shape == (0, 17, 3)
 
 
+def test_busca_antes_do_vigia_avisa(db):
+    ep = nova_epoca(db, pesos=b"pesos de quem busca cedo")
+    z = passos(9, 5)[0]
+    with db.record(ep, source="camera de quem busca cedo") as t:
+        for x in z:
+            t.append(x)
+    with pytest.warns(UserWarning, match="esperam o vigia"):
+        assert len(db.search(ep, z[0].mean(0))) == 0
+
+
 def test_os_erros_chegam_com_o_codigo(db, cheio):
     ep, acervo = cheio
     primeira = min(acervo)

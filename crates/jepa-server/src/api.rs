@@ -498,6 +498,10 @@ pub struct Replay {
     /// Quanto do viés o peso corrige, de 0 a 1.
     #[serde(default)]
     pub beta: Option<f64>,
+    /// Quantas janelas contam como recentes. Acervo menor que o padrão pede um valor
+    /// daqui: se tudo é recente, a fatia dos recentes não escolhe nada.
+    #[serde(default)]
+    pub recent_windows: Option<u64>,
     #[serde(default)]
     pub signals: Option<Signals>,
     #[serde(default)]
@@ -531,6 +535,7 @@ impl Replay {
         };
         p.omega = self.omega.unwrap_or(p.omega);
         p.beta = self.beta.unwrap_or(p.beta);
+        p.recent_windows = self.recent_windows.unwrap_or(p.recent_windows);
         p.include_imagined = self.include_imagined;
         if self.media_only {
             p.delivery = Delivery::MediaOnly;

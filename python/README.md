@@ -9,6 +9,8 @@ cargo build --release -p jepa-server && export JEPADB_BIN=$PWD/target/release/je
 pip install './python[torch]'          # or ./python, without PyTorch
 ```
 
+New here? The [user guide](../docs/guide.md) goes step by step, and covers running, backing up, erasing and every error.
+
 ## The whole path, in one command
 
 ```bash

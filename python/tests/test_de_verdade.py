@@ -115,17 +115,35 @@ def test_o_que_foi_confirmado_sobrevive_ao_kill_9(tmp_path, pasta):
     assert confirmados == 300
     os.kill(db._server.pid, signal.SIGKILL)
     db._server.wait()
-    # O mesmo processo que grava continua, com outro servidor na mesma pasta.
-    outro = jepadb.connect(tmp_path / "b")
-    assert len(outro.read(t.trajectory, ep)) >= confirmados
-    db.endpoint, db._client = outro.endpoint, None
+    # Quem grava nem precisa saber: o servidor volta, e ele continua.
     for i in range(500, 900):
         t.append(z[i], action=a[i], ts=i)
     t.close()
     assert t.confirmed == 900
-    assert np.array_equal(outro.read(t.trajectory, ep).patches, z)
-    assert outro.verify()["ok"]
-    outro.close()
+    assert np.array_equal(db.read(t.trajectory, ep).patches, z)
+    assert db.verify()["ok"]
+    # No meio do treino também.
+    db.settle()
+    uso = {"window": 4, "batch_size": 8, "batches": 6, "lsn": db.status()["lsn"]}
+    certo = list(db.replay(ep, **uso))
+    lotes = db.replay(ep, **uso)
+    visto = [next(lotes)]
+    os.kill(db._server.pid, signal.SIGKILL)
+    visto += lotes
+    assert [b.index for b in visto] == list(range(6))
+    assert all(np.array_equal(x.patches, y.patches) for x, y in zip(visto, certo))
+    db.close()
+
+
+def test_fechar_uma_trajetoria_curta_nao_espera_prazo(db, cheio):
+    import time
+
+    ep, acervo = cheio
+    z, a = acervo[min(acervo)]
+    inicio = time.perf_counter()
+    for k in range(20):
+        grava(db, ep, f"curta{k}", z[:5], a)
+    assert time.perf_counter() - inicio < 20 * 0.15
 
 
 def test_os_erros_chegam_com_o_codigo(db, cheio):
@@ -165,3 +183,16 @@ def test_torch_com_processos(db, cheio):
     for x, y in zip(um, tres, strict=True):
         assert torch.equal(x.patches, y.patches) and torch.equal(x.actions, y.actions)
         assert x.meta["run"] == y.meta["run"]
+
+
+def test_o_exemplo_roda_inteiro():
+    """Pequeno demais para o preditor aprender: aqui só se cobra o caminho todo."""
+    pytest.importorskip("torch")
+    import subprocess
+    import sys
+
+    exemplo = Path(__file__).resolve().parents[1] / "examples/video_to_training.py"
+    poucos = ["--trajetorias", "15", "--passos-encoder", "60", "--lotes", "6", "--processos", "1"]
+    r = subprocess.run([sys.executable, str(exemplo), *poucos], capture_output=True, text=True, timeout=120)
+    for dito in ("kill -9", "igual bit a bit", "sorteio por prioridade", "Nas transições com toque"):
+        assert dito in r.stdout, r.stdout + r.stderr

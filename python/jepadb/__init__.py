@@ -13,12 +13,12 @@
 A ligação com o PyTorch está em `jepadb.torch`.
 """
 
-from .client import Batch, Bundle, Database, Epoch, Recorder, Steps, connect
+from .client import Batch, Bundle, Database, Epoch, Hits, Recorder, Steps, connect
 from .errors import Busy, JepaError, TableChanged, Unreachable
 from .wire import from_bf16, to_bf16
 
 __all__ = [
-    "Batch", "Bundle", "Busy", "Database", "Epoch", "JepaError", "Recorder", "Steps", "TableChanged",
+    "Batch", "Bundle", "Busy", "Database", "Epoch", "Hits", "JepaError", "Recorder", "Steps", "TableChanged",
     "Unreachable", "connect", "from_bf16", "to_bf16",
 ]
 __version__ = "0.1.0"

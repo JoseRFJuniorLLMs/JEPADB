@@ -146,6 +146,28 @@ def test_fechar_uma_trajetoria_curta_nao_espera_prazo(db, cheio):
     assert time.perf_counter() - inicio < 20 * 0.15
 
 
+def test_busca_traz_o_que_veio_depois(db, cheio):
+    ep, acervo = cheio
+    t = max(acervo)
+    z, a = acervo[t]
+    # O índice guarda um passo a cada tantos.
+    i = 4 * int(db.search(ep, z[0].mean(0)).meta["step_stride"])
+    perto = z[i].astype(np.float32).mean(0)
+    achados = db.search(ep, perto, k=3, horizon=5)
+    assert len(achados) == 3 and achados.complete and achados.patches is None
+    assert (achados.trajectory[0], achados.first_step[0]) == (t, i)
+    assert np.all(np.diff(achados.distance) >= 0) and achados.distance[0] == pytest.approx(0, abs=1e-5)
+    assert achados.steps[0] == 6 and achados.stop[0] == "horizon"
+    assert np.array_equal(achados.actions[0], a[i:i + 6])
+    assert np.array_equal(achados.ts[0], 1000 * np.arange(i, i + 6))
+    outros = db.search(ep, perto, k=3, horizon=5, patches=True, except_trajectories=[t])
+    assert t not in outros.trajectory
+    onde = acervo[int(outros.trajectory[0])][0][int(outros.first_step[0]):][:outros.steps[0]]
+    assert np.array_equal(outros.patches[0, :outros.steps[0]], onde)
+    nenhum = db.search(ep, perto, sources=["não existe"])
+    assert len(nenhum) == 0 and nenhum.summary.shape == (0, 17, 3)
+
+
 def test_os_erros_chegam_com_o_codigo(db, cheio):
     ep, acervo = cheio
     primeira = min(acervo)

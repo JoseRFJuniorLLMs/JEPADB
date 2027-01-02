@@ -232,6 +232,8 @@ A abertura só confere tamanhos e rodapés. O conteúdo é conferido a cada leit
 
 **Liberar espaço.** A compactação copia os blocos vivos para um shard aberto, e um evento troca os endereços. O arquivo antigo só é apagado quando nenhum retrato em uso o cita. Um shard que este processo escreveu espera ainda `storage.gc_grace_s` depois de selado, porque o retrato que o cita pode estar por sair.
 
+`Engine::compact(min_dead)` escolhe os arquivos selados em que ao menos essa parte dos bytes de bloco está morta, por trajetória apagada ou trilha aposentada. Com 0,5, cada byte copiado libera ao menos outro. A cópia é byte a byte, com o BLAKE3 conferido antes: bloco cifrado continua com o mesmo *nonce* e a mesma chave, e bloco ilegível fica onde está, segura o arquivo dele e é relatado. A ordem é a de toda escrita, arquivo primeiro e evento depois, em grupos de até 32 MiB para não segurar quem grava. Uma queda no meio deixa o bloco no endereço antigo. É preciso ter espaço para as cópias antes de liberar o dos arquivos velhos. Hoje ela só roda quando alguém chama.
+
 ## Anotação
 
 Ligada a blocos já confirmados: surpresa, incerteza e ganho de aprendizado por passo (`f32` cada), a máscara usada, e opcionalmente a surpresa por *patch*. Chave: (bloco, `model_bundle_id`, `horizon_k`, política de máscara, revisão). O tensor do resíduo **não** é guardado no MVP: ele se recalcula.

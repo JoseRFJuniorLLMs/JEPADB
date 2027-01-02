@@ -93,7 +93,8 @@ pub struct ReplayPolicy {
 }
 
 impl ReplayPolicy {
-    /// Padrão do JEPADB: 50 % prioridade, 30 % recentes, 20 % âncoras.
+    /// **Experimental**: 50 % prioridade, 30 % recentes, 20 % âncoras. No experimento
+    /// de valor não treinou melhor que [`Self::uniform`].
     pub fn jepadb(window_len: u32, context_len: u32) -> Self {
         Self {
             window_len,
@@ -118,7 +119,7 @@ impl ReplayPolicy {
         }
     }
 
-    /// Toda janela com a mesma chance.
+    /// **O padrão.** Toda janela com a mesma chance.
     pub fn uniform(window_len: u32, context_len: u32) -> Self {
         Self {
             mix: Mix {

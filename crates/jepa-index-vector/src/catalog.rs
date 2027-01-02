@@ -246,15 +246,12 @@ impl Allowed {
         role: Role,
         mut keep: impl FnMut(&SegmentView<'_>) -> bool,
     ) -> Self {
-        Self::new(snapshot, epoch, role, |v| v.is_eligible() && keep(v))
+        Self::diagnostic(snapshot, epoch, role, |v| v.is_eligible() && keep(v))
     }
 
-    /// Tudo, inclusive quarentena e o que ninguém avaliou. Só para diagnóstico.
-    pub fn diagnostic(snapshot: &Snapshot, epoch: EpochId, role: Role) -> Self {
-        Self::new(snapshot, epoch, role, |_| true)
-    }
-
-    fn new(
+    /// Como [`Self::healthy`], e mais quarentena, imaginado e o que ninguém avaliou.
+    /// Só para diagnóstico.
+    pub fn diagnostic(
         snapshot: &Snapshot,
         epoch: EpochId,
         role: Role,

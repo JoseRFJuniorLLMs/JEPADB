@@ -1,0 +1,235 @@
+//! A compactação: libera o espaço do que foi apagado sem mudar o que se lê.
+//! A queda em cada operação dela está em `queda.rs`, junto com o resto da vida do
+//! banco.
+
+mod comum;
+
+use comum::*;
+use jepa_catalog::TrackKey;
+use jepa_engine::{Engine, Options};
+use jepa_testkit::Machine;
+use jepa_types::{BlockRef, Result};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+fn no_disco(m: &Machine) -> u64 {
+    let pasta = Path::new(DIR).join("shards");
+    let todos = m.disk.files();
+    todos
+        .iter()
+        .filter(|(p, _)| p.starts_with(&pasta))
+        .map(|(_, n)| n)
+        .sum()
+}
+
+fn blocos(db: &Engine) -> Vec<BlockRef> {
+    db.snapshot().blocks().map(|b| b.block).collect()
+}
+
+/// Várias trajetórias em claro e cifradas, intercaladas nos mesmos arquivos.
+fn acervo(db: &Engine, nomes: &[&str], rodadas: u32) -> Vec<Trilha> {
+    let t: Vec<Trilha> = nomes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| trilha(db, n, i % 2 == 0).unwrap())
+        .collect();
+    for r in 0..rodadas {
+        for x in &t {
+            grava(db, x, r * 4..r * 4 + 4).unwrap();
+        }
+    }
+    t
+}
+
+#[test]
+fn jepa_0003_r11_compactar_libera_o_espaco_e_nao_muda_o_que_se_le() {
+    let m = Machine::new(1);
+    let db = abre(m.env()).unwrap();
+    let t = acervo(&db, &["a", "b", "c", "d"], 12);
+    db.close().unwrap();
+    let db = abre(m.env()).unwrap();
+    let cheio = no_disco(&m);
+
+    // Sem nada apagado, não há o que fazer.
+    let nada = db.compact(0.2).unwrap();
+    assert_eq!((nada.moved_blocks, nada.shards.len()), (0, 0), "{nada:?}");
+
+    // Três de quatro saem; e alguém continua lendo o retrato de antes.
+    let antes = db.snapshot();
+    let d = t[3];
+    for x in &t[..3] {
+        db.erase(x.t, &quem()).unwrap();
+    }
+    let c = db.compact(0.5).unwrap();
+    assert_eq!(c.moved_blocks, 12, "{c:?}");
+    assert!(c.collected.removed.is_empty() && c.unreadable.is_empty());
+    for b in antes.blocks().filter(|b| b.block.trajectory == d.t) {
+        confere(&db, &b.block).unwrap();
+    }
+    assert!(no_disco(&m) > cheio);
+
+    // Ninguém mais lê: os arquivos antigos saem.
+    drop(antes);
+    let c = db.collect().unwrap();
+    assert!(!c.removed.is_empty() && no_disco(&m) < cheio / 2, "{c:?}");
+    for b in blocos(&db) {
+        confere(&db, &b).unwrap();
+    }
+    sem_problemas(&db).unwrap();
+
+    // Repetir não copia de novo, e reabrir acha tudo no lugar novo.
+    assert_eq!(db.compact(0.5).unwrap().moved_blocks, 0);
+    let depois = blocos(&db);
+    db.close().unwrap();
+    let db = abre(m.env()).unwrap();
+    assert_eq!(blocos(&db), depois);
+    for b in &depois {
+        confere(&db, b).unwrap();
+    }
+    // E quem gravava continua do mesmo passo.
+    grava(&db, &d, 48..52).unwrap();
+}
+
+/// Uma leitura longa: o mesmo retrato, enquanto o banco se compacta cem vezes.
+#[test]
+fn jepa_0001_r3_o_retrato_antigo_le_os_mesmos_bytes_durante_cem_compactacoes() {
+    let m = Machine::new(2);
+    let db = abre(m.env()).unwrap();
+    acervo(&db, &["fica", "fica cifrada"], 6);
+    let cresce = trilha(&db, "cresce", false).unwrap();
+    let antigo = db.snapshot();
+    let meus: Vec<BlockRef> = antigo.blocks().map(|b| b.block).collect();
+    let mut mudados = 0;
+    for vez in 0..100 {
+        // Em cada arquivo, pouco do que fica e muito do que sai.
+        let x = trilha(&db, &format!("passa {vez}"), true).unwrap();
+        for r in 0..3 {
+            grava(&db, &x, r * 4..r * 4 + 4).unwrap();
+        }
+        grava(&db, &cresce, vez * 4..vez * 4 + 4).unwrap();
+        db.erase(x.t, &quem()).unwrap();
+        m.clock.advance_us(11_000_000);
+        mudados += db.compact(0.5).unwrap().moved_blocks;
+        for b in &meus {
+            confere(&db, b).unwrap();
+        }
+    }
+    assert!(mudados >= 40, "só {mudados} blocos mudaram de lugar");
+    drop(antigo);
+    m.clock.advance_us(11_000_000);
+    db.collect().unwrap();
+    // Foram 412 blocos de 4 KiB, e 112 estão vivos.
+    let n = blocos(&db).len() as u64;
+    assert_eq!(n, 112);
+    assert!(no_disco(&m) < 2 * 4096 * n, "{} bytes", no_disco(&m));
+    for b in blocos(&db) {
+        confere(&db, &b).unwrap();
+    }
+    sem_problemas(&db).unwrap();
+}
+
+/// Um bloco estragado não para a compactação nem é copiado adiante.
+#[test]
+fn bloco_ilegivel_fica_onde_esta_e_e_dito() {
+    let m = Machine::new(3);
+    let db = abre(m.env()).unwrap();
+    let t = acervo(&db, &["a", "b"], 8);
+    db.erase(t[0].t, &quem()).unwrap();
+    db.close().unwrap();
+    let db = abre(m.env()).unwrap();
+    let ruim = blocos(&db)[2];
+    let arquivo = Path::new(DIR)
+        .join("shards")
+        .join(format!("{}.jps", ruim.addr.shard));
+    m.disk
+        .flip_bit(&arquivo, ruim.addr.offset + 200, 3)
+        .unwrap();
+    let c = db.compact(0.3).unwrap();
+    assert_eq!(c.unreadable.len(), 1, "{c:?}");
+    assert_eq!(c.unreadable[0].0, ruim);
+    assert!(c.moved_blocks > 0 && !c.collected.removed.contains(&ruim.addr.shard));
+    for b in blocos(&db) {
+        assert_eq!(confere(&db, &b).is_err(), b == ruim);
+    }
+}
+
+/// Gravar, apagar e ler ao mesmo tempo que se compacta.
+#[test]
+fn compactar_nao_atrapalha_quem_grava_apaga_e_le() {
+    let pasta = tempfile::tempdir().unwrap();
+    let opcoes = Options {
+        background: true,
+        ..opcoes()
+    };
+    let db = Engine::open(jepa_types::Env::os(), pasta.path(), opcoes)
+        .unwrap()
+        .0;
+    let fim = AtomicBool::new(false);
+    let mudados = std::thread::scope(|s| {
+        let quem_grava: Vec<_> = (0..3)
+            .map(|n| {
+                let db = &db;
+                s.spawn(move || -> Result<()> {
+                    for v in 0..12 {
+                        let x = trilha(db, &format!("{n}/{v}"), v % 2 == 0)?;
+                        for r in 0..6 {
+                            grava(db, &x, r * 4..r * 4 + 4)?;
+                        }
+                        if v % 3 != 0 {
+                            db.erase(x.t, &quem())?;
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        let quem_le = s.spawn(|| {
+            while !fim.load(Relaxed) {
+                let snap = db.snapshot();
+                for b in snap.blocks() {
+                    let agora = db.snapshot();
+                    // A apagada no meio da leitura responde que foi apagada.
+                    let viva = |t| !agora.trajectory(t).is_some_and(|t| t.erased);
+                    if let Err(e) = confere(&db, &b.block) {
+                        let t = b.block.trajectory;
+                        let depois = db.snapshot();
+                        let apagada = depois.trajectory(t).is_some_and(|t| t.erased);
+                        assert!(apagada || !viva(t), "{e}");
+                    }
+                }
+            }
+        });
+        let mut mudados = 0;
+        while !quem_grava.iter().all(|h| h.is_finished()) {
+            let c = db.compact(0.2).unwrap();
+            assert!(c.unreadable.is_empty(), "{c:?}");
+            mudados += c.moved_blocks;
+        }
+        for h in quem_grava {
+            h.join().unwrap().unwrap();
+        }
+        fim.store(true, Relaxed);
+        quem_le.join().unwrap();
+        mudados
+    });
+    assert!(mudados > 0);
+    db.compact(0.2).unwrap();
+    let vivos = blocos(&db);
+    assert_eq!(vivos.len(), 3 * 4 * 6);
+    for b in &vivos {
+        confere(&db, b).unwrap();
+        assert_eq!(b.first_step % 4, 0);
+    }
+    let s = db.snapshot();
+    assert!(vivos.iter().all(|b| s.track(&TrackKey::of(b)).is_some()));
+    sem_problemas(&db).unwrap();
+}
+
+#[test]
+fn a_parte_morta_tem_de_fazer_sentido() {
+    let m = Machine::new(4);
+    let db = abre(m.env()).unwrap();
+    for ruim in [0.0, -1.0, 1.1, f64::NAN] {
+        assert_eq!(codigo(db.compact(ruim)), "JEPA_E_INVALID");
+    }
+}

@@ -447,6 +447,46 @@ fn apagar_uma_trajetoria() {
     assert!(shards.is_empty(), "{shards:?}");
 }
 
+/// Com o servidor no ar, o espaço da que foi apagada volta sozinho, mesmo quando ela
+/// divide arquivo com outra que fica.
+#[test]
+fn o_espaco_da_apagada_volta_sozinho() {
+    let m = Machine::new(42);
+    let (e, ids) = {
+        let db = open(m.env(), Path::new(DIR)).unwrap();
+        let r = filled(&db);
+        db.close().unwrap();
+        r
+    };
+    let options = jepa_server::db::DbOptions {
+        compact_pause: std::time::Duration::from_millis(5),
+        compact_min_dead: 0.1,
+        ..Default::default()
+    };
+    let engine = jepa_engine::Options::default();
+    let (db, _) = Database::open(m.env(), Path::new(DIR), engine, options).unwrap();
+    let before = db.status()["block_bytes"].as_u64().unwrap();
+    assert!(erase(&db, json!({"trajectory": ids[0]})).unwrap()["clear_bytes_left"] != 0);
+    let since = std::time::Instant::now();
+    let done = loop {
+        let v = db.status();
+        assert_eq!(v["compaction"]["error"], json!(null));
+        if v["compaction"]["moved_bytes"] != 0 && v["compaction"]["freed_bytes"] != 0 {
+            break v;
+        }
+        assert!(since.elapsed().as_secs() < 20, "{v}");
+        m.clock.advance_us(60_000_000);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(done["compaction"]["unreadable"], json!([]));
+    assert!(done["block_bytes"].as_u64().unwrap() < before);
+    for t in &ids[1..] {
+        assert_eq!(read(&db, e, *t).unwrap().len(), STEPS as usize);
+    }
+    assert!(db.verify().unwrap().is_ok());
+    db.close().unwrap();
+}
+
 fn read(db: &Database, epoch: u32, trajectory: u64) -> Result<Vec<jepa_types::StepData>> {
     let r = db.read(&read_order(epoch, trajectory, json!({})))?;
     db.read_part(&r, r.steps.clone())

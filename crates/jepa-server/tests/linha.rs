@@ -174,7 +174,7 @@ fn apaga_uma_trajetoria() {
         (v["trajectories"].as_u64(), v["steps"].as_u64()),
         (Some(0), Some(0))
     );
-    assert_eq!(v["collect"]["error"], Value::Null);
+    assert_eq!(v["compaction"]["error"], Value::Null);
     s.0.kill().unwrap();
     s.0.wait().unwrap();
     assert_eq!(ran(&["verify", d]).0, 0);

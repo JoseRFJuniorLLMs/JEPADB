@@ -125,7 +125,7 @@ pub(crate) struct Db {
     queue: Mutex<Vec<Request>>,
     /// O retrato mais novo, talvez ainda não confirmado. Quem está com isto
     /// escreve no log.
-    newest: Mutex<Arc<Snapshot>>,
+    pub(crate) newest: Mutex<Arc<Snapshot>>,
     /// O retrato que se mostra: sempre já confirmado (JEPA-0008-R7).
     published: RwLock<Arc<Snapshot>>,
     /// Todo retrato que alguém ainda pode estar lendo. A coleta não apaga o que
@@ -319,7 +319,8 @@ impl Engine {
     /// destruída. Repetir termina o que tiver falhado.
     ///
     /// Trajetória em claro (de fonte sem pessoas) não tem chave: os bytes ficam
-    /// no arquivo até a coleta.
+    /// no arquivo até [`Engine::compact`], ou até o arquivo inteiro morrer e a coleta
+    /// passar.
     ///
     /// `actor` é quem mandou apagar, e fica no log com a hora. O nome e o endereço
     /// da mídia da trajetória também ficam lá, em claro: não ponha neles nada que
@@ -353,9 +354,17 @@ impl Engine {
 
     /// Apaga os shards que nenhum retrato cita mais.
     pub fn collect(&self) -> Result<jepa_storage::Collected> {
-        // Com a tranca da escrita não há bloco a caminho, gravado e sem nome.
-        let _w = self.db.writer()?;
-        self.db.storage.collect(|| self.db.cited_shards())
+        self.db.collect()
+    }
+
+    /// Libera o espaço de blocos apagados: copia o que resta de vivo nos arquivos
+    /// em que ao menos `min_dead` dos bytes está morto, e coleta. Com 0,5, cada byte
+    /// copiado libera ao menos outro.
+    ///
+    /// Precisa de espaço para as cópias antes de liberar o dos arquivos antigos.
+    /// Gravação e leitura continuam enquanto isto roda.
+    pub fn compact(&self, min_dead: f64) -> Result<crate::Compacted> {
+        crate::compact::run(&self.db, min_dead)
     }
 
     /// Confere tudo: o log inteiro, o catálogo contra o log, cada bloco e cada
@@ -406,7 +415,7 @@ impl Db {
     }
 
     /// Recusa se a escrita já parou.
-    fn writable(&self) -> Result<()> {
+    pub(crate) fn writable(&self) -> Result<()> {
         match self.broken.get() {
             None => Ok(()),
             Some(why) => Err(Error::ReadOnly(format!("{why}; reabra o banco"))),
@@ -414,12 +423,12 @@ impl Db {
     }
 
     /// Para a escrita. Depois disto não se sabe o que ficou no disco.
-    fn stop_writing(&self, what: &str, e: Error) -> Error {
+    pub(crate) fn stop_writing(&self, what: &str, e: Error) -> Error {
         let _ = self.broken.set(format!("{what}: {e}"));
         e
     }
 
-    fn writer(&self) -> Result<MutexGuard<'_, Option<Writer>>> {
+    pub(crate) fn writer(&self) -> Result<MutexGuard<'_, Option<Writer>>> {
         self.writer.lock().map_err(|_| {
             let e = Error::ReadOnly("um pedido de escrita parou no meio".into());
             self.stop_writing("gravar blocos", e)
@@ -474,7 +483,7 @@ impl Db {
 
     /// Escreve a transação no log, sem esperar o disco. Devolve o retrato que
     /// vale depois dela.
-    fn append(&self, newest: &mut Arc<Snapshot>, d: Draft) -> Result<Arc<Snapshot>> {
+    pub(crate) fn append(&self, newest: &mut Arc<Snapshot>, d: Draft) -> Result<Arc<Snapshot>> {
         if let Some(p) = d.finish()? {
             self.writable()?;
             let lsn = self.log.append(RECORD_KIND, &p.record).map_err(|e| {
@@ -497,7 +506,7 @@ impl Db {
     }
 
     /// Espera o disco confirmar `snap`, e só então o mostra.
-    fn settle(&self, snap: Arc<Snapshot>) -> Result<()> {
+    pub(crate) fn settle(&self, snap: Arc<Snapshot>) -> Result<()> {
         self.log
             .sync(snap.lsn())
             .map_err(|e| self.stop_writing("confirmar no log", e))?;
@@ -699,6 +708,12 @@ impl Db {
         )?;
         same_block(block.header(), b)?;
         rel.map(|i| block.step_data(i, want)).collect()
+    }
+
+    pub(crate) fn collect(&self) -> Result<jepa_storage::Collected> {
+        // Com a tranca da escrita não há bloco a caminho, gravado e sem nome.
+        let _w = self.writer()?;
+        self.storage.collect(|| self.cited_shards())
     }
 
     /// Os shards citados por algum retrato que alguém ainda tem na mão.

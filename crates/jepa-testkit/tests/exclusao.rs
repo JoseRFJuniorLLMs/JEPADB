@@ -460,6 +460,18 @@ fn erased_end_to_end(master: bool) {
         assert_eq!(there, left.contains(b), "{b:?}");
     }
 
+    // A compactação copia os vizinhos e tira o resto: não fica um byte em claro dela,
+    // e as cifradas apagadas não voltam.
+    let moved = db.compact(1e-6).unwrap();
+    assert!(moved.unreadable.is_empty() && (left.is_empty() || moved.moved_blocks > 0));
+    assert_eq!(on_disk(&m, &clear), 0);
+    for i in GONE {
+        nothing_left(&db, &s, i, &old[i]).unwrap();
+    }
+    for i in STAYS {
+        reads(&db, &s, i).unwrap();
+    }
+
     // Reaberto: com o checkpoint, e só com o log.
     Arc::try_unwrap(db).unwrap().close().unwrap();
     for only_log in [false, true] {
@@ -483,7 +495,7 @@ fn erased_end_to_end(master: bool) {
         Arc::try_unwrap(db).unwrap().close().unwrap();
     }
 
-    // Com a última que dividia arquivo com ela, não fica um byte em claro.
+    // Apagadas as outras duas, não fica nenhum byte em claro de nenhuma.
     let db = open(&m, master).unwrap();
     for i in STAYS {
         erase(&db, &s, i).unwrap();
@@ -629,7 +641,7 @@ fn with_crashes(faults: Vec<Fault>, stride: u64) {
         for i in GONE {
             told.erased[i] = erase(&db, &s, i).is_ok();
         }
-        let _ = db.collect();
+        let _ = db.compact(1e-6);
         told
     };
     let check = |m: &Machine, told: &Told| -> Checked {

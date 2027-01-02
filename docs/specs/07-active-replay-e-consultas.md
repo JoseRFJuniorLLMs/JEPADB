@@ -43,7 +43,15 @@ Janela não atravessa buraco de captura nem trecho fora do replay. Atravessa a d
 
 **A transição não é gravada à parte.** O passo `t+1` já traz em `action_in` a ação que saiu de `t`. Um grafo só é preciso para ramos e ligações explícitas, e isso é da fase 6.
 
-## Prioridade
+## O padrão é sortear por igual
+
+**A política padrão é `uniform`: toda janela boa tem a mesma chance.** A prioridade descrita abaixo é **experimental** e fica desligada: só entra quando alguém pede a política `jepadb` pelo nome.
+
+O motivo é o [experimento de valor](../../experimentos/valor/RESULTADO.md) de 01/01/2027. Em dado sintético, com 20 repetições, escolher pela prioridade terminou com o mesmo erro que sortear por igual (+0,0 %, de −0,2 % a +0,3 %), e usar em mais treino a conta de medir o erro rendeu +3,8 %. Ele não condena a ideia: naquele mundo nem quem sabia a resposta ganhou. Falta o teste com dado real.
+
+O que não depende de prioridade vale nas duas: lote que se repete pela semente, quarentena fora, peso e chance de cada janela, e saber quem treinou com o quê.
+
+## Prioridade (experimental)
 
 O treinador manda, por passo: surpresa, incerteza e ganho de aprendizado ([SPEC-003](03-modelo-de-dados-e-formato.md)). O banco só combina:
 
@@ -62,7 +70,7 @@ O **produto**, e não a soma, é o que barra a TV: erro alto com incerteza zero 
 
 **Teto por fonte.** Na parte de prioridade, nenhuma fonte recebe mais que `source_boost` vezes a fatia que teria no sorteio por igual. O que ela perde é repartido entre as outras.
 
-## Mistura
+## Mistura da política `jepadb` (experimental)
 
 | Parte | Inicial | Como escolhe | Para quê |
 |---|---|---|---|
@@ -97,7 +105,7 @@ Medido com dado sintético ([saída](contas/resultado-replay.txt), V1), no pior 
 
 E a TV ruidosa, 1 fonte em 20, com surpresa dez vezes maior (V2): por igual ela leva 5,0 % do lote; só com surpresa, 34,2 %; com o teto por fonte, 20,0 %; com o padrão, 3,2 %.
 
-Isto mostra que **a conta está certa**, não que o treino melhora. Quem responde isso é o experimento de valor ([SPEC-010](10-testes-e-roadmap.md)), e em 01/01/2027, em dado sintético, **ele não mostrou ganho**: a política `jepadb` empatou com a `uniform`, e gastar em mais treino a conta de medir o erro rendeu mais ([resultado](../../experimentos/valor/RESULTADO.md)). O que vale com qualquer política continua: lote que se repete, quarentena fora, e saber quem treinou com o quê. Até o dono decidir, a prioridade não recebe trabalho novo.
+Isto mostra que **a conta está certa**, não que o treino melhora. Quem responde isso é o experimento de valor ([SPEC-010](10-testes-e-roadmap.md)), e até aqui ele não mostrou ganho. Por isso o padrão é sortear por igual.
 
 ## Repetir um lote
 
@@ -132,6 +140,7 @@ Com o *encoder* ainda mudando, latente gravado não serve de alvo ([SPEC-000](00
 | Nome | Inicial | Como ajustar |
 |---|---|---|
 | `replay.window_len`, `replay.context_len` | do cliente | Pela tarefa |
+| `replay.policy` | `uniform` | A `jepadb` é experimental. As linhas abaixo, menos `beta` e `max_weight`, só mudam algo nela |
 | `replay.omega` | 0,6 | Valor do PER na variante proporcional. Experimento de valor |
 | `replay.floor` | 0,01 | Fração do teto. Menor: peso máximo maior quando não há `uniform` |
 | `replay.clip_quantile` | 0,99 | Olhar a cauda dos sinais reais |
@@ -149,7 +158,7 @@ Todos entram na identidade da política (`policy_id`).
 - **JEPA-0007-R3** Toda janela elegível DEVE ter chance maior que zero. Política que não alcança todo o acervo DEVE ser recusada.
 - **JEPA-0007-R4** Com `beta = 1` e sem corte, o peso DEVE tirar todo o viés em relação à distribuição declarada. O lote DEVE dizer quantos pesos foram cortados.
 - **JEPA-0007-R5** A mesma tabela, semente, número e tamanho DEVEM dar o mesmo lote, em qualquer máquina e em qualquer ordem de pedido.
-- **JEPA-0007-R6** A regra padrão NÃO DEVE usar surpresa sozinha. Janela sem sinal DEVE ficar com a prioridade média.
+- **JEPA-0007-R6** Quem não diz a política DEVE receber a `uniform`. A política `jepadb` NÃO DEVE usar surpresa sozinha. Janela sem sinal DEVE ficar com a prioridade média.
 - **JEPA-0007-R7** Uma tabela DEVE usar sinais de uma só chave (`bundle`, horizonte, política de máscara), e a chave DEVE fazer parte da identidade dela.
 - **JEPA-0007-R8** Na parte de prioridade, nenhuma fonte DEVE receber mais que `source_boost` vezes a sua fatia uniforme.
 - **JEPA-0007-R9** Trecho em quarentena ou `unknown` NÃO DEVE entrar. Trajetória imaginada só entra a pedido.

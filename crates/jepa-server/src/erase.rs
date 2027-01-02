@@ -51,8 +51,11 @@ impl Database {
             lock(&self.writers).remove(&t);
             erased.push(t.0);
         }
-        // A exclusão já está feita. Se a coleta falhar, a resposta diz quantos bytes
-        // ficaram, e o erro aparece na situação.
+        // A exclusão já está feita, e nenhuma busca devolve o que saiu. Aqui os vetores
+        // saem também da memória; se falhar, saem na próxima busca.
+        let _ = self.refresh_index();
+        // Se a coleta falhar, a resposta diz quantos bytes ficaram, e o erro aparece na
+        // situação.
         let freed = self.collector.collect(self.engine()).unwrap_or_default();
         let s = self.engine().snapshot();
         let still = clear.iter().filter(|a| !freed.removed.contains(&a.shard));
@@ -115,8 +118,9 @@ fn imagined_from(s: &Snapshot, from: TrajectoryId) -> BTreeSet<TrajectoryId> {
     all
 }
 
-/// Apaga de tempos em tempos os arquivos que ninguém cita. Logo depois de uma
-/// exclusão alguns ainda não podem ir: estão abertos para gravar, ou alguém os lê.
+/// Devolve ao disco, de tempos em tempos, o espaço do que foi apagado. Logo depois
+/// de uma exclusão nem tudo pode ir: há arquivo aberto para gravar, arquivo que
+/// alguém ainda lê, e arquivo com blocos de outras trajetórias, que se copiam antes.
 #[derive(Debug)]
 pub(crate) struct Collector {
     state: Arc<Mutex<Collected>>,
@@ -126,13 +130,23 @@ pub(crate) struct Collector {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Collected {
     pub freed_bytes: u64,
+    /// Copiados de arquivos quase mortos, para poder apagá-los.
+    pub moved_bytes: u64,
+    /// Blocos que a cópia não conseguiu ler, na última passada: dado confirmado que
+    /// se perdeu.
+    pub unreadable: Vec<String>,
     /// Da última tentativa.
     pub error: Option<Error>,
 }
 
 impl Collector {
-    /// Sem `pause`, só recolhe quando alguém apaga.
-    pub fn start(engine: &Arc<Engine>, pause: Option<Duration>) -> std::io::Result<Self> {
+    /// Copia o que há de vivo nos arquivos com ao menos `min_dead` de bytes mortos, a
+    /// cada `pause`. Sem ela, só recolhe quando alguém apaga, e não copia nada.
+    pub fn start(
+        engine: &Arc<Engine>,
+        pause: Option<Duration>,
+        min_dead: f64,
+    ) -> std::io::Result<Self> {
         let state = Arc::<Mutex<Collected>>::default();
         let worker = match pause {
             None => None,
@@ -143,7 +157,7 @@ impl Collector {
                     .name("jepa-collect".into())
                     .spawn(move || {
                         while stopped.recv_timeout(pause) == Err(RecvTimeoutError::Timeout) {
-                            let _ = collect(&engine, &state);
+                            compact(&engine, &state, min_dead);
                         }
                     })?;
                 Some((stop, thread))
@@ -176,6 +190,20 @@ impl Collector {
 impl Drop for Collector {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+fn compact(engine: &Engine, state: &Mutex<Collected>, min_dead: f64) {
+    let r = engine.compact(min_dead);
+    let mut st = lock(state);
+    st.error = r.as_ref().err().cloned();
+    if let Ok(c) = r {
+        st.freed_bytes += c.collected.freed_bytes;
+        st.moved_bytes += c.moved_bytes;
+        let lost = c.unreadable.iter();
+        st.unreadable = lost
+            .map(|(b, e)| format!("trajetória {}, passos {:?}: {e}", b.trajectory, b.steps()))
+            .collect();
     }
 }
 

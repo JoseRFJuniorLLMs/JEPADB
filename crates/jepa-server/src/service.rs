@@ -5,6 +5,7 @@ use crate::api::{self, parse};
 use crate::arrow::{batch_to_steps, list_len, step_schema_with, steps_to_batch, Shape};
 use crate::auth::Auth;
 use crate::db::{Database, Reading, Replaying};
+use crate::search::{Found, Search};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, UInt32Type, UInt64Type};
 use arrow_array::{Array, RecordBatch};
@@ -392,20 +393,37 @@ impl JepaFlight {
         })
     }
 
+    /// Quantas linhas deste tamanho cabem em uma mensagem.
+    fn rows_per_message(&self, row: usize) -> Result<usize, Status> {
+        let max = self.options.max_message_bytes;
+        if row > max {
+            let e = Error::too_large("bytes em uma sequência de passos", row as u64, max as u64);
+            return Err(status(&e));
+        }
+        Ok(max / row)
+    }
+
+    fn send_found(
+        &self,
+        permit: OwnedSemaphorePermit,
+        mut r: Found,
+    ) -> Result<BoxStream<'static, Result<FlightData, Status>>, Status> {
+        let per_message = self.rows_per_message(r.schema.row_bytes())?;
+        let schema = r.schema.schema().clone();
+        Ok(self.send(permit, schema, move |db| {
+            let Some(rows) = db.next_found(&mut r, per_message)? else {
+                return Ok(None);
+            };
+            Ok(Some(vec![r.schema.batch(&rows)?]))
+        }))
+    }
+
     fn send_windows(
         &self,
         permit: OwnedSemaphorePermit,
         mut r: Replaying,
     ) -> Result<BoxStream<'static, Result<FlightData, Status>>, Status> {
-        let row = r.schema.row_bytes();
-        if row > self.options.max_message_bytes {
-            return Err(status(&Error::too_large(
-                "bytes em uma janela",
-                row as u64,
-                self.options.max_message_bytes as u64,
-            )));
-        }
-        let per_message = self.options.max_message_bytes / row;
+        let per_message = self.rows_per_message(r.schema.row_bytes())?;
         let schema = r.schema.schema().clone();
         Ok(self.send(permit, schema, move |db| {
             let Some(rows) = db.next_batch(&mut r)? else {
@@ -558,9 +576,14 @@ impl FlightService for JepaFlight {
                 let r = self.run(move |db| db.replay(&o)).await?;
                 self.send_windows(permit, r)?
             }
+            "search" => {
+                let o: Search = parse(&body).map_err(|e| status(&e))?;
+                let r = self.run(move |db| db.search(&o)).await?;
+                self.send_found(permit, r)?
+            }
             other => {
                 return Err(status(&Error::Unsupported(format!(
-                    "leitura {other}; as que existem são read, replay"
+                    "leitura {other}; as que existem são read, replay, search"
                 ))))
             }
         };

@@ -208,3 +208,70 @@ fn jepa_0008_r8_exclusao_interrompida_termina_ao_reabrir() {
     }
     assert!(no_meio > 0, "nenhuma queda caiu entre o evento e a chave");
 }
+
+/// O processo morre com algo gravado e ainda não garantido; quem reabre mostra o que
+/// achou; e só então falta a energia. O que foi mostrado tem de continuar lá.
+#[test]
+fn jepa_0008_r7_o_que_a_abertura_mostra_nao_some_depois() {
+    let mut a_mais = 0;
+    for op in 1..60 {
+        let m = Machine::new(op);
+        let db = abre(m.env()).unwrap();
+        let x = trilha(&db, "a", false).unwrap();
+        m.disk.plan(op, Fault::Crash);
+        let certos = (0..4)
+            .take_while(|k| grava(&db, &x, k * 4..k * 4 + 4).is_ok())
+            .count();
+        drop(db);
+        m.disk.power_off();
+        m.disk.reboot(Crash::Process);
+        m.disk.heal();
+
+        let db = abre(m.env()).unwrap();
+        let mostrou = db.snapshot();
+        let blocos: Vec<_> = mostrou.blocks().map(|b| b.block).collect();
+        assert!(blocos.len() >= certos, "operação {op}");
+        // Mostrou um bloco cuja resposta nunca saiu: é o caso que interessa.
+        a_mais += blocos.len() - certos;
+        drop((mostrou, db));
+        m.disk.power_off();
+        m.disk.reboot(Crash::Power);
+
+        let db = abre(m.env()).unwrap();
+        let depois = db.snapshot();
+        for b in &blocos {
+            let achado = depois.block_at(jepa_catalog::TrackKey::of(b), b.first_step);
+            assert_eq!(achado.map(|e| e.block), Some(*b), "operação {op}");
+            confere(&db, b).unwrap();
+        }
+    }
+    assert!(a_mais > 0, "nenhuma queda deixou registro sem resposta");
+}
+
+/// O banco nasce numa pasta funda que ainda não existia, confirma, e falta energia
+/// na mesma hora: nenhum nome, de pasta ou de arquivo, pode ter ficado só na memória.
+#[test]
+fn jepa_0008_r10_os_nomes_novos_sobrevivem_a_falta_de_energia() {
+    let funda = Path::new("/dados/do/robô/que/ninguém/criou/banco");
+    for semente in 0..20 {
+        let m = Machine::new(semente);
+        let db = Engine::open(m.env(), funda, opcoes()).unwrap().0;
+        let x = trilha(&db, "a", false).unwrap();
+        // Passa por shard, segmento e checkpoint novos, todos com nome novo.
+        let feitos: Vec<_> = (0..6)
+            .map(|k| grava(&db, &x, k * 4..k * 4 + 4).unwrap())
+            .collect();
+        m.disk.power_off();
+        drop(db);
+        m.disk.reboot(Crash::Power);
+        let (db, r) = Engine::open(m.env(), funda, opcoes()).unwrap();
+        assert!(
+            !r.created,
+            "semente {semente}: o banco sumiu, e nasceu outro"
+        );
+        for c in &feitos {
+            confere(&db, &c.block).unwrap();
+        }
+        sem_problemas(&db).unwrap();
+    }
+}

@@ -65,11 +65,16 @@ db.report(batch, surprise=error, uncertainty=spread)      # one per window, or o
 data.refresh(policy="jepadb")
 ```
 
-## Read
+## Read and search
 
 ```python
 steps = db.read(t.trajectory, ep, 100, 200)   # steps.patches, steps.actions, steps.ts, ...
+
+hits = db.search(ep, scene, k=5, horizon=16)  # the most similar states, and what came after each one
+hits.distance, hits.summary, hits.actions, hits.steps
 ```
+
+`scene` is one summary vector from the same encoder. By default the search brings summaries and actions; `patches=True` brings the whole grid, and costs more.
 
 ## Tests
 

@@ -540,11 +540,6 @@ impl Database {
     /// Os passos de um pedaço da leitura, já conferidos contra a precisão pedida.
     pub fn read_part(&self, r: &Reading, part: Range<u32>) -> Result<Vec<StepData>> {
         let steps = self.steps(&r.snapshot, r.key, part, r.want)?;
-        // Apagada no meio da leitura: o retrato do começo ainda a teria, se em claro.
-        self.engine
-            .snapshot()
-            .trajectory_or(r.key.trajectory)
-            .map(drop)?;
         for s in &steps {
             r.precision.check(s.step_index, s.err_rel_max)?;
         }

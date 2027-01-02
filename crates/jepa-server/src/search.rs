@@ -369,9 +369,6 @@ impl Database {
         let read = f
             .allowed
             .follow(&f.snapshot, self.engine(), hit.at, f.horizon, f.want);
-        // Apagada depois da busca: o retrato de então ainda teria os passos em claro.
-        let now = self.engine().snapshot();
-        let read = now.trajectory_or(hit.at.trajectory).and(read);
         let (steps, stop) = match read {
             Ok(c) => (
                 c.steps,
@@ -381,8 +378,8 @@ impl Database {
                     Stop::Gap => "gap",
                 },
             ),
-            // Um bloco ruim ou apagado não leva os outros achados junto, e não some
-            // calado.
+            // Um bloco ruim, ou apagado depois da busca, não leva os outros achados
+            // junto, e não some calado.
             Err(_) => (Vec::new(), "unreadable"),
         };
         for s in &steps {

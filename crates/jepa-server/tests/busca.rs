@@ -6,10 +6,11 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, Float64Type, UInt32Type, UInt64Type};
 use arrow_array::{Array, RecordBatch};
 use comum::*;
+use jepa_catalog::{Event, TrackKey};
 use jepa_server::db::Database;
 use jepa_server::search::{FoundRow, Search};
 use jepa_testkit::{Machine, ACTION_DIM};
-use jepa_types::{Dtype, Env, Result, StepData};
+use jepa_types::{Dtype, Env, EpochId, Result, Role, StepData, TrajectoryId};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -396,6 +397,27 @@ fn jepa_0009_r14_cada_papel_tem_os_seus_pesos() {
         let e = run(&db, &ask(other)).unwrap_err();
         assert!(matches!(e, jepa_types::Error::SpaceMismatch(_)), "{e}");
     }
+
+    // Outra época cobre os mesmos passos, o contexto se aposenta, e os vetores dele
+    // não ficam na memória.
+    let new = epoch(&db, "c", "f32").unwrap();
+    append(&db, new, t, &inputs(&world(1), 0, Dtype::F32)).unwrap();
+    let track = TrackKey {
+        epoch: EpochId(e),
+        role: Role::Context,
+        trajectory: TrajectoryId(t.0),
+    };
+    let covered_by = (EpochId(new), Role::Shared);
+    db.engine()
+        .update(|d| d.push(Event::TrackRetired { track, covered_by }))
+        .unwrap();
+    let vectors = || db.status()["search"]["vectors"].clone();
+    assert_eq!(vectors(), 40);
+    db.refresh_index().unwrap();
+    // Saem os 20 do contexto, e entram os 20 da época nova.
+    assert_eq!(vectors(), 40);
+    let bytes = db.status()["search"]["vector_bytes"].as_u64().unwrap();
+    assert_eq!(bytes, 40 * 4 * DIM as u64);
 }
 
 /// Apagar vale também para o que já tinha começado, e solta a memória do índice.

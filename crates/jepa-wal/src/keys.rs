@@ -102,15 +102,22 @@ impl BlockCipher for TrajectoryCipher {
     fn overhead(&self) -> usize {
         TAG
     }
-    fn seal(&self, nonce: &[u8; 12], aad: &[u8], body: &mut Vec<u8>) -> Result<()> {
-        self.0
-            .encrypt_in_place(&(*nonce).into(), aad, body)
-            .map_err(|_| Error::Invalid("bloco grande demais para cifrar".into()))
+    fn seal(&self, nonce: &[u8; 12], aad: &[u8], part: &mut [u8]) -> Result<()> {
+        let erro = || Error::Invalid("parte de bloco impossível de cifrar".into());
+        let (texto, lugar) = part.split_last_chunk_mut::<TAG>().ok_or_else(erro)?;
+        let etiqueta = self
+            .0
+            .encrypt_inout_detached(&(*nonce).into(), aad, texto.into())
+            .map_err(|_| erro())?;
+        lugar.copy_from_slice(&etiqueta);
+        Ok(())
     }
-    fn open(&self, nonce: &[u8; 12], aad: &[u8], body: &mut Vec<u8>) -> Result<()> {
+    fn open(&self, nonce: &[u8; 12], aad: &[u8], part: &mut [u8]) -> Result<()> {
+        let erro = || Error::Corrupt("a parte cifrada não confere".into());
+        let (texto, etiqueta) = part.split_last_chunk_mut::<TAG>().ok_or_else(erro)?;
         self.0
-            .decrypt_in_place(&(*nonce).into(), aad, body)
-            .map_err(|_| Error::Corrupt("o bloco cifrado não confere".into()))
+            .decrypt_inout_detached(&(*nonce).into(), aad, texto.into(), &(*etiqueta).into())
+            .map_err(|_| erro())
     }
 }
 
@@ -510,6 +517,7 @@ mod tests {
     }
     fn selar(k: &KeyStore, t: u64) -> Vec<u8> {
         let mut v = format!("trajetoria {t}").into_bytes();
+        v.resize(v.len() + TAG, 0);
         let c = k.cipher(TrajectoryId(t)).unwrap();
         c.seal(&[1; 12], b"cabecalho", &mut v).unwrap();
         v
@@ -518,7 +526,33 @@ mod tests {
         let mut v = v.to_vec();
         k.cipher(TrajectoryId(t))?
             .open(&[1; 12], b"cabecalho", &mut v)?;
+        v.truncate(v.len() - TAG);
         Ok(v)
+    }
+
+    /// Um bit na parte, na etiqueta, no que vai junto ou no *nonce*: não abre, e
+    /// não entrega nada decifrado.
+    #[test]
+    fn a_cifra_recusa_tudo_o_que_mudou() {
+        let d = tempfile::tempdir().unwrap();
+        let (k, _) = open(d.path(), None).unwrap();
+        k.create(&ids(1..2)).unwrap();
+        let (c, certo) = (k.cipher(TrajectoryId(1)).unwrap(), selar(&k, 1));
+        for bit in 0..certo.len() * 8 {
+            let mut v = certo.clone();
+            v[bit / 8] ^= 1 << (bit % 8);
+            let estragado = v.clone();
+            let e = c.open(&[1; 12], b"cabecalho", &mut v).unwrap_err();
+            assert_eq!(e.code(), "JEPA_E_CORRUPT");
+            assert_eq!(v, estragado);
+        }
+        let mut nonce = [1; 12];
+        nonce[11] = 0;
+        assert!(c.open(&nonce, b"cabecalho", &mut certo.clone()).is_err());
+        assert!(c.open(&[1; 12], b"cabecalh0", &mut certo.clone()).is_err());
+        // Menor que a etiqueta.
+        assert!(c.open(&[1; 12], b"", &mut [0; 15]).is_err());
+        assert!(c.seal(&[1; 12], b"", &mut [0; 15]).is_err());
     }
 
     #[test]

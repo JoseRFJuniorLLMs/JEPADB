@@ -1,0 +1,26 @@
+Ler um bloco cifrado antes e depois de cifrá-lo em partes (SPEC-003, "Cifra").
+
+Antes:    o corpo todo com uma etiqueta só (commit 39668db)
+Depois:   uma parte para o começo do bloco, e uma por passo
+Comando:  cargo run --release -p jepa-index-vector --example medir_motor
+Quando:   2027-01-01
+Máquina:  virtual, 4 núcleos Intel Xeon a 2,1 GHz, 15 GB, ext4 em disco virtual.
+          Não é a de resultado-busca.txt: compare só dentro desta tabela.
+Banco:    120 blocos de 16 passos, 256 patches, d = 1.024, 1 GB, pelo motor inteiro
+
+Mediana de 30 leituras, e a mediana de três execuções, antes e depois alternados.
+Cache do sistema solto antes de cada linha. Entre parênteses, as três execuções.
+
+Cifrado                                        antes, ms              depois, ms
+refazer o índice, por bloco          5,98 (5,75 5,98 6,02)   0,09 (0,09 0,09 0,07)
+16 passos, só resumo e ação         26,02 (25,5 26,9 26,0)   0,23 (0,23 0,26 0,20)
+16 passos, com os patches           30,99 (31,0 31,5 30,3)  17,29 (17,7 16,9 17,3)
+o passo seguinte, com os patches    14,61 (15,0 14,2 14,6)   2,98 (2,98 3,19 2,74)
+
+Em claro, para comparar: não mudou
+refazer o índice, por bloco          0,10 (0,12 0,09 0,10)   0,09 (0,18 0,08 0,09)
+16 passos, só resumo e ação          0,20 (0,20 0,20 0,17)   0,20 (0,31 0,15 0,20)
+16 passos, com os patches            9,86 (10,2 9,86 9,57)   9,35 (10,2 9,35 8,67)
+o passo seguinte, com os patches     1,69 (2,00 1,63 1,69)   1,75 (2,03 1,75 1,66)
+
+Espaço: o bloco cifrado de 8,4 MB fica 1.088 bytes maior que em claro, 0,013 %.

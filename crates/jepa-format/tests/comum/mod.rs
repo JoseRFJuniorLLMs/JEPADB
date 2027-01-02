@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use jepa_format::{BlockBuilder, BlockSpec, EncodedBlock};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce, Tag};
+use jepa_format::{Block, BlockBuilder, BlockHead, BlockSpec, EncodedBlock};
 use jepa_types::io::Entropy;
 use jepa_types::{
     BlockCipher, BlockId, BundleId, Dtype, EpochId, Error, NonFinite, Result, Role, StepInput,
@@ -17,14 +17,23 @@ impl BlockCipher for Cifra {
     fn overhead(&self) -> usize {
         16
     }
-    fn seal(&self, nonce: &[u8; 12], aad: &[u8], body: &mut Vec<u8>) -> Result<()> {
-        ChaCha20Poly1305::new(&Key::from(self.0))
-            .encrypt_in_place(&Nonce::from(*nonce), aad, body)
-            .map_err(|_| Error::Invalid("cifra".into()))
+    fn seal(&self, nonce: &[u8; 12], aad: &[u8], part: &mut [u8]) -> Result<()> {
+        let (texto, lugar) = part.split_last_chunk_mut::<16>().unwrap();
+        let etiqueta = ChaCha20Poly1305::new(&Key::from(self.0))
+            .encrypt_inout_detached(&Nonce::from(*nonce), aad, texto.into())
+            .map_err(|_| Error::Invalid("cifra".into()))?;
+        lugar.copy_from_slice(&etiqueta);
+        Ok(())
     }
-    fn open(&self, nonce: &[u8; 12], aad: &[u8], body: &mut Vec<u8>) -> Result<()> {
+    fn open(&self, nonce: &[u8; 12], aad: &[u8], part: &mut [u8]) -> Result<()> {
+        let (texto, etiqueta) = part.split_last_chunk_mut::<16>().unwrap();
         ChaCha20Poly1305::new(&Key::from(self.0))
-            .decrypt_in_place(&Nonce::from(*nonce), aad, body)
+            .decrypt_inout_detached(
+                &Nonce::from(*nonce),
+                aad,
+                texto.into(),
+                &Tag::from(*etiqueta),
+            )
             .map_err(|_| Error::Corrupt("não abre com esta chave".into()))
     }
 }
@@ -117,6 +126,28 @@ pub fn bloco(s: BlockSpec, passos: &[StepInput]) -> EncodedBlock {
         b.push(p).unwrap();
     }
     b.finish().unwrap()
+}
+
+pub fn bloco_cifrado(s: BlockSpec, passos: &[StepInput], chave: &Cifra, nonce: u8) -> EncodedBlock {
+    let mut b = BlockBuilder::new(s).unwrap();
+    for p in passos {
+        b.push(p).unwrap();
+    }
+    b.finish_sealed(chave, &Fixo(nonce)).unwrap()
+}
+
+/// Lê só os passos `steps`, como quem lê do arquivo: a cabeça, e depois a faixa
+/// deles.
+pub fn por_trecho(
+    bytes: &[u8],
+    steps: std::ops::Range<usize>,
+    chave: Option<&Cifra>,
+) -> Result<Block> {
+    let chave = chave.map(|c| c as &dyn BlockCipher);
+    let head = BlockHead::open(bytes.to_vec(), chave)?;
+    let faixa = head.payload_range(steps.clone())?;
+    let lidos = bytes[faixa.start as usize..faixa.end as usize].to_vec();
+    head.load(steps, lidos, chave)
 }
 
 /// Um bloco pequeno com um pouco de tudo: ausentes, buraco, ação, estado do

@@ -8,7 +8,7 @@ use comum::*;
 use jepa_storage::{BlockRef, Storage};
 use jepa_testkit::{Crash, Machine, Rng};
 use jepa_types::io::OpenMode;
-use jepa_types::{ShardId, Want};
+use jepa_types::{BlockCipher, ShardId, Want};
 use std::path::{Path, PathBuf};
 
 fn caminho(s: ShardId) -> PathBuf {
@@ -48,10 +48,11 @@ fn le_tudo(s: &Storage, log: &[BlockRef]) -> Vec<BlockRef> {
                 false
             }
         };
-        let certo = jepa_format::Block::open(quero.bytes().to_vec(), None).unwrap();
+        let cifra = Some(chave(r.trajectory) as &dyn BlockCipher);
+        let certo = jepa_format::Block::open(quero.bytes().to_vec(), cifra).unwrap();
         for i in 0..r.step_count as usize {
             let t = s
-                .read_steps(&r.addr, i..i + 1, Want::ALL, None)
+                .read_steps(&r.addr, i..i + 1, Want::ALL, cifra)
                 .and_then(|b| b.step_data(i, Want::ALL));
             match t {
                 Ok(d) => assert_eq!(d, certo.step_data(i, Want::ALL).unwrap()),

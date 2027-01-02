@@ -96,10 +96,10 @@ Passos seguidos de uma trajetória, em little-endian. Os campos são lidos e esc
 | 44 | `u16` | action_dim | 0 se não há |
 | 46 | `u16` | proprio_dim | estado do corpo do robô; 0 se não há |
 | 48 | `[u8;16]` | block_id | ULID |
-| 64 | `u64` | body_len | como está no arquivo, com a etiqueta da cifra. Bloco inteiro: até 1 GiB |
+| 64 | `u64` | body_len | como está no arquivo, com as etiquetas da cifra. Bloco inteiro: até 1 GiB |
 | 72 | `i64` | min_ts_capture_us | |
 | 80 | `i64` | max_ts_capture_us | |
-| 88 | `[u8;12]` | nonce | zeros se em claro |
+| 88 | `[u8;12]` | nonce | sorteado por bloco; zeros se em claro |
 | 100 | `u16` | scene_count | vetores de resumo por passo, ao menos 1; o primeiro é o da cena |
 | 102 | `u16` | grid_rows | linhas da grade; as colunas são `num_patches / grid_rows` |
 | 104 | `u32` | meta_crc32c | da parte fixa do corpo; zero se cifrado |
@@ -116,7 +116,7 @@ Passos seguidos de uma trajetória, em little-endian. Os campos são lidos e esc
 4. `proprio`: `step_count × proprio_dim` em `f32`;
 5. payload de cada passo.
 
-Os itens 1 a 4, com o enchimento até o primeiro payload, são a **parte fixa**: o que `meta_crc32c` cobre, e o que se lê para saber onde está cada passo. Todo enchimento é zero. O corpo acaba no último byte do último payload, sem enchimento.
+Os itens 1 a 4, com o enchimento até o primeiro payload, são a **parte fixa**: o que `meta_crc32c` cobre, e o que se lê para saber onde está cada passo. Todo enchimento é zero. Em claro, o corpo acaba no último byte do último payload, sem enchimento; cifrado, na etiqueta da última parte ([Cifra](#cifra)).
 
 **Entrada da tabela de passos, 64 bytes** (o antigo `LatentStepHeader`):
 
@@ -163,7 +163,24 @@ Sem nenhum *patch* `01`, o payload acaba no item 4. Um passo inteiro (`num_patch
 
 *Patches* vão em **ordem de Morton** na grade: os bits de `x` e `y` intercalados, com `x` nos bits pares; em grade que não é potência de dois, ordena-se pelo código e numera-se em sequência. O vetor do *patch* de posição `j` com nível `L` é o de número "quantos `L` há antes de `j`", que se conta direto no mapa de bits.
 
-**Cifra.** Com `flags` bit 0, o corpo inteiro é ChaCha20-Poly1305 com a chave da trajetória, e os bytes 0 a 123 do cabeçalho autenticados junto. Ver um passo exige abrir o bloco todo. `meta_crc32c` fica zero: a etiqueta da cifra já cobre o corpo, e a soma em claro revelaria algo dele.
+### Cifra
+
+Com `flags` bit 0, o corpo é cifrado **em partes**, com ChaCha20-Poly1305 e a chave da trajetória:
+
+| Parte | O que tem |
+|---|---|
+| 0 | a parte fixa: tabela de passos, resumos, ações e `proprio` |
+| `i + 1` | o *payload* do passo de posição `i` |
+
+Exemplo: em um bloco de 16 passos e 8,4 MB, quem quer o resumo lê e abre 34 kB, e quem quer o passo 5 abre isso e mais 512 KiB. Com uma etiqueta só para o corpo, os dois abriam os 8,4 MB. [Medido](contas/resultado-cifra.txt) no banco inteiro, antes e depois: 26 ms contra 0,23 ms para resumo e ação de 16 passos, e 15 ms contra 3 ms para um passo com os *patches*.
+
+**No arquivo**, a parte começa em múltiplo de 64, vai até 16 bytes antes da parte seguinte, e acaba nesses 16 bytes, que são a etiqueta. O enchimento de zeros fica antes da etiqueta, e cifrado: no corpo não há byte sem conferência. A parte fixa acaba então em `align64(fim do proprio + 16)`, e cada *payload* ocupa `align64(payload_len + 16)`, também o último. `payload_len` continua sem contar o enchimento nem a etiqueta. Em claro nada muda.
+
+**O autenticado junto com cada parte** são 128 bytes: os bytes 0 a 123 do cabeçalho, e o número da parte em `u32`. O cabeçalho tem o `block_id`, a trajetória, o sorteio do *nonce* e o tamanho. Uma parte não abre no lugar de outra, nem do mesmo bloco, nem de outro com a mesma chave.
+
+**O *nonce* de cada parte** é o do cabeçalho, com o número da parte em `u16` e XOR nos dois últimos bytes. É o que o [TLS 1.3](../REFERENCIAS.md#nonce-por-registro) faz com o número do registro. Dentro de um bloco nunca se repete. Entre blocos da mesma chave, a chance de repetir **uma vez**, em uma trajetória cheia (2³² passos em uma época e papel), é perto de 2⁻³⁶ com blocos de 16 passos, e 2⁻³² no pior caso, que são blocos de um passo só.
+
+`meta_crc32c` fica zero: a etiqueta já cobre a parte fixa, e a soma em claro revelaria algo dela. O que o cabeçalho diz fica à vista: trajetória, época, tempos, tamanho. Destruir a chave continua apagando tudo.
 
 ## Shard (formato 1)
 
@@ -228,7 +245,7 @@ Exemplo: o shard tem 120.000 bytes, e o último bloco que o log nomeia acaba no 
 
 A abertura só confere tamanhos e rodapés. O conteúdo é conferido a cada leitura, e todo de uma vez no `verify`.
 
-**Ler.** Por `pread`, e não por `mmap`. Um trecho de passos lê o começo do bloco e só os *payloads* pedidos. Um bloco cifrado é lido inteiro: a etiqueta do Poly1305 só vale para ele todo. Bloco íntegro no endereço de outro também é erro.
+**Ler.** Por `pread`, e não por `mmap`. Um trecho de passos lê o começo do bloco e só os *payloads* pedidos. Em bloco cifrado é igual: cada parte se abre sozinha. Bloco íntegro no endereço de outro também é erro.
 
 **Liberar espaço.** A compactação copia os blocos vivos para um shard aberto, e um evento troca os endereços. O arquivo antigo só é apagado quando nenhum retrato em uso o cita. Um shard que este processo escreveu espera ainda `storage.gc_grace_s` depois de selado, porque o retrato que o cita pode estar por sair.
 
@@ -251,6 +268,7 @@ Ligada a blocos já confirmados: surpresa, incerteza e ganho de aprendizado por 
 - **JEPA-0003-R9** Vetor de resumo DEVE ser a média dos *patches* presentes, salvo se a fonte enviar o seu e disser qual método usou. A média se soma em binary64, em ordem do bloco, sobre os vetores **como gravados**: quem tem o bloco refaz a conta e chega aos mesmos bits.
 - **JEPA-0003-R10** Ler um trecho DEVE ler do disco só o começo do bloco e os *payloads* dos passos pedidos, e DEVE conferir cada parte lida.
 - **JEPA-0003-R11** A coleta NÃO DEVE apagar shard citado por um retrato em uso, nem shard que ainda recebe blocos.
+- **JEPA-0003-R12** Uma parte cifrada NÃO DEVE abrir no lugar de outra, do mesmo bloco ou de outro com a mesma chave. Dentro de um bloco, nenhum *nonce* PODE se repetir.
 
 ## Invariantes
 
@@ -290,10 +308,11 @@ Medido uma vez, em uma máquina virtual de 4 núcleos: 722 MB/s gravando com um 
 - Ida e volta com propriedades aleatórias em todas as combinações de `dtype`, codec, grade e dimensão (cobre JEPA-0003-R1, JEPA-0003-R4 e JEPA-0003-R9).
 - *Fuzzing* de cabeçalho, tabela e rodapé por 24 horas, sem pânico nem alocação acima do tamanho do arquivo (cobre JEPA-0003-R2 e JEPA-0003-R3).
 - Trocar qualquer bit de um bloco é detectado (cobre JEPA-0003-R5).
-- Um bloco de exemplo, guardado no repositório, é lido igual por Rust e por um leitor Python independente (cobre JEPA-0003-R1 e JEPA-0003-R6).
+- Um bloco de exemplo de cada tipo e um cifrado, guardados no repositório, são lidos igual por Rust e por um leitor Python independente (cobre JEPA-0003-R1 e JEPA-0003-R6).
 - NaN na entrada e trajetória imaginada seguem a regra (cobre JEPA-0003-R7 e JEPA-0003-R8).
 - Todo trecho de todo bloco é igual ao do bloco inteiro, e os bytes lidos do disco são contados (cobre JEPA-0003-R10).
 - Compactar e coletar com um retrato antigo ainda em uso: ele lê os mesmos bytes (cobre JEPA-0003-R11).
+- Cada parte no lugar de cada outra, também entre blocos de mesmo sorteio, e 256 passos iguais sem nenhum trecho cifrado repetido (cobre JEPA-0003-R12).
 
 ## Questões em aberto
 

@@ -64,6 +64,33 @@ def test_programa_com_conjunto_de_mentira():
     print("programa do PushT certo")
 
 
+def test_encoder_interrompido_da_o_mesmo():
+    r = np.random.default_rng(0)
+    ims, a = r.integers(0, 255, (60, 96, 96, 3), np.uint8), r.normal(size=(60, 2)).astype(np.float32)
+    ep = np.repeat(np.arange(3), 20)
+    pedido = ims, a, ep, ep < 2, 0
+    z, pesos = p.treinar_encoder(*pedido, passos=4)
+    troca = Path.replace
+
+    def cai(de, para):
+        troca(de, para)
+        raise KeyboardInterrupt
+
+    with tempfile.TemporaryDirectory() as tmp:
+        andamento = Path(tmp) / "a.npz"
+        Path.replace = cai                    # a máquina para logo depois do primeiro ponto guardado
+        try:
+            p.treinar_encoder(*pedido, passos=4, guardar=andamento, cada=2)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            Path.replace = troca
+        assert int(np.load(andamento)["feitos"]) == 2
+        z2, pesos2 = p.treinar_encoder(*pedido, passos=4, guardar=andamento, cada=2)
+    assert pesos == pesos2 and np.array_equal(z, z2)
+
+
 if __name__ == "__main__":
     test_jepa_0010_r5_conjunto_so_entra_com_licenca_e_versao()
     test_programa_com_conjunto_de_mentira()
+    test_encoder_interrompido_da_o_mesmo()

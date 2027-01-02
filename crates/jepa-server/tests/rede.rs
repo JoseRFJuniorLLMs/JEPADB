@@ -555,3 +555,92 @@ async fn epoca_conferida_pelo_conjunto_de_referencia() {
         "JEPA_E_INVALID"
     );
 }
+
+/// O caminho de quem decide ao vivo: manda o vetor de agora, e recebe os parecidos
+/// com o que se fez depois.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jepa_0009_r14_busca_pela_rede() {
+    let s = start(ServerOptions {
+        max_message_bytes: 64 << 10,
+        ..ServerOptions::default()
+    })
+    .await;
+    let mut c = s.client().await;
+    let (epoch, t) = fill(&mut c, Dtype::Bf16).await;
+    let ok = json!({
+        "epoch": epoch, "trajectory": t, "from": 0, "to": STEPS,
+        "health": "healthy", "person": "teste", "why": "dado de teste",
+    });
+    action(&mut c, "set_health", ok).await.unwrap();
+    let read = json!({"op": "read", "epoch": epoch, "trajectory": t, "from": 16, "patches": false});
+    let (_, steps) = get(&mut c, read).await.unwrap();
+    let summary = steps[0]["summary"].as_fixed_size_list();
+    let summary = summary.values().as_primitive::<UInt16Type>().values();
+    let now: Vec<f32> = summary[..DIM]
+        .iter()
+        .map(|b| f32::from_bits(u32::from(*b) << 16))
+        .collect();
+
+    let ask = |more: Value| {
+        let mut v = json!({
+            "op": "search", "epoch": epoch, "weights_sha256": "a".repeat(64),
+            "vector": now, "k": 2, "horizon": 4,
+        });
+        for (k, x) in more.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    let (meta, all) = get(&mut c, ask(json!({}))).await.unwrap();
+    assert_eq!(meta["jepadb.complete"], "true");
+    assert_eq!(
+        (&meta["jepadb.window"][..], &meta["jepadb.dim"][..]),
+        ("5", "8")
+    );
+    let b = arrow_select(&all);
+    // O índice do servidor guarda um passo em cada 16: o 0, o 16 e o 32.
+    assert_eq!(meta["jepadb.scanned"], "3");
+    assert_eq!(b["first_step"].as_primitive::<UInt32Type>().value(0), 16);
+    assert_eq!(b["steps"].as_primitive::<UInt32Type>().value(0), 5);
+    assert!(b.column_by_name("patches").is_none());
+    let got = b["summary"].as_fixed_size_list();
+    let got = got.values().as_primitive::<UInt16Type>().values();
+    assert_eq!(got[..5 * DIM], summary[..5 * DIM]);
+
+    // Com os patches, e em mensagens pequenas, vêm os mesmos.
+    let (_, parts) = get(&mut c, ask(json!({"patches": true}))).await.unwrap();
+    let firsts = |all: &[RecordBatch]| -> Vec<u32> {
+        let of = |b: &RecordBatch| {
+            b["first_step"]
+                .as_primitive::<UInt32Type>()
+                .values()
+                .to_vec()
+        };
+        all.iter().flat_map(of).collect()
+    };
+    assert_eq!(firsts(&parts), firsts(&all));
+    assert!(parts[0].column_by_name("patches").is_some());
+
+    // Nada parecido é uma resposta vazia, com as colunas, e não um erro.
+    let none = ask(json!({"except_trajectories": [t]}));
+    let (meta, all) = get(&mut c, none).await.unwrap();
+    assert_eq!(all.iter().map(|b| b.num_rows()).sum::<usize>(), 0);
+    assert_eq!(meta["jepadb.admitted"], "0");
+
+    for (wrong, want) in [
+        (
+            json!({"weights_sha256": "b".repeat(64)}),
+            "JEPA_E_SPACE_MISMATCH",
+        ),
+        (json!({"vectors": [now]}), "JEPA_E_INVALID"),
+        (
+            json!({"horizon": 2000, "patches": true}),
+            "JEPA_E_TOO_LARGE",
+        ),
+    ] {
+        let e = get(&mut c, ask(wrong)).await.unwrap_err();
+        assert_eq!(code(e), want);
+    }
+    let st = action(&mut c, "status", json!({})).await.unwrap();
+    assert_eq!(st["search"]["vectors"], 3);
+}

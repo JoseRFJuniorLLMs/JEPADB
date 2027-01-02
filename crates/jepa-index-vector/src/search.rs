@@ -1,7 +1,7 @@
 //! A busca: varre tudo com a conta rápida, e confere com a lenta quem pode estar
 //! entre os `k` mais próximos.
 
-use crate::collection::{Collection, Page, Row, PAGE};
+use crate::collection::{Collection, Page, Row};
 use crate::kernel::Prepared;
 use crate::{Hit, Scope, StepRef};
 use jepa_types::Lsn;
@@ -20,6 +20,16 @@ pub(crate) struct Found {
 
 /// Marca de quem não pode entrar na resposta.
 const OUT: f32 = f32::INFINITY;
+
+/// As distâncias rápidas de uma página.
+struct Scanned {
+    page: usize,
+    fast: Vec<f32>,
+    admitted: usize,
+    /// A menor delas, para pular a página inteira quando nem ela serve. Com uma que
+    /// não deu para saber, `-inf`.
+    least: f32,
+}
 
 pub(crate) fn run(
     c: &Collection,
@@ -50,10 +60,10 @@ pub(crate) fn run(
             let Some(page) = c.pages.get(i) else {
                 return done;
             };
-            done.push((i, scan(&q, page, &admits, &mut scratch)));
+            done.push(scan(&q, i, page, &admits, &mut scratch));
         }
     };
-    let mut pages: Vec<(usize, Vec<f32>)> = if threads == 1 {
+    let mut pages: Vec<Scanned> = if threads == 1 {
         work()
     } else {
         thread::scope(|s| {
@@ -65,20 +75,14 @@ pub(crate) fn run(
             all
         })
     };
-    pages.sort_unstable_by_key(|p| p.0);
-    let fast = || {
-        pages
-            .iter()
-            .flat_map(|(p, v)| v.iter().enumerate().map(move |(i, &d)| (p * PAGE + i, d)))
-            .filter(|(_, d)| *d != OUT)
-    };
-    let admitted = fast().count();
+    pages.sort_unstable_by_key(|p| p.page);
+    let admitted = pages.iter().map(|p| p.admitted).sum();
 
     // 2. Com passos vizinhos afastados pode faltar gente: aí olha mais longe.
     let mut wanted = k;
     loop {
-        let hits = nearest(c, &q, fast(), wanted);
-        let complete = hits.len() >= admitted;
+        let hits = nearest(c, &q, &pages, wanted);
+        let complete = wanted >= admitted;
         let mut hits = spread(hits, min_gap);
         if hits.len() >= k || complete {
             hits.truncate(k);
@@ -93,58 +97,64 @@ pub(crate) fn run(
 
 fn scan(
     q: &Prepared<'_>,
+    number: usize,
     page: &Page,
     admits: &(impl Fn(&Row) -> bool + Sync),
     scratch: &mut [f32],
-) -> Vec<f32> {
-    page.rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            if admits(r) {
-                q.fast(&page.data, i, page.inverse[i], scratch)
-            } else {
-                OUT
-            }
-        })
-        .collect()
+) -> Scanned {
+    let (mut admitted, mut least) = (0, OUT);
+    let mut fast = vec![OUT; page.rows.len()];
+    for (i, _) in page.rows.iter().enumerate().filter(|(_, r)| admits(r)) {
+        page.data.ask(i + 1, scratch.len());
+        let d = q.fast(&page.data, i, page.inverse[i], scratch);
+        fast[i] = d;
+        admitted += 1;
+        least = least.min(if d.is_nan() { f32::NEG_INFINITY } else { d });
+    }
+    Scanned {
+        page: number,
+        fast,
+        admitted,
+        least,
+    }
 }
 
 /// Os `k` mais próximos, certos em `f64`.
-fn nearest(
-    c: &Collection,
-    q: &Prepared<'_>,
-    fast: impl Iterator<Item = (usize, f32)> + Clone,
-    k: usize,
-) -> Vec<Hit> {
+fn nearest(c: &Collection, q: &Prepared<'_>, pages: &[Scanned], k: usize) -> Vec<Hit> {
     // Ao menos `k` vetores têm distância verdadeira até `limit`. Logo, quem com
     // certeza passa dele não está entre os `k`.
     let mut worst: BinaryHeap<Ordered> = BinaryHeap::with_capacity(k.min(4096) + 1);
-    for (_, d) in fast.clone().filter(|(_, d)| !d.is_nan()) {
-        let high = q.bounds(d).1;
-        if worst.len() < k {
-            worst.push(Ordered(high));
-        } else if worst.peek().is_some_and(|w| high < w.0) {
-            worst.pop();
-            worst.push(Ordered(high));
+    for p in pages {
+        let full = worst.len() == k;
+        if full && worst.peek().is_some_and(|w| q.bounds(p.least).1 >= w.0) {
+            continue;
+        }
+        for &d in p.fast.iter().filter(|d| !d.is_nan() && **d != OUT) {
+            let high = q.bounds(d).1;
+            if worst.len() < k {
+                worst.push(Ordered(high));
+            } else if worst.peek().is_some_and(|w| high < w.0) {
+                worst.pop();
+                worst.push(Ordered(high));
+            }
         }
     }
     let limit = match worst.peek() {
         Some(w) if worst.len() == k => w.0,
         _ => f32::INFINITY,
     };
-    let mut hits: Vec<Hit> = fast
-        .filter(|&(_, d)| d.is_nan() || q.bounds(d).0 <= limit)
-        .map(|(i, _)| {
-            let page = &c.pages[i / PAGE];
-            let row = &page.rows[i % PAGE];
-            Hit {
-                at: StepRef::of(row),
-                distance: q.exact(&page.data, i % PAGE),
-                born: row.born,
-            }
-        })
-        .collect();
+    let may = |d: f32| d != OUT && (d.is_nan() || q.bounds(d).0 <= limit);
+    let mut hits = Vec::new();
+    for p in pages.iter().filter(|p| may(p.least)) {
+        let page = &c.pages[p.page];
+        for (i, _) in p.fast.iter().enumerate().filter(|(_, d)| may(**d)) {
+            hits.push(Hit {
+                at: StepRef::of(&page.rows[i]),
+                distance: q.exact(&page.data, i),
+                born: page.rows[i].born,
+            });
+        }
+    }
     hits.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance).then(a.at.cmp(&b.at)));
     hits.truncate(k);
     hits

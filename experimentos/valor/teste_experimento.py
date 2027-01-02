@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Confere o sorteio do experimento contra a conta exata. python3 teste_experimento.py"""
+"""Confere o sorteio do experimento contra a conta exata, e o relatório. python3 teste_experimento.py"""
+import json
 import types
+from pathlib import Path
 
 import numpy as np
 
@@ -21,7 +23,7 @@ def frequencia(s, vivos, sinal, k=6000):
     return np.bincount(i.ravel(), minlength=len(vivos)) / i.size, i, w
 
 
-def main():
+def test_sorteio():
     d, vivos, r = falso()
     n = len(vivos)
     valor = r.gamma(2.0, 1.0, n)
@@ -60,5 +62,35 @@ def main():
     print("sorteio certo")
 
 
+def recusa(linhas, bracos=x.BRACOS):
+    """O que falta, segundo o relatório; None se ele aceita."""
+    try:
+        x.conferir(linhas, bracos)
+    except SystemExit as e:
+        return str(e)
+
+
+def test_jepa_0010_r2_relatorio_recusa_medida_sem_origem():
+    """A medida sai da saída bruta, com máquina, versão, dado, semente e comando, e um braço
+    só é comparado com os que rodaram no mesmo mundo, na mesma máquina."""
+    maquina = {k: "x" for k in x.ORIGEM}
+    linha = {"cenario": "referencia", "semente": 1, "copia": {}, "erro": {b: {} for b in x.BRACOS}}
+    assert recusa([{"maquina": maquina}, linha]) is None
+    assert "a máquina" in recusa([linha])
+    for k in x.ORIGEM:
+        assert k in recusa([{"maquina": {**maquina, k: ""}}, linha])
+    for k in ("cenario", "semente", "copia", "erro"):
+        assert k in recusa([{"maquina": maquina}, {c: v for c, v in linha.items() if c != k}])
+    sem = {**linha, "erro": {b: {} for b in x.BRACOS if b != "A"}}
+    assert "o braço A" in recusa([{"maquina": maquina}, sem])
+
+    # a saída bruta que está no repositório passa, e inclui o que não deu certo
+    aqui = Path(__file__).parent / "resultados/bruto.jsonl"
+    linhas = [json.loads(l) for l in aqui.read_text().splitlines()]
+    assert recusa(linhas) is None
+    assert {l["cenario"] for l in linhas if "erro" in l} >= {"referencia"}
+
+
 if __name__ == "__main__":
-    main()
+    test_sorteio()
+    test_jepa_0010_r2_relatorio_recusa_medida_sem_origem()

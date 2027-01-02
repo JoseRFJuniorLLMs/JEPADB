@@ -2,7 +2,7 @@
 //! última linha lida, com o achado e os passos seguintes dentro.
 //!
 //! ```bash
-//! cargo run --release -p jepa-server --example medir_busca -- /pasta/no/disco
+//! cargo run --release -p jepa-server --example medir_rede -- /pasta/no/disco
 //! ```
 //!
 //! O cliente fala com o servidor por TCP, na mesma máquina. O índice aqui é pequeno:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Segundo experimento de valor, com o PushT. O desenho está em PLANO-PUSHT.md.
 
-    python3 pusht.py preparar PASTA_DO_CONJUNTO --saida quadros.npz
+    python3 pusht.py preparar PASTA_DO_CONJUNTO --saida quadros.npz --licenca mit --versao COMMIT
     python3 pusht.py encoder  quadros.npz --saida latentes/          # cinco encoders, um por parte
     python3 pusht.py validar  quadros.npz latentes/ --jepadb ../../target/release/jepadb
     python3 pusht.py piloto   latentes/ --saida resultados/pusht-piloto.jsonl
@@ -29,6 +29,7 @@ SEMENTES = range(1, 5)
 LADO, PATCH, GRADE, DIM = 96, 16, 6, 32
 LARGURA, CAMADAS, CABECAS = 64, 3, 4
 PASSOS_ENCODER, LOTE_ENCODER = 4000, 128
+VISTO = 0.5                                   # fração do quadro que o encoder vê no treino
 TELA = 512                                    # posição e ação vão de 0 a 512
 MEXEU = 0.03                                  # fração dos pixels do bloco que mudou de lugar
 
@@ -36,9 +37,11 @@ MEXEU = 0.03                                  # fração dos pixels do bloco que
 # ── dados ───────────────────────────────────────────────────────────────────
 
 
-def preparar(pasta, saida):
+def preparar(pasta, saida, licenca, versao):
     """Lê a pasta do LeRobot, na arrumação de um arquivo por demonstração (v2) ou de várias por
     arquivo (v3). Nas duas, a ordem dos nomes é a das demonstrações."""
+    if not (licenca.strip() and versao.strip()):
+        raise SystemExit("diga a licença lida na página do conjunto e a versão exata dele")
     import av
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -65,7 +68,7 @@ def preparar(pasta, saida):
           f"(99 %: {np.quantile(longe, 0.99):.2f})")
     if visto.mean() < 0.9 or np.quantile(longe, 0.99) > 3:
         raise SystemExit("quadro e tabela não batem")
-    np.savez_compressed(saida, ims=ims, estado=estado, acao=acao, ep=ep)
+    np.savez_compressed(saida, ims=ims, estado=estado, acao=acao, ep=ep, licenca=licenca, versao=versao)
     print(f"{len(ims)} quadros de {info['total_episodes']} demonstrações")
 
 
@@ -106,7 +109,8 @@ def rede_encoder():
         enc = {"e": lin(PATCH * PATCH * 3, LARGURA), "c": jnp.zeros(LARGURA), "pos": 0.5 * jax.random.normal(next(ks), (P, LARGURA)),
                "b": [bloco() for _ in range(CAMADAS)], "s": lin(LARGURA, DIM)}
         pred = {"e": lin(DIM, LARGURA), "a": lin(2, LARGURA), "pos": 0.5 * jax.random.normal(next(ks), (P, LARGURA)),
-                "falta": 0.1 * jax.random.normal(next(ks), (LARGURA,)), "b": [bloco() for _ in range(2)], "s": lin(LARGURA, DIM)}
+                "falta": 0.1 * jax.random.normal(next(ks), (LARGURA,)), "b": [bloco() for _ in range(2)], "s": lin(LARGURA, DIM),
+                "ia": lin(2 * P * DIM, 128), "ib": lin(128, 2, 0.1)}
         return enc, pred
 
     def atencao(b, h, ver):
@@ -139,8 +143,11 @@ def rede_encoder():
         tudo = jnp.ones(ver.shape, bool)
         y = jax.lax.stop_gradient(codificar(alvo, im2, tudo))
         erro = jnp.abs(prever(pred, codificar(enc, im, ver), ver, a) - y).mean()
+        # a ação que levou de um quadro ao outro: sem isto ele ignora o empurrador, que é pequeno
+        z, z2 = codificar(enc, im, tudo), codificar(enc, im2, tudo)
+        par = jnp.concatenate([z, z2], -1).reshape(z.shape[0], -1)
+        erro += jnp.abs(jax.nn.gelu(par @ pred["ia"]) @ pred["ib"] - a).mean()
         # contra colapso: cada número varia de um quadro para outro, e dois não repetem o mesmo
-        z = codificar(enc, im, tudo)
         c = z - z.mean(0)
         desvio = jnp.sqrt((c**2).mean(0) + 1e-4)
         cov = jnp.einsum("npi,npj->pij", c, c) / z.shape[0]
@@ -173,7 +180,7 @@ def treinar_encoder(ims, a, ep, treino, semente, passos=PASSOS_ENCODER):
     t0, custos = time.time(), []
     for k in range(passos):
         i = pares[r.integers(0, len(pares), LOTE_ENCODER)]
-        ver = r.random((LOTE_ENCODER, GRADE * GRADE)).argsort(1) < GRADE * GRADE // 2
+        ver = r.random((LOTE_ENCODER, GRADE * GRADE)).argsort(1) < round(VISTO * GRADE * GRADE)
         est, c = passo(est, ims[i], ims[i + 1], a[i], ver, passos)
         if k % 50 == 0:
             custos.append(float(c))
@@ -196,7 +203,7 @@ def encoders(quadros, saida, passos):
     for p in range(PARTES):
         z, pesos = treinar_encoder(ims, a, ep, parte != p, p, passos)
         np.savez(saida / f"parte{p}.npz", z=z, a=a, ep=ep, parte=parte, teste=parte == p, mexeu=bloco_mexeu(ims, q["estado"], ep),
-                 estado=q["estado"], pesos=pesos)
+                 estado=q["estado"], pesos=pesos, licenca=q["licenca"], versao=q["versao"])
 
 
 # ── validade ────────────────────────────────────────────────────────────────
@@ -267,6 +274,7 @@ class DadosPushT:
 
     def __init__(self, caminho, piloto=False):
         q = np.load(caminho)
+        self.fonte = {k: str(q[k]) for k in ("licenca", "versao")}
         n = len(q["ep"])
         self.z, self.a, self.traj = q["z"].reshape(n, -1), q["a"].astype(np.float32), q["ep"]
         self.d = self.z.shape[1]
@@ -295,7 +303,8 @@ def operario():
             prontos = {qual: DadosPushT(*qual)}
         # a semente muda com a parte: senão as redes começariam iguais nas cinco
         l = x.rodar(cen, 1000 * cen["parte"] + s, lr, o, b, tuple(bracos), jx, prontos[qual])
-        print(json.dumps({**l, "semente": s, "parte": cen["parte"], "epocas": cen["epocas"]}), flush=True)
+        print(json.dumps({**l, **prontos[qual].fonte, "semente": s, "parte": cen["parte"], "epocas": cen["epocas"]}),
+              flush=True)
 
 
 EPOCAS = (10, 30)
@@ -326,7 +335,8 @@ def comparar(latentes, saida):
 
 
 def relatar(arquivo):
-    ls = x.ler([arquivo])
+    ls = x.ler([arquivo], x.BRACOS)
+    print(f"Conjunto na versão {ls[0]['versao']}, licença {ls[0]['licenca']}.")
     partes = sorted({l["parte"] for l in ls})
     pct = lambda v: f"{100 * v:+.1f} %".replace(".", ",")
     por_parte = lambda f: [np.mean([f(l) for l in ls if l["parte"] == p]) for p in partes]
@@ -363,13 +373,16 @@ def main():
             c.add_argument(a)
         if nome in ("preparar", "encoder", "piloto", "rodar"):
             c.add_argument("--saida", required=True)
+        if nome == "preparar":
+            c.add_argument("--licenca", required=True, help="a que se leu na página do conjunto")
+            c.add_argument("--versao", required=True, help="o commit do conjunto que foi baixado")
         if nome == "encoder":
             c.add_argument("--passos", type=int, default=PASSOS_ENCODER)
         if nome == "validar":
             c.add_argument("--jepadb", default=str(x.RAIZ / "target/release/jepadb"))
     a = p.parse_args()
     if a.cmd == "preparar":
-        preparar(a.pasta, a.saida)
+        preparar(a.pasta, a.saida, a.licenca, a.versao)
     elif a.cmd == "encoder":
         encoders(a.quadros, a.saida, a.passos)
     elif a.cmd == "validar":

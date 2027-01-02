@@ -140,10 +140,13 @@ def test_fechar_uma_trajetoria_curta_nao_espera_prazo(db, cheio):
 
     ep, acervo = cheio
     z, a = acervo[min(acervo)]
-    inicio = time.perf_counter()
+    demora = []
     for k in range(20):
+        inicio = time.perf_counter()
         grava(db, ep, f"curta{k}", z[:5], a)
-    assert time.perf_counter() - inicio < 20 * 0.15
+        demora.append(time.perf_counter() - inicio)
+    # Um prazo de 200 ms aparece em todas. Um disco lento, só em algumas.
+    assert sorted(demora)[5] < 0.15, demora
 
 
 def test_busca_traz_o_que_veio_depois(db, cheio):

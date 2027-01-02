@@ -91,7 +91,7 @@ def sbom(versao, commit, quando, raiz, pacotes, grafo):
 
 def licencas_de_terceiros(pacotes):
     """Os textos que as licenças mandam distribuir junto. Texto repetido sai uma vez só."""
-    textos, sem = {}, []
+    textos, sem, do_repositorio = {}, [], {}
     for p in pacotes.values():
         if p["source"] is None:
             continue
@@ -99,16 +99,25 @@ def licencas_de_terceiros(pacotes):
         achados = sorted(f for f in Path(p["manifest_path"]).parent.iterdir()
                          if f.is_file() and re.match(r"(?i)(licen[cs]e|copying|notice|copyright|unlicense)", f.name))
         if not achados:
-            sem.append(f"{nome}: {p['license']}, {p['repository']}")
+            sem.append(p)
         for f in achados:
-            textos.setdefault(f.read_text("utf-8", "replace").strip(), []).append(f"{nome} ({f.name})")
+            texto = f.read_text("utf-8", "replace").strip()
+            textos.setdefault(texto, []).append(f"{nome} ({f.name})")
+            do_repositorio.setdefault((p["repository"], p["license"]), texto)
+    apache = next(t for t in textos if "Apache License" in t[:200] and "Version 2.0, January 2004" in t[:300])
+    for p in sem:
+        # Quem esqueceu o arquivo: vale o de outra crate do mesmo repositório, ou o texto da Apache.
+        texto = do_repositorio.get((p["repository"], p["license"])) or (apache if p["license"] == "Apache-2.0" else None)
+        if texto is None:
+            raise SystemExit(f"{p['name']} {p['version']}: {p['license']}, e não achei o texto da licença em {p['repository']}")
+        textos[texto].append(f"{p['name']} {p['version']} (o pacote dela não traz o arquivo)")
     linhas = ["Programas de terceiros compilados dentro do jepadb, e as licenças deles.", ""]
     for p in pacotes.values():
         if p["source"] is not None:
             linhas.append(f"- {p['name']} {p['version']}: {p['license']}")
     for texto, de in textos.items():
         linhas += ["", "=" * 80, *de, "=" * 80, "", texto]
-    return "\n".join(linhas) + "\n", sem
+    return "\n".join(linhas) + "\n"
 
 
 def glibc(binario):
@@ -159,9 +168,7 @@ def main():
     quando = int(rodar("git", "show", "-s", "--format=%ct", "HEAD"))
 
     raiz, pacotes, grafo = componentes()
-    terceiros, sem = licencas_de_terceiros(pacotes)
-    for s in sem:
-        print("sem texto de licença no pacote de origem:", s)
+    terceiros = licencas_de_terceiros(pacotes)
     programa = a.binario.read_bytes()
     if len(programa) > 60 << 20:
         raise SystemExit(f"o programa tem {len(programa) >> 20} MiB: compile com CARGO_PROFILE_RELEASE_STRIP=symbols")

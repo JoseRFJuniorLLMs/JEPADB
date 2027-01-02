@@ -42,7 +42,7 @@ with db.record(ep, source="cam04", media="cam04.mp4") as t:
 - **When the database is full, goes down or restarts, the client waits and sends again.** `t.waited` says for how long. It gives up with an error after `timeout` seconds without progress, and never drops a step silently. `t.confirmed` says up to where the steps are on disk, and `t.flush()` waits for all of them.
 - **Data is encrypted** unless you state `without_people=True`.
 - **Importing many short trajectories? Record several at once**, in threads: closing one waits for the disk, and 8 at a time went 4 times faster than one by one.
-- **A source needs at least as many steps as the vector has dimensions** (1,024 for `dim=1024`) before the watchdog releases it for training. Give short clips of the same camera the same `source`.
+- **A source needs at least as many steps as the vector has dimensions** (1,024 for `dim=1024`) before the watchdog releases it for training, not counting steps nearly equal to the one before. Give short clips of the same camera the same `source`.
 
 ## Train
 
@@ -71,7 +71,9 @@ data.refresh(policy="jepadb")
 
 ## Against plain files
 
-We [measured it](../experimentos/arquivos/RESULTADO.md) on a 4-core CPU, with the same vectors, windows and precision. For a finished dataset that nobody is still writing, **files win**: memory-mapped `.npy` delivered 2,032 windows per second and JEPADB 315 (197 kB steps, warm cache), and JEPADB was the slowest to write. Every way of storing vectors beat decoding video and running the encoder again on each pass; JEPADB paid for itself on the second one. That page does not measure what files do not do: training while recording, erasing, searching.
+We [measured it](../experimentos/arquivos/RESULTADO.md) on a 4-core CPU, with the same vectors, windows and precision. For a finished dataset that nobody is still writing, **files win**: memory-mapped `.npy` delivered 2,032 windows per second and JEPADB 315 (197 kB steps, warm cache), and JEPADB was the slowest to write. Every way of storing vectors beat decoding video and running the encoder again on each pass; JEPADB paid for itself on the second one. 
+
+We also [measured](../experimentos/ao_vivo/RESULTADO.md) what files do not do by themselves, against a careful 78-line script. Recording while training: the script won again, and a new step could be sampled after 0.1 s, against 16 s in JEPADB, which waits for the collapse watchdog. Erasing during training and switching encoders: a tie on the result. The script gets there only if its author remembers each case, and nothing warns when one is forgotten.
 
 ## Read and search
 
@@ -90,7 +92,7 @@ hits.distance, hits.summary, hits.actions, hits.steps
 db.erase(source="cam04", key="2026-12-30", person="Ana")   # for good: there is no undo
 ```
 
-When it returns, no read or search brings that trajectory, the server puts it in no more batches, and the key that opened it is gone. Batches already on their way to the trainer may still hold it.
+When it returns, no read or search brings that trajectory, the server puts it in no more batches, and the key that opened it is gone. Batches already on their way to the trainer may still hold it, and a trajectory recorded with `without_people=True` stays in the disk file until half of that file is dead: `clear_bytes_left` in the answer says how much.
 
 ## Tests
 

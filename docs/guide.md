@@ -76,7 +76,7 @@ print(t.trajectory, t.confirmed)             # the number of the last trajectory
 ```
 
 - **`key` goes into the log. Use a code, never a person's name.**
-- Steps are encrypted, with one key per trajectory, unless you declare `without_people=True`.
+- Steps are encrypted, with one key per trajectory, unless you declare `without_people=True`. That belongs to the source: declare it always the same way.
 - `ts` takes the capture time in microseconds. Without it, the client uses the clock.
 - `proprio` takes the robot's own state, such as its joints.
 

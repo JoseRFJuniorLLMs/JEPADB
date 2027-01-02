@@ -80,9 +80,8 @@ flowchart TB
     ACTOR -->|"a*"| ENV
 ```
 
-- **Already has code and tests:** the log, the epochs (`space_epoch`) with the Procrustes fit, the Collapse Watchdog, Active Replay sampling and exact search.
-- **In progress:** the server and the Python client.
-- **Planned:** the 3-level codec, HNSW/DiskANN, CSR, Arrow Flight and the rollouts.
+- **Already has code and tests:** the log, the epochs (`space_epoch`) with the Procrustes fit, the Collapse Watchdog, Active Replay sampling and exact search, all served over Arrow Flight, with a Python client and PyTorch batches.
+- **Planned:** the 3-level codec, HNSW/DiskANN, CSR and the rollouts.
 
 What each arrow carries, and what stays outside the database, is in [SPEC-000](docs/specs/00-visao-e-principios.md#onde-o-jepadb-entra-em-um-agente).
 
@@ -102,6 +101,18 @@ What each arrow carries, and what stays outside the database, is in [SPEC-000](d
 | Server, command line and Python client | `jepa-server`, `python/` | first version, tested; still growing |
 | Simulated machine that fails on purpose | `jepa-testkit` | written, and used by the tests of the other crates |
 | Codec, approximate index, rollouts | — | waiting for the [value experiment](docs/specs/10-testes-e-roadmap.md#experimento-de-valor-a-pergunta-que-decide-o-projeto) |
+
+## Try it
+
+It needs Rust and Python 3, and runs on Linux.
+
+```bash
+cargo build --release -p jepa-server && export JEPADB_BIN=$PWD/target/release/jepadb
+pip install './python[torch]'
+python python/examples/video_to_training.py
+```
+
+It invents a small video world, trains and freezes a tiny encoder, records what it saw, kills the server halfway through, goes on, checks that every step reads back the same, and trains a predictor with the batches the database delivers. [The Python page](python/README.md) explains how to record, train and search with your own encoder.
 
 ```bash
 cargo test --workspace            # tests, with the simulated machine that fails on purpose

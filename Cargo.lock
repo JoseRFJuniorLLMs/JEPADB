@@ -988,6 +988,7 @@ dependencies = [
  "arrow-schema",
  "blake3",
  "futures",
+ "half",
  "jepa-catalog",
  "jepa-engine",
  "jepa-format",

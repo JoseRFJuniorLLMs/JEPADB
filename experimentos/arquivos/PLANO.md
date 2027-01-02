@@ -37,7 +37,7 @@ Cada leitor de arquivo monta o lote inteiro direto na memória final, sem passar
 
 Antes de medir, rodamos com poucos dados só para ver se tudo rodava. Duas coisas mudaram:
 
-- **Parquet** guardava cada passo como lista de `float16`. Ler uma janela saiu perto de 10 vezes mais lento do que em bytes de tamanho fixo. Ficou a forma rápida.
+- **Parquet** guardava cada passo como lista de `float16`. Ler uma janela saiu perto de 8 vezes mais lento do que em bytes de tamanho fixo. Ficou a forma rápida.
 - **JEPADB** com uma fonte por vídeo nunca liberou os passos para o treino. O vigia só decide com 4 vetores por dimensão, tira no máximo 4 de cada passo, e com 384 dimensões isso pede uma fonte com 384 passos. Os vídeos têm 100. Agora todos vêm da mesma fonte. Quem grava fontes curtas esbarra nisso.
 
 ## Limites, desde já

@@ -30,7 +30,7 @@ LADO, PATCH, GRADE, DIM = 96, 16, 6, 32
 LARGURA, CAMADAS, CABECAS = 64, 3, 4
 PASSOS_ENCODER, LOTE_ENCODER = 4000, 128
 VISTO = 0.5                                   # fração do quadro que o encoder vê no treino
-INVERSA = 1.0                                 # peso de adivinhar a ação a partir de dois quadros
+INVERSA = 5.0                                 # peso de adivinhar a ação a partir de dois quadros
 TELA = 512                                    # posição e ação vão de 0 a 512
 MEXEU = 0.03                                  # fração dos pixels do bloco que mudou de lugar
 

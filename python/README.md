@@ -39,6 +39,8 @@ with db.record(ep, source="cam04", media="cam04.mp4") as t:
 - **Recording the same thing again is safe.** Equal steps are accepted, different ones raise `JEPA_E_CONFLICT`. `resume=True` continues after the last confirmed step.
 - **When the database is full, goes down or restarts, the client waits and sends again.** `t.waited` says for how long. It gives up with an error after `timeout` seconds without progress, and never drops a step silently. `t.confirmed` says up to where the steps are on disk, and `t.flush()` waits for all of them.
 - **Data is encrypted** unless you state `without_people=True`.
+- **Importing many short trajectories? Record several at once**, in threads: closing one waits for the disk, and 8 at a time went 4 times faster than one by one.
+- **A source needs at least as many steps as the vector has dimensions** (1,024 for `dim=1024`) before the watchdog releases it for training. Give short clips of the same camera the same `source`.
 
 ## Train
 
@@ -65,6 +67,10 @@ db.report(batch, surprise=error, uncertainty=spread)      # one per window, or o
 data.refresh(policy="jepadb")
 ```
 
+## Against plain files
+
+We [measured it](../experimentos/arquivos/RESULTADO.md) on a 4-core CPU, with the same vectors, windows and precision. For a finished dataset that nobody is still writing, **files win**: memory-mapped `.npy` delivered 2,032 windows per second and JEPADB 315 (197 kB steps, warm cache), and JEPADB was the slowest to write. Every way of storing vectors beat decoding video and running the encoder again on each pass; JEPADB paid for itself on the second one. That page does not measure what files do not do: training while recording, erasing, searching.
+
 ## Read and search
 
 ```python
@@ -81,5 +87,6 @@ hits.distance, hits.summary, hits.actions, hits.steps
 ```bash
 pip install './python[test,torch]'
 cargo build -p jepa-server      # without it, only the tests against the stand-in server run
-python -m pytest python
+python -m pytest python -k "not exemplo" &   # the two halves take about 25 s each,
+python -m pytest python -k exemplo; wait      # and can run at the same time
 ```

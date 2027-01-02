@@ -145,7 +145,7 @@ def guardar_webdataset(pasta, c, dados, feito=lambda k: None):
 def esquema_parquet(c):
     import pyarrow as pa
 
-    # Bytes de tamanho fixo. Como lista de `float16`, ler uma janela saiu 10 vezes mais lento.
+    # Bytes de tamanho fixo. Como lista de `float16`, ler uma janela saiu perto de 8 vezes mais lento.
     p, d = forma(c)
     return pa.schema([("trajetoria", pa.int32()), ("passo", pa.int32()), ("z", pa.binary(p * d * 2)), ("a", pa.binary(8))])
 
@@ -437,14 +437,15 @@ def sobrou(nome, pasta, ditas):
     return int(certas), ""
 
 
-def medir_queda(nome, pasta):
+def medir_queda(nome, pasta, v):
+    """Mata quem grava logo depois da trajetória 60, em um momento sorteado."""
     p = subprocess.Popen([sys.executable, __file__, "gravar-ate-morrer", nome, str(pasta)], stdout=subprocess.PIPE,
                          text=True, start_new_session=True)
     ditas = 0
     for linha in p.stdout:
         ditas = int(linha) + 1
         if ditas == 60:
-            time.sleep(0.01)
+            time.sleep(np.random.default_rng(v).uniform(0, 0.05))
             # Mata o grupo todo: no caso do JEPADB, o servidor também.
             os.killpg(p.pid, signal.SIGKILL)
             break
@@ -453,6 +454,40 @@ def medir_queda(nome, pasta):
     ditas = max([ditas, *(x + 1 for x in resto)])
     certas, erro = sobrou(nome, pasta, ditas)
     return {"ditas": ditas, "certas": certas, "erro": erro}
+
+
+# ── gravar várias ao mesmo tempo ─────────────────────────────────────────────
+
+
+def medir_gravadores(pasta, c, dados, juntos):
+    """Trajetórias por segundo, com tantas sendo gravadas ao mesmo tempo."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    n = 100 if juntos == 1 else len(dados)
+    db, ep = abrir_jepadb(pasta, c)
+
+    def uma(k):
+        z, a = dados[k]
+        with db.record(ep, source="camera", key=str(k), without_people=True) as t:
+            for i in range(len(z)):
+                t.append(z[i], action=a[i], ts=i)
+
+    with db, ThreadPoolExecutor(juntos) as fila:
+        t = time.perf_counter()
+        list(fila.map(uma, range(n)))
+        return n / (time.perf_counter() - t)
+
+
+def medir_npy_com_fsync(pasta, c, dados):
+    """O mesmo para `.npy`, com cada arquivo no disco antes do próximo."""
+    t = time.perf_counter()
+    for k, par in enumerate(dados):
+        for nome, v in zip(("z", "a"), par):
+            with open(pasta / f"{k}.{nome}.npy", "wb") as f:
+                np.save(f, v)
+                f.flush()
+                os.fsync(f.fileno())
+    return len(dados) / (time.perf_counter() - t)
 
 
 # ── rodar ───────────────────────────────────────────────────────────────────
@@ -482,8 +517,18 @@ def rodar(op):
         return p
 
     if "queda" in op.partes:
-        for nome in ("npy", "hdf5", "hdf5 com flush", "webdataset", "parquet", "jepadb", "jepadb cifrado"):
-            anota(medida="queda", caminho=nome, **medir_queda(nome, nova("queda " + nome)))
+        for nome in [*op.caminhos, *(["hdf5 com flush"] if "hdf5" in op.caminhos else [])]:
+            for v in range(op.vezes):
+                anota(medida="queda", caminho=nome, vez=v, **medir_queda(nome, nova("queda " + nome), v))
+
+    if "gravadores" in op.partes:
+        dados = list(ruido(PEQUENO))
+        for juntos in (1, 8, 32):
+            anota(medida="gravadores", caminho="jepadb", juntos=juntos,
+                  trajetorias_s=[medir_gravadores(nova("gravadores"), PEQUENO, dados, juntos) for _ in range(op.vezes)])
+        anota(medida="gravadores", caminho="npy com fsync", juntos=1,
+              trajetorias_s=[medir_npy_com_fsync(nova("gravadores"), PEQUENO, dados) for _ in range(op.vezes)])
+        shutil.rmtree(nova("gravadores"))
 
     for c in (GRANDE, PEQUENO):
         if c["nome"] not in op.partes:
@@ -492,7 +537,7 @@ def rodar(op):
             dados = list(ruido(c))
         else:
             dados = gerar(op, c, nova, anota)
-        for nome in ARQUIVOS:
+        for nome in op.caminhos:
             pasta = nova(f"{c['nome']} {nome}")
             tempos = []
             for _ in range(op.vezes):
@@ -571,18 +616,45 @@ def relatar(op):
                 g = acha("guardar", c, nome)
                 custo = [faixa(g[0]["segundos"], 2), f"{g[0]['bytes'] / 1e6:.0f}"] if g else ["", ""]
                 print("| " + " | ".join([nome, *custo, *(ler.get((p, f), "") for f in (False, True) for p in (0, 2))]) + " |")
+    if gerar := next((x for x in linhas if x["medida"] == "gerar"), None):
+        a_conta(acha, gerar)
     print("\n## queda\n\n| Caminho | Dadas por gravadas | Lidas certas | Erro |\n|---|---|---|---|")
-    for x in linhas:
-        if x["medida"] == "queda":
-            print(f"| {x['caminho']} | {x['ditas']} | {x['certas']} | {x['erro']} |")
+    for nome in dict.fromkeys(x["caminho"] for x in linhas if x["medida"] == "queda"):
+        v = [x for x in linhas if x["medida"] == "queda" and x["caminho"] == nome]
+        lista = lambda k: ", ".join(str(x[k]) for x in v)
+        print(f"| {nome} | {lista('ditas')} | {lista('certas')} | {next((x['erro'] for x in v if x['erro']), '')} |")
     print()
     for x in linhas:
         if x["medida"] == "gerar":
             d, e, n = sum(x["decodificar_s"]), sum(x["encoder_s"]), x["videos"] * x["passos"]
             print(f"gerar: {n} passos, decodificar {d:.1f} s, encoder {e:.1f} s ({n / e:.0f} por segundo), "
                   f"vídeo {x['video_bytes'] / 1e6:.1f} MB")
+        elif x["medida"] == "gravadores":
+            print(f"{x['caminho']}, {x['juntos']} ao mesmo tempo: {faixa(x['trajetorias_s'])} trajetórias por segundo")
         elif x["medida"] == "espera do vigia":
             print(f"espera do vigia, {x['dados']}, {x['caminho']}: {x['segundos']:.1f} s")
+
+
+def a_conta(acha, gerar):
+    """Gerar + guardar + ler, em segundos, conforme as passadas. Dados quentes, sem processo a mais."""
+    decodificar, encoder = sum(gerar["decodificar_s"]), sum(gerar["encoder_s"])
+    janelas = gerar["videos"] * gerar["passos"] // GRANDE["janela"]
+
+    def passada(nome):
+        x = next(x for x in acha("ler", "grande", nome) if x["processos"] == 0 and not x["frio"])
+        return janelas / statistics.median(x["janelas_s"])
+
+    video = passada("video, so decodificar") + encoder
+    print("\n## a conta toda, em segundos\n\n| Caminho | Antes de treinar | Cada passada | 1 | 10 | 100 | Empata com o vídeo em |")
+    print("|---|---|---|---|---|---|---|")
+    for nome in ("vídeo", *ARQUIVOS):
+        antes, cada, empata = 0.0, video, ""
+        if nome != "vídeo":
+            espera = sum(x["segundos"] for x in acha("espera do vigia", "grande", nome))
+            antes = decodificar + encoder + statistics.median(acha("guardar", "grande", nome)[0]["segundos"]) + espera
+            cada = passada(nome)
+            empata = f"{antes / (video - cada):.2f} passadas"
+        print(f"| {nome} | {antes:.1f} | {cada:.2f} | " + " | ".join(f"{antes + n * cada:.0f}" for n in (1, 10, 100)) + f" | {empata} |")
 
 
 if __name__ == "__main__":
@@ -592,7 +664,8 @@ if __name__ == "__main__":
     a.add_argument("--pasta", required=True)
     a.add_argument("--saida", required=True)
     a.add_argument("--vezes", type=int, default=3)
-    a.add_argument("--partes", nargs="+", default=["queda", "grande", "pequeno"])
+    a.add_argument("--partes", nargs="+", default=["queda", "gravadores", "grande", "pequeno"])
+    a.add_argument("--caminhos", nargs="+", default=list(ARQUIVOS), choices=list(ARQUIVOS))
     a.add_argument("--ensaio", action="store_true", help="poucos dados, só para ver se roda; os números não valem")
     a = s.add_parser("relatar")
     a.add_argument("arquivo")

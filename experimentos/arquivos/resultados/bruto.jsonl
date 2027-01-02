@@ -1,0 +1,116 @@
+{"medida": "maquina", "commit": "b1a8fb1", "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz", "nucleos": 4, "python": "3.13.18", "torch": "2.16.0+cu132", "numpy": "2.6.0", "pyarrow": "27.0.0", "h5py": "3.16.0", "webdataset": "1.0.2", "av": "19.2.0", "memoria_gb": 15.7, "quando": "2027-01-02 00:25:14"}
+{"medida": "queda", "caminho": "npy", "ditas": 63, "certas": 63, "erro": ""}
+{"medida": "queda", "caminho": "hdf5", "ditas": 62, "certas": 0, "erro": "OSError: Unable to synchronously open file (bad object header version number)"}
+{"medida": "queda", "caminho": "hdf5 com flush", "ditas": 62, "certas": 62, "erro": ""}
+{"medida": "queda", "caminho": "webdataset", "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "parquet", "ditas": 61, "certas": 0, "erro": "ArrowInvalid: Parquet magic bytes not found in footer. Either the file is corrupted or this is not a parquet file."}
+{"medida": "queda", "caminho": "jepadb", "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "jepadb cifrado", "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "gerar", "videos": 48, "passos": 100, "decodificar_s": [0.03178019500046503, 0.023553562999950373, 0.022355279000294104, 0.019572397000047204, 0.021114623000357824, 0.022640248000243446, 0.022739674999684212, 0.021235510999758844, 0.021078380000290053, 0.024475883999912185, 0.021729057000811736, 0.024894557999687095, 0.023256409000168787, 0.02219014199999947, 0.02133861499987688, 0.022642367000116792, 0.02448086599997623, 0.020474277999710466, 0.02129204600078083, 0.0211016910006947, 0.022615056000176992, 0.021171696999772394, 0.019581125000513566, 0.022395752999727847, 0.023853507000239915, 0.023714340999504202, 0.02524956000070233, 0.021476517999872158, 0.021952076999696146, 0.023371375999886368, 0.02692455099986546, 0.02280183200036845, 0.025832592000369914, 0.02562551600021834, 0.023634067000784853, 0.023147287000028882, 0.02271959599966067, 0.02538313900004141, 0.023477683000237448, 0.021319739000318805, 0.02299044400024286, 0.024805025000205205, 0.026222206000056758, 0.01962139700026455, 0.02566508099971543, 0.02713215299991134, 0.025014757999997528, 0.025836768999397464], "encoder_s": [0.9667212269996526, 0.7505344979999791, 0.8934343729997636, 0.7776328899999498, 0.9445471889994224, 0.924492917999487, 0.9223532760006492, 0.7898885889999292, 0.8537897039996096, 0.8840325929995743, 1.0800531549994048, 1.1501841460003561, 0.814412380000249, 0.8234419560003516, 0.8095767539998633, 0.799250939000558, 0.7779656480006452, 0.753720384999724, 0.7630943770000158, 0.951061793000008, 0.7786533480002618, 0.8129754239998874, 0.7930794949998017, 0.7365448919999835, 0.8302212509997844, 0.9446051639997677, 0.92057712299993, 0.8358655980000549, 0.930455443000028, 1.6376399900000251, 1.044790388000365, 0.8523275420002392, 0.8602262639997207, 0.9943249460002335, 0.7896110439996846, 1.567984332999913, 1.053426887000569, 0.8745562530002644, 0.7977272660000381, 0.8325930970004265, 0.923726799999713, 0.9549586319999435, 0.9514634429997386, 0.7692708159993344, 0.7959754710000198, 0.838547483000184, 0.9214197250003053, 0.8626053820007655], "video_bytes": 4114168}
+{"medida": "ler", "dados": "grande", "caminho": "video, so decodificar", "processos": 0, "frio": false, "janelas_s": [187.5644097800367, 190.2087936111986, 179.41772799109356]}
+{"medida": "ler", "dados": "grande", "caminho": "video, so decodificar", "processos": 2, "frio": false, "janelas_s": [262.10905778767113, 274.9126403311277, 278.10608826865604]}
+{"medida": "guardar", "dados": "grande", "caminho": "npy", "segundos": [0.7890472850003789, 0.7142024889999448, 0.6963097770003515], "bytes": 944111616, "vetores": 943756800}
+{"medida": "ler", "dados": "grande", "caminho": "npy", "processos": 0, "frio": true, "janelas_s": [399.5030696956828, 319.3555707126619, 407.00111210080024]}
+{"medida": "ler", "dados": "grande", "caminho": "npy", "processos": 0, "frio": false, "janelas_s": [2032.2290040176258, 857.2358226632392, 2215.5465250199677]}
+{"medida": "ler", "dados": "grande", "caminho": "npy", "processos": 2, "frio": true, "janelas_s": [615.1397768495184, 501.02200232889277, 563.6035545719993]}
+{"medida": "ler", "dados": "grande", "caminho": "npy", "processos": 2, "frio": false, "janelas_s": [1143.6742532370845, 1152.3683109346687, 1034.0787949112841]}
+{"medida": "guardar", "dados": "grande", "caminho": "hdf5", "segundos": [0.629407411000102, 0.6126183249998576, 0.6324228150006093], "bytes": 943853568, "vetores": 943756800}
+{"medida": "ler", "dados": "grande", "caminho": "hdf5", "processos": 0, "frio": true, "janelas_s": [347.30275892058955, 368.81212565932964, 357.5741557628017]}
+{"medida": "ler", "dados": "grande", "caminho": "hdf5", "processos": 0, "frio": false, "janelas_s": [955.6800749223917, 977.4225308778312, 1034.2865466519704]}
+{"medida": "ler", "dados": "grande", "caminho": "hdf5", "processos": 2, "frio": true, "janelas_s": [633.3126194495086, 669.0543950892035, 599.0975494067733]}
+{"medida": "ler", "dados": "grande", "caminho": "hdf5", "processos": 2, "frio": false, "janelas_s": [847.8064453820659, 872.3893790074652, 848.3499083487413]}
+{"medida": "guardar", "dados": "grande", "caminho": "webdataset", "segundos": [1.2561043150008118, 1.2787374620002083, 1.3157724900001995], "bytes": 907186176, "vetores": 943756800}
+{"medida": "ler", "dados": "grande", "caminho": "webdataset", "processos": 0, "frio": true, "janelas_s": [173.95074003670092, 167.70338767857578, 186.94797269285297]}
+{"medida": "ler", "dados": "grande", "caminho": "webdataset", "processos": 0, "frio": false, "janelas_s": [310.10102130050484, 321.5763810972955, 335.52158938965414]}
+{"medida": "ler", "dados": "grande", "caminho": "webdataset", "processos": 2, "frio": true, "janelas_s": [322.9173362002209, 368.79231643122307, 330.2650050537073]}
+{"medida": "ler", "dados": "grande", "caminho": "webdataset", "processos": 2, "frio": false, "janelas_s": [397.24926036520475, 399.62640531509044, 408.8239622567446]}
+{"medida": "guardar", "dados": "grande", "caminho": "parquet", "segundos": [0.8814180979998127, 0.8873982099994464, 0.82501271000001], "bytes": 943915008, "vetores": 943756800}
+{"medida": "ler", "dados": "grande", "caminho": "parquet", "processos": 0, "frio": true, "janelas_s": [266.79224203061983, 249.86791850314088, 266.2955651093507]}
+{"medida": "ler", "dados": "grande", "caminho": "parquet", "processos": 0, "frio": false, "janelas_s": [593.5697848877744, 620.0364299460217, 623.208614202442]}
+{"medida": "ler", "dados": "grande", "caminho": "parquet", "processos": 2, "frio": true, "janelas_s": [485.83381471394745, 377.08097546205414, 459.44820354215847]}
+{"medida": "ler", "dados": "grande", "caminho": "parquet", "processos": 2, "frio": false, "janelas_s": [796.7202282416665, 817.3562373627063, 772.9053595612339]}
+{"medida": "guardar", "dados": "grande", "caminho": "jepadb", "segundos": [5.623323552000329, 5.702245021999261, 5.6231455930001175], "bytes": 948830208, "vetores": 943756800}
+{"medida": "espera do vigia", "dados": "grande", "caminho": "jepadb", "segundos": 5.508850589999383}
+{"medida": "ler", "dados": "grande", "caminho": "jepadb", "processos": 0, "frio": true, "janelas_s": [298.7506675551641, 329.2393931035545, 303.93521195409846]}
+{"medida": "ler", "dados": "grande", "caminho": "jepadb", "processos": 0, "frio": false, "janelas_s": [315.14309708336157, 339.51591729193666, 306.7320386929137]}
+{"medida": "ler", "dados": "grande", "caminho": "jepadb", "processos": 2, "frio": true, "janelas_s": [371.91536093934906, 360.5621969358072, 403.4406611565467]}
+{"medida": "ler", "dados": "grande", "caminho": "jepadb", "processos": 2, "frio": false, "janelas_s": [362.248827480956, 366.315132865295, 375.5535401320285]}
+{"medida": "guardar", "dados": "grande", "caminho": "jepadb cifrado", "segundos": [7.4339933800001745, 7.894958473999395, 7.865563354999722], "bytes": 948842496, "vetores": 943756800}
+{"medida": "espera do vigia", "dados": "grande", "caminho": "jepadb cifrado", "segundos": 5.608471614999871}
+{"medida": "ler", "dados": "grande", "caminho": "jepadb cifrado", "processos": 0, "frio": true, "janelas_s": [196.24034813961106, 190.54394436887125, 194.88060372488914]}
+{"medida": "ler", "dados": "grande", "caminho": "jepadb cifrado", "processos": 0, "frio": false, "janelas_s": [219.19868367523657, 220.59690248461558, 222.37163226756618]}
+{"medida": "ler", "dados": "grande", "caminho": "jepadb cifrado", "processos": 2, "frio": true, "janelas_s": [234.15467466964157, 256.4921179022005, 273.64476829871086]}
+{"medida": "ler", "dados": "grande", "caminho": "jepadb cifrado", "processos": 2, "frio": false, "janelas_s": [226.8478683187854, 222.11952487747635, 229.87215335215515]}
+{"medida": "guardar", "dados": "pequeno", "caminho": "npy", "segundos": [0.6734808129995145, 0.6890372079997178, 0.6328372759999183], "bytes": 371916800, "vetores": 369280000}
+{"medida": "ler", "dados": "pequeno", "caminho": "npy", "processos": 0, "frio": true, "janelas_s": [6143.324199351998, 6239.607535827301, 6531.75254520719]}
+{"medida": "ler", "dados": "pequeno", "caminho": "npy", "processos": 0, "frio": false, "janelas_s": [74689.52690311895, 83743.41788065789, 86782.86439992765]}
+{"medida": "ler", "dados": "pequeno", "caminho": "npy", "processos": 2, "frio": true, "janelas_s": [10122.061580862925, 8289.164938670887, 9329.308628447856]}
+{"medida": "ler", "dados": "pequeno", "caminho": "npy", "processos": 2, "frio": false, "janelas_s": [25550.05188336579, 25315.18044571547, 27175.880313277055]}
+{"medida": "guardar", "dados": "pequeno", "caminho": "hdf5", "segundos": [0.43638170000031096, 0.381490230000054, 0.4079703800007337], "bytes": 370057216, "vetores": 369280000}
+{"medida": "ler", "dados": "pequeno", "caminho": "hdf5", "processos": 0, "frio": true, "janelas_s": [1825.8437656445642, 1810.5596506188263, 1912.382480766183]}
+{"medida": "ler", "dados": "pequeno", "caminho": "hdf5", "processos": 0, "frio": false, "janelas_s": [3412.1996666243517, 2796.733379533535, 3510.124341218598]}
+{"medida": "ler", "dados": "pequeno", "caminho": "hdf5", "processos": 2, "frio": true, "janelas_s": [3371.078213711088, 3181.6671372591186, 3133.353650789307]}
+{"medida": "ler", "dados": "pequeno", "caminho": "hdf5", "processos": 2, "frio": false, "janelas_s": [5505.611755281178, 5719.365059512827, 5465.920840340911]}
+{"medida": "guardar", "dados": "pequeno", "caminho": "webdataset", "segundos": [3.3529601870004626, 3.17896409199966, 3.4689192610003374], "bytes": 450588672, "vetores": 369280000}
+{"medida": "ler", "dados": "pequeno", "caminho": "webdataset", "processos": 0, "frio": true, "janelas_s": [4534.523854959015, 3855.3483548246336, 5216.324571739092]}
+{"medida": "ler", "dados": "pequeno", "caminho": "webdataset", "processos": 0, "frio": false, "janelas_s": [3966.6817349832654, 5546.70655253752, 4672.346158728412]}
+{"medida": "ler", "dados": "pequeno", "caminho": "webdataset", "processos": 2, "frio": true, "janelas_s": [4619.698670561573, 4756.808958134036, 4904.831040379445]}
+{"medida": "ler", "dados": "pequeno", "caminho": "webdataset", "processos": 2, "frio": false, "janelas_s": [4949.953995920271, 5241.509324413793, 5525.407116276012]}
+{"medida": "guardar", "dados": "pequeno", "caminho": "parquet", "segundos": [0.5038464020008178, 0.6353085360005934, 0.5590448310003922], "bytes": 371683328, "vetores": 369280000}
+{"medida": "ler", "dados": "pequeno", "caminho": "parquet", "processos": 0, "frio": true, "janelas_s": [4300.772482519592, 3724.010423671591, 3583.677649288826]}
+{"medida": "ler", "dados": "pequeno", "caminho": "parquet", "processos": 0, "frio": false, "janelas_s": [7580.182985491644, 7390.232484904028, 7310.588770744837]}
+{"medida": "ler", "dados": "pequeno", "caminho": "parquet", "processos": 2, "frio": true, "janelas_s": [7175.230234705211, 7350.323100743285, 6998.412053009218]}
+{"medida": "ler", "dados": "pequeno", "caminho": "parquet", "processos": 2, "frio": false, "janelas_s": [10456.478671178045, 11388.373880708326, 10061.006365926973]}
+{"medida": "guardar", "dados": "pequeno", "caminho": "jepadb", "segundos": [25.125166295999406, 25.03053255099985, 25.018366110999523], "bytes": 411951104, "vetores": 369280000}
+{"medida": "espera do vigia", "dados": "pequeno", "caminho": "jepadb", "segundos": 5.10958281800049}
+{"medida": "ler", "dados": "pequeno", "caminho": "jepadb", "processos": 0, "frio": true, "janelas_s": [10583.907535761316, 10845.411424200378, 11126.437464388382]}
+{"medida": "ler", "dados": "pequeno", "caminho": "jepadb", "processos": 0, "frio": false, "janelas_s": [25865.599986428035, 27264.590380059013, 26621.812249092884]}
+{"medida": "ler", "dados": "pequeno", "caminho": "jepadb", "processos": 2, "frio": true, "janelas_s": [8942.216106344264, 7855.368968175266, 8296.259065559787]}
+{"medida": "ler", "dados": "pequeno", "caminho": "jepadb", "processos": 2, "frio": false, "janelas_s": [7933.101795982923, 8289.976761498612, 8257.866534443077]}
+{"medida": "maquina", "commit": "8dd1e45", "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz", "nucleos": 4, "python": "3.13.18", "torch": "2.16.0+cu132", "numpy": "2.6.0", "pyarrow": "27.0.0", "h5py": "3.16.0", "webdataset": "1.0.2", "av": "19.2.0", "memoria_gb": 15.7, "quando": "2027-01-02 00:34:59"}
+{"medida": "guardar", "dados": "pequeno", "caminho": "jepadb cifrado", "segundos": [24.703790747000312, 24.53147236699988, 24.72676508600034], "bytes": 411996160, "vetores": 369280000}
+{"medida": "espera do vigia", "dados": "pequeno", "caminho": "jepadb cifrado", "segundos": 5.1039746260003085}
+{"medida": "ler", "dados": "pequeno", "caminho": "jepadb cifrado", "processos": 0, "frio": true, "janelas_s": [8280.545949386931, 8151.869624719559, 8582.990813421473]}
+{"medida": "ler", "dados": "pequeno", "caminho": "jepadb cifrado", "processos": 0, "frio": false, "janelas_s": [12599.681945067576, 13528.959717346333, 13360.122094190214]}
+{"medida": "ler", "dados": "pequeno", "caminho": "jepadb cifrado", "processos": 2, "frio": true, "janelas_s": [10403.636323328492, 8782.515477599714, 7991.003814092517]}
+{"medida": "ler", "dados": "pequeno", "caminho": "jepadb cifrado", "processos": 2, "frio": false, "janelas_s": [8080.12063702771, 8041.027902732438, 8298.692840404658]}
+{"medida": "queda", "caminho": "hdf5", "vez": 0, "ditas": 68, "certas": 0, "erro": "OSError: Unable to synchronously open file (bad object header version number)"}
+{"medida": "queda", "caminho": "hdf5", "vez": 1, "ditas": 66, "certas": 0, "erro": "OSError: Unable to synchronously open file (bad object header version number)"}
+{"medida": "queda", "caminho": "hdf5", "vez": 2, "ditas": 62, "certas": 0, "erro": "OSError: Unable to synchronously open file (bad object header version number)"}
+{"medida": "queda", "caminho": "hdf5", "vez": 3, "ditas": 61, "certas": 0, "erro": "OSError: Unable to synchronously open file (bad object header version number)"}
+{"medida": "queda", "caminho": "hdf5", "vez": 4, "ditas": 72, "certas": 0, "erro": "OSError: Unable to synchronously open file (bad object header version number)"}
+{"medida": "queda", "caminho": "hdf5 com flush", "vez": 0, "ditas": 67, "certas": 67, "erro": ""}
+{"medida": "queda", "caminho": "hdf5 com flush", "vez": 1, "ditas": 64, "certas": 64, "erro": ""}
+{"medida": "queda", "caminho": "hdf5 com flush", "vez": 2, "ditas": 63, "certas": 63, "erro": ""}
+{"medida": "queda", "caminho": "hdf5 com flush", "vez": 3, "ditas": 61, "certas": 61, "erro": ""}
+{"medida": "queda", "caminho": "hdf5 com flush", "vez": 4, "ditas": 70, "certas": 70, "erro": ""}
+{"medida": "queda", "caminho": "jepadb cifrado", "vez": 0, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "jepadb cifrado", "vez": 1, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "jepadb cifrado", "vez": 2, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "jepadb cifrado", "vez": 3, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "jepadb cifrado", "vez": 4, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "jepadb", "vez": 0, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "jepadb", "vez": 1, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "jepadb", "vez": 2, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "jepadb", "vez": 3, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "jepadb", "vez": 4, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "npy", "vez": 0, "ditas": 70, "certas": 70, "erro": ""}
+{"medida": "queda", "caminho": "npy", "vez": 1, "ditas": 65, "certas": 65, "erro": ""}
+{"medida": "queda", "caminho": "npy", "vez": 2, "ditas": 63, "certas": 63, "erro": ""}
+{"medida": "queda", "caminho": "npy", "vez": 3, "ditas": 61, "certas": 61, "erro": ""}
+{"medida": "queda", "caminho": "npy", "vez": 4, "ditas": 72, "certas": 72, "erro": ""}
+{"medida": "queda", "caminho": "parquet", "vez": 0, "ditas": 71, "certas": 0, "erro": "ArrowInvalid: Parquet magic bytes not found in footer. Either the file is corrupted or this is not a parquet file."}
+{"medida": "queda", "caminho": "parquet", "vez": 1, "ditas": 66, "certas": 0, "erro": "ArrowInvalid: Parquet magic bytes not found in footer. Either the file is corrupted or this is not a parquet file."}
+{"medida": "queda", "caminho": "parquet", "vez": 2, "ditas": 63, "certas": 0, "erro": "ArrowInvalid: Parquet magic bytes not found in footer. Either the file is corrupted or this is not a parquet file."}
+{"medida": "queda", "caminho": "parquet", "vez": 3, "ditas": 61, "certas": 0, "erro": "ArrowInvalid: Parquet magic bytes not found in footer. Either the file is corrupted or this is not a parquet file."}
+{"medida": "queda", "caminho": "parquet", "vez": 4, "ditas": 71, "certas": 0, "erro": "ArrowInvalid: Parquet magic bytes not found in footer. Either the file is corrupted or this is not a parquet file."}
+{"medida": "queda", "caminho": "webdataset", "vez": 0, "ditas": 63, "certas": 63, "erro": ""}
+{"medida": "queda", "caminho": "webdataset", "vez": 1, "ditas": 62, "certas": 62, "erro": ""}
+{"medida": "queda", "caminho": "webdataset", "vez": 2, "ditas": 61, "certas": 61, "erro": ""}
+{"medida": "queda", "caminho": "webdataset", "vez": 3, "ditas": 60, "certas": 60, "erro": ""}
+{"medida": "queda", "caminho": "webdataset", "vez": 4, "ditas": 64, "certas": 63, "erro": ""}
+{"medida": "maquina", "commit": "f91ef65", "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz", "nucleos": 4, "python": "3.13.18", "torch": "2.16.0+cu132", "numpy": "2.6.0", "pyarrow": "27.0.0", "h5py": "3.16.0", "webdataset": "1.0.2", "av": "19.2.0", "memoria_gb": 15.7, "quando": "2027-01-02 00:38:37"}
+{"medida": "gravadores", "caminho": "jepadb", "juntos": 1, "trajetorias_s": [15.917986015342148, 15.995585607385344, 15.944689062478973]}
+{"medida": "gravadores", "caminho": "jepadb", "juntos": 8, "trajetorias_s": [63.69651573921646, 70.53981052747186, 70.18544366693263]}
+{"medida": "gravadores", "caminho": "jepadb", "juntos": 32, "trajetorias_s": [70.20845144794039, 67.8518874231234, 65.56595248286536]}
+{"medida": "gravadores", "caminho": "npy com fsync", "juntos": 1, "trajetorias_s": [424.2723860368811, 414.9445232759249, 406.3265280145784]}

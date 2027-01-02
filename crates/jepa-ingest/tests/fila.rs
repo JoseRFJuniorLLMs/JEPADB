@@ -421,6 +421,61 @@ fn falha_do_disco_volta_para_quem_mandou() {
     assert_eq!(b.stored(c.track(b.epoch)), (0..40).collect::<Vec<i64>>());
 }
 
+/// O bloco que não fecha, no meio de um pedido: os passos que faltavam não podem
+/// tomar o número dos que se perderam, e quem mandou tem de saber.
+#[test]
+fn jepa_0001_r1_bloco_que_nao_fecha_devolve_o_pedido_inteiro() {
+    for (sent, fail_at) in [(40, 0), (40, 20), (16, 0), (33, 1)] {
+        let b = Bank::new(IngestConfig::default());
+        let seal = Arc::new(FailingSeal::default());
+        seal.left.store(-1, std::sync::atomic::Ordering::SeqCst);
+        *b.store.seal.lock().unwrap() = Some(seal.clone());
+        let (c, t) = b.track("a");
+        seal.left
+            .store(fail_at, std::sync::atomic::Ordering::SeqCst);
+        let e = t.submit(0, &steps(0..sent)).unwrap_err();
+        assert_eq!(e.code(), "JEPA_E_IO", "{e}");
+        b.ingest.flush();
+        assert_eq!((t.next_step(), t.durable_step()), (0, 0));
+        let s = b.ingest.status();
+        assert_eq!((s.queued_bytes, s.ready_blocks), (0, 0), "{s:?}");
+
+        let again = t.submit(0, &steps(0..sent)).unwrap();
+        b.ingest.flush();
+        assert_eq!(again.poll().unwrap().unwrap().steps, 0..sent);
+        let snap = b.store.snapshot();
+        let mut next = 0;
+        for k in snap.blocks_in(c.track(b.epoch), 0..u32::MAX) {
+            assert_eq!(k.block.first_step, next);
+            // O instante de captura do teste é o número do passo.
+            assert_eq!(k.block.min_ts_capture_us, i64::from(next));
+            next += u32::from(k.block.step_count);
+        }
+        assert_eq!(next, sent);
+    }
+}
+
+/// A espera entre commits é de quem configura, e pode passar do teto do aviso.
+#[test]
+fn fila_cheia_com_espera_longa_entre_commits() {
+    let b = Bank::new(IngestConfig {
+        queue_max_bytes: 3000,
+        commit_interval_ms: 8_000,
+        ..IngestConfig::default()
+    });
+    let (_, t) = b.track("a");
+    let mut n = 0;
+    let wait = loop {
+        match t.submit(n, &steps(n..n + 1)) {
+            Ok(k) => drop(k),
+            Err(Error::Busy { retry_after_ms }) => break retry_after_ms,
+            Err(e) => panic!("{e}"),
+        }
+        n += 1;
+    };
+    assert!((1..=8_000).contains(&wait), "{wait}");
+}
+
 #[test]
 fn fechar_a_trilha_nao_perde_o_que_foi_aceito() {
     let b = Bank::new(IngestConfig::default());

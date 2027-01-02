@@ -501,7 +501,12 @@ impl Db {
                 s.trajectory(*t).is_some_and(|t| s.is_encrypted(t))
             });
             if !opened.is_empty() {
-                self.keys.create(&opened)?;
+                self.keys
+                    .create(&opened)
+                    .map_err(|e| match self.keys.is_broken() {
+                        true => self.stop_writing("gravar chaves", e),
+                        false => e,
+                    })?;
             }
             (value, self.append(&mut newest, d)?, erased)
         };

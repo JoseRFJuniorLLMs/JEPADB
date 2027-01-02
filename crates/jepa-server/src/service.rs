@@ -338,10 +338,11 @@ impl JepaFlight {
             }
             Ok(())
         };
-        // Um erro no que chegou só é dito depois de confirmar o que veio antes.
-        let (received, confirmed): (Result<(), Status>, Result<(), Status>) =
-            tokio::join!(receive, confirm);
-        confirmed.and(received)
+        // Um erro no que chegou só é dito depois de confirmar o que veio antes. Um erro
+        // na gravação é dito na hora: o cliente pode estar calado, à espera dele.
+        let (received, ()): (Result<(), Status>, ()) =
+            tokio::try_join!(async { Ok(receive.await) }, confirm)?;
+        received
     }
 
     /// Manda os lotes que `make` produz, um por um, numa linha própria. O canal é

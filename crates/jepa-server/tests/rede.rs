@@ -504,6 +504,46 @@ async fn jepa_0009_r4_fila_cheia_avisa_e_nada_se_perde() {
     assert_eq!(&all[0]["action_in"], &sent["action_in"]);
 }
 
+/// Quem grava e deixa a conexão aberta, à espera da confirmação, fica sabendo na hora
+/// que a gravação foi recusada. Não pode esperar o próximo passo para saber.
+#[tokio::test(flavor = "multi_thread")]
+async fn jepa_0001_r6_quem_espera_com_a_conexao_aberta_recebe_o_erro() {
+    let slow = IngestConfig {
+        max_block_delay_ms: 300,
+        ..IngestConfig::default()
+    };
+    let s = start_with(ServerOptions::default(), slow).await;
+    let mut c = s.client().await;
+    let e = epoch(&s.db, "a", "f16").unwrap();
+    let open = json!({"source": "cam", "key": "t0", "without_people": true});
+    let t = action(&mut c, "open_trajectory", open.clone())
+        .await
+        .unwrap();
+    let order = json!({
+        "v": 1, "op": "append", "epoch": e, "trajectory": t["trajectory"],
+        "writer_token": t["writer_token"], "weights_sha256": "a".repeat(64),
+    });
+    let first = encode(&shape(Dtype::F16), &inputs(&world(1), 0, Dtype::F16)[..2]);
+    // O primeiro lote vai, e a conexão fica aberta.
+    let batches = futures::stream::iter([Ok(first)]).chain(futures::stream::pending());
+    let data = FlightDataEncoderBuilder::new()
+        .with_flight_descriptor(Some(FlightDescriptor::new_cmd(order.to_string())))
+        .build(batches);
+    let mut other = s.client().await;
+    let (_, answer) = tokio::join!(
+        async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            action(&mut other, "open_trajectory", open).await.unwrap()
+        },
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut replies = c.do_put(data).await?;
+            replies.try_next().await
+        })
+    );
+    let e = answer.expect("a resposta nunca veio").unwrap_err();
+    assert_eq!(code(e), "JEPA_E_FENCED");
+}
+
 /// A época passa pelo conjunto de referência mandado como lote Arrow: uma saída
 /// que varia é aprovada, e uma colapsada é reprovada e não recebe dado.
 #[tokio::test(flavor = "multi_thread")]

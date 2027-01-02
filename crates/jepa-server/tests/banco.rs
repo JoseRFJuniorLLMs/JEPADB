@@ -773,3 +773,26 @@ fn abrir_uma_trajetoria_e_um_registro_no_log() {
     assert_eq!((same, lsn()), (id, before + 2));
     assert!(newer > token);
 }
+
+/// Dois clientes reabrem a mesma trajetória ao mesmo tempo, como depois de uma queda da
+/// rede: um dos dois fica com ela, e esse consegue gravar.
+#[test]
+fn jepa_0001_r6_de_dois_que_abrem_juntos_um_grava() {
+    let (_m, db) = machine(9);
+    let e = epoch(&db, "a", "f16").unwrap();
+    let steps = inputs(&world(1), 0, Dtype::F16);
+    trajectory(&db, 0).unwrap();
+    for round in 0..300 {
+        let start = std::sync::Barrier::new(4);
+        let all: Vec<_> = std::thread::scope(|s| {
+            let open = || {
+                start.wait();
+                trajectory(&db, 0).unwrap()
+            };
+            let all: Vec<_> = (0..4).map(|_| s.spawn(open)).collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let last = all.into_iter().max_by_key(|t| t.1).unwrap();
+        append(&db, e, last, &steps[..1]).unwrap_or_else(|e| panic!("rodada {round}: {e}"));
+    }
+}

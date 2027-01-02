@@ -5,6 +5,7 @@
 
 import os
 import signal
+import time
 from pathlib import Path
 
 import numpy as np
@@ -140,10 +141,13 @@ def test_fechar_uma_trajetoria_curta_nao_espera_prazo(db, cheio):
 
     ep, acervo = cheio
     z, a = acervo[min(acervo)]
-    inicio = time.perf_counter()
+    demora = []
     for k in range(20):
+        inicio = time.perf_counter()
         grava(db, ep, f"curta{k}", z[:5], a)
-    assert time.perf_counter() - inicio < 20 * 0.15
+        demora.append(time.perf_counter() - inicio)
+    # Um prazo de 200 ms aparece em todas. Um disco lento, só em algumas.
+    assert sorted(demora)[5] < 0.15, demora
 
 
 def test_quem_treinou_com_a_gravacao(db):
@@ -189,6 +193,16 @@ def test_busca_traz_o_que_veio_depois(db, cheio):
     assert np.array_equal(outros.patches[0, :outros.steps[0]], onde)
     nenhum = db.search(ep, perto, except_trajectories=acervo)
     assert len(nenhum) == 0 and nenhum.summary.shape == (0, 17, 3)
+
+
+def test_busca_antes_do_vigia_avisa(db):
+    ep = nova_epoca(db, pesos=b"pesos de quem busca cedo")
+    z = passos(9, 5)[0]
+    with db.record(ep, source="camera de quem busca cedo") as t:
+        for x in z:
+            t.append(x)
+    with pytest.warns(UserWarning, match="esperam o vigia"):
+        assert len(db.search(ep, z[0].mean(0))) == 0
 
 
 def test_os_erros_chegam_com_o_codigo(db, cheio):
@@ -254,3 +268,19 @@ def test_apagada_nao_volta_por_lugar_nenhum(db):
     with pytest.raises(jepadb.JepaError, match="JEPA_E_SHREDDED"):
         db.read(t.trajectory, ep)
     assert db.erase(t.trajectory, person="teste")["erased"] == [t.trajectory]  # repetir é seguro
+
+
+def test_a_fonte_que_faz_pausa_nao_segura_os_ultimos_passos(db):
+    ep = nova_epoca(db, pesos=b"pesos de quem faz pausa")
+    z = passos(9, 5)[0]
+    esperando = lambda: db.status()["steps_by_health"].get("unknown", 0)
+    antes = esperando()
+    with db.record(ep, source="camera da pausa") as t:
+        for volta in (1, 2):  # a segunda pausa também conta
+            for x in z:
+                t.append(x)
+            fim = time.monotonic() + 5
+            while (chegou := esperando() - antes) < 5 * volta and time.monotonic() < fim:
+                time.sleep(0.02)
+            assert chegou == 5 * volta  # sem `flush`
+    assert np.array_equal(db.read(t.trajectory, ep).index, np.arange(10))

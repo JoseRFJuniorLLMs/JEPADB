@@ -438,7 +438,7 @@ def rodar(op):
             dito = {"caminho": caminho, "vez": v}
             if "gravar" in op.partes and caminho in ("jepadb", "jepadb cifrado", "arquivos"):
                 for fontes, ritmo, segundos, para_em in ((0, 0, 8, None), (4, 100, 26, None), (16, 25, 12, None),
-                                                         (4, 100, 10, 200)):
+                                                         (4, 100, 10, 200), (4, 100, 13, 400)):
                     anota(medida="gravar", **dito, fontes=fontes, ritmo=ritmo, para_em=para_em,
                           **ao_mesmo_tempo(caminho, pasta, fontes, ritmo, segundos, para_em))
             if "apagar" in op.partes and caminho != "arquivos numa pasta so":

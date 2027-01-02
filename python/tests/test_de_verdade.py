@@ -310,3 +310,34 @@ def test_a_fonte_que_faz_pausa_nao_segura_os_ultimos_passos(db):
                 time.sleep(0.02)
             assert chegou == 5 * volta  # sem `flush`
     assert np.array_equal(db.read(t.trajectory, ep).index, np.arange(10))
+
+
+def test_treinar_ao_vivo_sem_esperar_o_vigia(db):
+    """A fonte nem parou de gravar, e o treino já usa o que chegou. O que o vigia reprova sai."""
+    ep = nova_epoca(db, pesos=b"ao vivo")
+    z, a = passos(11, 60)
+    with db.record(ep, source="ao vivo", key="a") as t:
+        for i in range(40):
+            t.append(z[i], action=a[i] if i else None, ts=i)
+        t.flush()
+        pedido = {"window": 4, "batch_size": 64, "batches": 2, "seed": 3}
+        with pytest.raises(jepadb.JepaError, match="include_unjudged"):
+            next(db.replay(ep, **pedido))
+        lotes = list(db.replay(ep, **pedido, include_unjudged=True))
+        assert lotes[0].meta["windows"] == "37"
+        for b in lotes:
+            for k, de in enumerate(b.first_step):
+                assert np.array_equal(b.patches[k], z[de:de + 4])
+        for i in range(40, 60):
+            t.append(z[i], action=a[i], ts=i)
+        t.flush()
+        assert next(db.replay(ep, **pedido, include_unjudged=True)).meta["windows"] == "57"
+
+        # No meio do treino, o trecho de 10 a 49 é reprovado. O treino segue, sem ele.
+        treino = db.replay(ep, **{**pedido, "batches": 200}, include_unjudged=True)
+        next(treino)
+        db._act("set_health", {"epoch": ep.id, "trajectory": t.trajectory, "from": 10, "to": 50,
+                               "health": "quarantined", "person": "teste", "why": "vetor ruim"})
+        *_, ultimo = treino
+        assert set(ultimo.first_step) <= {*range(7), *range(50, 57)}
+        assert next(db.replay(ep, **pedido, include_unjudged=True)).meta["windows"] == "14"

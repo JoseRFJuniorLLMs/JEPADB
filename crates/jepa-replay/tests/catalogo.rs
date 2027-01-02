@@ -18,8 +18,15 @@ use mundo::{decision, track, watchdog, World};
 struct Step {
     born: Lsn,
     gap: bool,
-    healthy: bool,
+    /// `None`: o vigia ainda não julgou.
+    good: Option<bool>,
     signal: Signal,
+}
+
+impl Step {
+    fn serves(&self, policy: &ReplayPolicy) -> bool {
+        self.good.unwrap_or(policy.include_unjudged)
+    }
 }
 
 struct Notebook {
@@ -102,7 +109,7 @@ fn commit(w: &mut World, epoch: EpochId, t: &mut Notebook, n: u16, g: &mut Rng) 
     t.steps.extend((first..first + u32::from(n)).map(|s| Step {
         born: at.lsn,
         gap: missing.contains(&s),
-        healthy: false,
+        good: None,
         signal: Signal::NONE,
     }));
 }
@@ -167,7 +174,7 @@ fn by_hand(
                 first_step: i as u32,
                 step_count: 1,
                 born_lsn: s.born,
-                eligible: s.healthy,
+                eligible: s.serves(&policy),
                 imagined: t.imagined,
                 has_media: t.media,
                 missing_steps: if s.gap { vec![i as u32] } else { vec![] },
@@ -249,7 +256,7 @@ fn happen(
             // O catálogo recusa a mudança que não muda nada.
             if w.apply(asked).is_ok() {
                 for s in &mut t.steps[first as usize..end as usize] {
-                    s.healthy = to == Health::Healthy;
+                    s.good = Some(to == Health::Healthy);
                 }
             }
         }
@@ -304,6 +311,7 @@ fn jepa_0007_r1_r7_r9_a_tabela_do_catalogo_bate_com_o_caderno() {
                 recent_windows: g.between(1, 30),
                 delivery: [Delivery::Latents, Delivery::MediaOnly][g.index(2)],
                 include_imagined: g.below(2) == 0,
+                include_unjudged: g.below(2) == 0,
                 ..ReplayPolicy::jepadb(2, 1)
             };
             let at = w.snap.lsn();
@@ -368,13 +376,20 @@ fn jepa_0006_r9_jepa_0007_r13_a_tabela_perde_so_as_janelas_que_sairam() {
         for _ in 0..g.between(20, 60) {
             happen(&mut w, &mut notes, &mut g, epoch, &mine, &other);
         }
-        // Quase tudo bom antes: o que interessa aqui é o que se perde depois.
+        // Quase tudo bom antes: o que interessa aqui é o que se perde depois. No treino ao
+        // vivo, um pedaço ainda espera o vigia.
+        let live = g.below(2) == 0;
         for t in &mut notes {
             let who = Actor::Person("ana".into());
             for (i, s) in t.steps.iter_mut().enumerate() {
+                if live && g.below(3) == 0 {
+                    continue;
+                }
                 let one = i as u32..i as u32 + 1;
                 let good = decision(Health::Healthy, who.clone(), track(epoch, t.id), one);
-                s.healthy |= w.apply(good).is_ok();
+                if w.apply(good).is_ok() {
+                    s.good = Some(true);
+                }
             }
         }
         let kind = seed as usize % 4;
@@ -382,6 +397,7 @@ fn jepa_0006_r9_jepa_0007_r13_a_tabela_perde_so_as_janelas_que_sairam() {
         let policy = ReplayPolicy {
             mix: simple_mixes()[kind],
             recent_windows: g.between(1, 30),
+            include_unjudged: live,
             ..ReplayPolicy::jepadb(len, 0)
         };
         let anchors: Vec<AnchorRange> = notes
@@ -408,7 +424,7 @@ fn jepa_0006_r9_jepa_0007_r13_a_tabela_perde_so_as_janelas_que_sairam() {
             t.is_some_and(|t| {
                 t.steps[x.first_step as usize..][..len as usize]
                     .iter()
-                    .all(|s| s.healthy)
+                    .all(|s| s.serves(&policy))
             })
         };
         let old = windows(&before);

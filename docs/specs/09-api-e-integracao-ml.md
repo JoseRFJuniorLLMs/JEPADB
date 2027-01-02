@@ -67,7 +67,7 @@ No `DoAction`, o nome da ordem é o tipo da ação, e o corpo é o JSON. No `DoP
 | `DoGet`, `op` | Campos |
 |---|---|
 | `read` | `trajectory`, `epoch`, `role?`, `from`, `to?`, `patches?`, `precision?` |
-| `replay` | `epoch`, `role?`, `window`, `context`, `batch_size`, `seed`, `first_batch?`, `stride?`, `batches?`, `lsn?`, `policy?`, `omega?`, `beta?`, `recent_windows?`, `signals? {bundle, horizon?, mask_policy?}`, `include_imagined?`, `media_only?`, `patches?`, `precision?`, `run?` |
+| `replay` | `epoch`, `role?`, `window`, `context`, `batch_size`, `seed`, `first_batch?`, `stride?`, `batches?`, `lsn?`, `policy?`, `omega?`, `beta?`, `recent_windows?`, `signals? {bundle, horizon?, mask_policy?}`, `include_imagined?`, `include_unjudged?`, `media_only?`, `patches?`, `precision?`, `run?` |
 | `search` | `epoch`, `role?`, `weights_sha256`, `vector`, `k?` (10), `horizon?` (16), `min_gap?`, `sources?`, `except_trajectories?`, `patches?` (**falso**), `signals? {bundle, horizon?, mask_policy?}`, `precision?`, `diagnostic?` |
 
 `role` só é obrigatório em época com codificadores de contexto e alvo diferentes. Uma época nova só recebe passos depois de `check_epoch` ou `approve_epoch`.

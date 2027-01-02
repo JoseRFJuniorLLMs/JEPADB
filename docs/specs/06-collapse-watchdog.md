@@ -105,7 +105,7 @@ stateDiagram-v2
     healthy --> retired
 ```
 
-Acrescentamos `unknown` aos cinco estados do texto inicial: dado recém-chegado ainda não foi avaliado, e chamá-lo de saudável seria mentira. Por padrão `unknown` **não** entra no replay. De `unknown` se vai direto para `quarantined`: o trecho com muitos NaN, ou a segunda janela de um colapso, não precisa passar por um estado que o deixaria ser sorteado.
+Acrescentamos `unknown` aos cinco estados do texto inicial: dado recém-chegado ainda não foi avaliado, e chamá-lo de saudável seria mentira. Por padrão `unknown` **não** entra no replay. Quem treina ao vivo pode pedir que entre (`include_unjudged`, [SPEC-007](07-active-replay-e-consultas.md#treinar-ao-vivo)). De `unknown` se vai direto para `quarantined`: o trecho com muitos NaN, ou a segunda janela de um colapso, não precisa passar por um estado que o deixaria ser sorteado.
 
 `healthy` e `suspect` são elegíveis; `suspect` vai com a marca. Depois que uma **pessoa** decide, o vigia não mexe mais naqueles passos, a não ser que ela os devolva com `recovering`. Trecho em `recovering` curto demais para medir espera uma pessoa: medido junto com os vizinhos bons, pareceria bom.
 
@@ -156,7 +156,7 @@ Estes valores, que são os da tabela de cima, são hipóteses, a ajustar com um 
 - **JEPA-0006-R2** Variância baixa sozinha NÃO DEVE causar quarentena.
 - **JEPA-0006-R3** Época nova DEVE passar pelo conjunto de referência antes de ficar `active`.
 - **JEPA-0006-R4** Toda decisão DEVE gravar medidas, linha de base, versão do vigia, janela e motivo.
-- **JEPA-0006-R5** Segmento `quarantined` ou `unknown` NÃO DEVE entrar em replay nem em índice padrão, e DEVE poder ser lido em modo diagnóstico.
+- **JEPA-0006-R5** Segmento `quarantined` ou `unknown` NÃO DEVE entrar em replay nem em índice padrão, e DEVE poder ser lido em modo diagnóstico. A única exceção é o `unknown` no replay de quem pede `include_unjudged`.
 - **JEPA-0006-R6** O vigia NÃO DEVE atrasar a confirmação da escrita, nem apagar dado.
 - **JEPA-0006-R7** Mudança manual DEVE registrar quem e por quê, sem apagar a decisão anterior.
 - **JEPA-0006-R8** Com menos de `watchdog.min_samples` (inicial: 4 × d) vetores, o resultado DEVE ser `unknown`.

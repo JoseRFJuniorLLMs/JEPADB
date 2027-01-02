@@ -31,6 +31,7 @@ use jepa_types::io::{Env, OpenMode};
 use jepa_types::{BlockCipher, Error, Result, TrajectoryId};
 use std::collections::HashMap;
 use std::fmt;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use zeroize::{Zeroize, Zeroizing};
@@ -435,8 +436,11 @@ impl KeyStore {
         let what = || format!("copiar as chaves para {}", dir.display());
         self.env.create_dir(dir).ctx(what)?;
         for n in 1..=k.file {
-            let b = self.env.read(&self.dir.join(name(n)), MAX_FILE);
-            let b = Zeroizing::new(b.ctx(what)?);
+            let b = match self.env.read(&self.dir.join(name(n)), MAX_FILE) {
+                // As chaves dele já se perderam, e a abertura disse. As outras vão.
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                b => Zeroizing::new(b.ctx(what)?),
+            };
             self.env.publish(&dir.join(name(n)), &b).ctx(what)?;
         }
         Ok(())
@@ -520,6 +524,11 @@ impl KeyStore {
         b.resize(at + SLOT, 0);
         let _ = antigo.write_all_at(0, &b).and_then(|()| antigo.sync());
         Ok(())
+    }
+
+    /// Uma gravação de chaves falhou, e não se sabe o que ficou no disco.
+    pub fn is_broken(&self) -> bool {
+        self.lock().dead
     }
 
     /// Se a trajetória tem chave viva.
@@ -679,6 +688,23 @@ mod tests {
             assert_eq!(r.live, 7);
             (1..8).for_each(|t| drop(selar(&k, t)));
         }
+    }
+
+    /// Um arquivo de chaves que se perdeu leva as dele. As outras ainda se copiam.
+    #[test]
+    fn arquivo_perdido_nao_impede_de_copiar_os_outros() {
+        let (d, para) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (k, _) = open(d.path(), None).unwrap();
+        k.create(&ids(1..1500)).unwrap();
+        let v = selar(&k, 1400);
+        drop(k);
+        std::fs::remove_file(d.path().join(name(1))).unwrap();
+        let (k, r) = open(d.path(), None).unwrap();
+        assert_eq!(r.live, 475);
+        k.copy_to(para.path()).unwrap();
+        let (copia, r) = open(para.path(), None).unwrap();
+        assert_eq!(r.live, 475);
+        assert_eq!(abrir(&copia, 1400, &v).unwrap(), b"trajetoria 1400");
     }
 
     /// Destruir a chave alcança toda cópia que este programa fez dela. Cada

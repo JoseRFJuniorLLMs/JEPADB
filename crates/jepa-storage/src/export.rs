@@ -11,7 +11,7 @@ use jepa_format::shard::ShardHeader;
 use jepa_types::error::IoContext;
 use jepa_types::io::{File, OpenMode};
 use jepa_types::{BlockRef, Error, Result, ShardId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,6 +37,8 @@ pub struct Export {
     dir: PathBuf,
     /// O que já foi, por arquivo e por lugar.
     done: BTreeMap<ShardId, BTreeMap<u64, BlockRef>>,
+    /// O que não se conseguiu ler: já foi dito, e a segunda volta não tenta outra vez.
+    lost: BTreeSet<(ShardId, u64)>,
     out: Exported,
 }
 
@@ -50,6 +52,7 @@ impl Storage {
             from: self.clone(),
             dir: dir.to_owned(),
             done: BTreeMap::new(),
+            lost: BTreeSet::new(),
             out: Exported::default(),
         })
     }
@@ -62,7 +65,8 @@ impl Export {
         let mut new: BTreeMap<ShardId, Vec<BlockRef>> = BTreeMap::new();
         for b in blocks {
             let had = self.done.get(&b.addr.shard);
-            if had.and_then(|d| d.get(&b.addr.offset)) != Some(&b) {
+            let lost = self.lost.contains(&(b.addr.shard, b.addr.offset));
+            if !lost && had.and_then(|d| d.get(&b.addr.offset)) != Some(&b) {
                 new.entry(b.addr.shard).or_default().push(b);
             }
         }
@@ -99,12 +103,16 @@ impl Export {
                 Err(e @ (Error::Corrupt(_) | Error::Format(_))) => {
                     let all = blocks.iter().map(|b| (*b, e.clone()));
                     self.out.damaged.extend(all);
+                    self.lost
+                        .extend(blocks.iter().map(|b| (shard, b.addr.offset)));
                     return Ok(());
                 }
                 Err(e) => return Err(e),
             };
             let to = self.open(shard, OpenMode::CreateNew)?;
             to.write_all_at(0, &header.encode()).ctx(what)?;
+            // Mesmo que nenhum bloco dele se leia, o arquivo já existe.
+            self.done.entry(shard).or_default();
             to
         };
         let mut loose = 0;
@@ -116,7 +124,10 @@ impl Export {
                     self.out.damaged.push((*b, e));
                     match self.inner().read(&b.addr, 0..b.addr.len) {
                         Ok(bytes) => bytes,
-                        Err(_) => continue,
+                        Err(_) => {
+                            self.lost.insert((shard, b.addr.offset));
+                            continue;
+                        }
                     }
                 }
                 Err(e) => return Err(e),

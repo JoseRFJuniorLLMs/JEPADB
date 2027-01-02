@@ -722,7 +722,8 @@ impl Database {
             .sum();
         match e {
             Error::NotFound(text) if waiting > 0 => Error::NotFound(format!(
-                "{text}; {waiting} passos ainda esperam o vigia, que avalia uma fonte parada depois de {} ms",
+                "{text}; {waiting} passos ainda esperam o vigia, que avalia uma fonte parada depois de {} ms. \
+                 Para treinar com eles agora, peça include_unjudged",
                 self.options.watchdog.idle_ms
             )),
             e => e,

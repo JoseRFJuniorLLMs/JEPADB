@@ -246,6 +246,34 @@ fn jepa_0008_r4_fsync_que_falha_para_a_escrita_e_nao_a_leitura() {
     assert!(parou >= 2, "só {parou} erros caíram em um fsync");
 }
 
+/// O mesmo quando a falha é no arquivo de chaves, ao abrir uma trajetória cifrada.
+#[test]
+fn jepa_0008_r4_fsync_que_falha_nas_chaves_tambem_para_a_escrita() {
+    let mut parou = 0;
+    for op in 1..12 {
+        let m = Machine::new(op);
+        let db = abre(m.env()).unwrap();
+        let x = trilha(&db, "t", false).unwrap();
+        m.disk.plan(op, Fault::Error);
+        let r = trilha(&db, "u", false);
+        m.disk.heal();
+        if db.read_only().is_some() {
+            parou += 1;
+            assert!(r.is_err());
+            assert_eq!(codigo(grava(&db, &x, 0..4)), "JEPA_E_READ_ONLY");
+        } else {
+            // Se não parou, continua servindo para tudo.
+            trilha(&db, "u", false).unwrap();
+            grava(&db, &x, 0..4).unwrap();
+        }
+        drop(db);
+        let db = abre(m.env()).unwrap();
+        trilha(&db, "u", false).unwrap();
+        sem_problemas(&db).unwrap();
+    }
+    assert!(parou >= 2, "só {parou} erros caíram em um fsync");
+}
+
 /// Sem *checkpoint*, com ele estragado, trocado pelo de outro banco ou de outra
 /// história: o catálogo sai igual, e a abertura diz o que recusou.
 #[test]

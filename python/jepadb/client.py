@@ -569,7 +569,8 @@ class Database:
     # ------------------------------------------------------------------ replay
 
     def replay(self, epoch, *, window, batch_size, context=1, seed=0, batches=None, first=0, stride=1, lsn=None,
-               policy="uniform", bundle=None, horizon=1, mask_policy="none", role=None, patches=True, **more):
+               policy="uniform", bundle=None, horizon=1, mask_policy="none", role=None, patches=True,
+               include_unjudged=False, **more):
         """Lotes de treino: os de número `first`, `first + stride`, ..., até antes de `batches`, ou sem fim.
 
         A mesma semente, no mesmo `lsn`, dá sempre os mesmos lotes, também depois de
@@ -580,10 +581,16 @@ class Database:
         `policy` é `"uniform"`, `"uniform_by_trajectory"`, `"jepadb"` (erro, recentes e
         âncoras) ou `"surprise_only"`. As duas últimas usam as medidas de `bundle`,
         devolvidas com `report` até o `lsn`. `patches=False` traz só o resumo de cada passo.
+
+        `include_unjudged=True` é para treinar ao vivo: entra também o que o vigia ainda não
+        julgou, em vez de esperar por ele. Se depois ele reprovar um trecho, os lotes seguintes
+        já vêm sem. Os que já saíram podem ter levado vetor ruim para o treino.
         """
         body = {"op": "replay", "epoch": epoch.id, "role": epoch.role(role), "window": window, "context": context,
                 "batch_size": batch_size, "seed": seed, "stride": stride, "policy": policy, "patches": patches,
                 "run": uuid.uuid4().hex, **more}
+        if include_unjudged:
+            body["include_unjudged"] = True
         if policy in ("jepadb", "surprise_only"):
             who = bundle.id if bundle else self._bundle(epoch.id, horizon)
             body["signals"] = {"bundle": who, "horizon": horizon, "mask_policy": mask_policy}

@@ -77,7 +77,7 @@ Os 5 % e 10 % são escolha nossa, para o resultado compensar a complexidade. O d
 |---|---|---|---|---|
 | I-JEPA-Agro (folhas de soja) | não | não | Época, índice, vigia, proveniência | Dados do dono; **modelo CC-BY-NC-4.0** |
 | Sintético do `jepa-testkit` | sim | sim | Replay, ruído, colapso, drift, com resposta conhecida | Nosso |
-| **PushT** (pessoas empurrando um bloco em T num simulador 2D), na versão do LeRobot | sim | sim | Replay, rollout, planejamento em máquina modesta. [Plano](../../experimentos/valor/PLANO-PUSHT.md) | MIT, pela página do conjunto |
+| **PushT** (pessoas empurrando um bloco em T num simulador 2D), na versão do LeRobot | sim | sim | Replay, rollout, planejamento em máquina modesta. [Plano](../../experimentos/valor/PLANO-PUSHT.md) | MIT, lida na página do conjunto em 02/01/2027 |
 | **DROID** (braço robótico real), só uma fração | sim | sim | Vídeo real; é o dado usado no V-JEPA 2-AC | **A conferir** para os dados |
 
 Recomendação: **sintético e PushT** no experimento. PushT é pequeno, tem ação e simulador. Nenhum dado entra no projeto antes de a licença ser lida na fonte e anotada aqui. O *encoder* também precisa de licença compatível: o do I-JEPA-Agro não serve para produto comercial.

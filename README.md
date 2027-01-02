@@ -114,7 +114,7 @@ pip install './python[torch]'
 python python/examples/video_to_training.py
 ```
 
-It invents a small video world, trains and freezes a tiny encoder, records what it saw, kills the server halfway through, goes on, checks that every step reads back the same, and trains a predictor with the batches the database delivers. [The Python page](python/README.md) explains how to record, train and search with your own encoder.
+It invents a small video world, trains and freezes a tiny encoder, records what it saw, kills the server halfway through, goes on, checks that every step reads back the same, and trains a predictor with the batches the database delivers. **To use it with your own encoder, start with the [user guide](docs/guide.md)**: recording, training, searching, erasing, backups and errors, with every command tested.
 
 ```bash
 cargo test --workspace            # tests, with the simulated machine that fails on purpose

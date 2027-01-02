@@ -2,7 +2,7 @@
 
 Escrito em 01/01/2027, 23:55 UTC, **antes** de ter os dados na máquina e de rodar qualquer coisa com eles. Depois do resultado nada daqui muda: o que mudar vai em "Desvios", com a hora e o motivo.
 
-**Estado: parado.** O endereço do conjunto, `huggingface.co`, é recusado pela rede da máquina em que rodamos. Não procuramos cópia nem espelho. O programa está pronto e ensaiado do começo ao fim com dados de mentira:
+**Estado: rodando desde 02/01/2027, 05:19 UTC.** O dono liberou o endereço às 01:05 UTC. O conjunto foi baixado uma vez, sem conta, às 01:07 UTC. O programa está pronto e ensaiado do começo ao fim com dados de mentira:
 
 ```
 python3 teste_pusht.py
@@ -26,7 +26,14 @@ No [primeiro experimento](RESULTADO.md) o mundo era inventado por nós, e escolh
 
 **Não é um robô de verdade.** Não há ruído de câmera, atraso, luz que muda nem objeto que escorrega. Um ganho aqui ainda não é ganho em robótica.
 
-**Licença.** A página do conjunto diz `mit`, lida em 01/01/2027 numa cópia guardada de 24/11/2026. A documentação do LanceDB diz Apache 2.0 para o mesmo conjunto. As duas permitem o uso; vale a da página de origem. O repositório do Diffusion Policy é MIT e não fala dos dados. Confere-se de novo ao baixar, e anota-se aqui a versão exata (o *commit* do conjunto).
+**Licença.** A página do conjunto diz `mit`, lida em 01/01/2027 numa cópia guardada de 24/11/2026. A documentação do LanceDB diz Apache 2.0 para o mesmo conjunto. As duas permitem o uso; vale a da página de origem. O repositório do Diffusion Policy é MIT e não fala dos dados. Confere-se de novo ao baixar, e anota-se aqui a versão exata (o *commit* do conjunto). **Conferido em 02/01/2027, 01:06 UTC, na própria página e no `README.md` dela: `mit`**, sem cadastro nem aceite. Versão `7628202a2180972f291ba1bc6723834921e72c19`, na arrumação v3 do LeRobot. Somas SHA-256:
+
+| Arquivo | Soma |
+|---|---|
+| `data/chunk-000/file-000.parquet` | `9abc0431f12d10c33b5b37b1bf1e6e557c8ae1c8c29fb86658969e48fcbbbf01` |
+| `videos/observation.image/chunk-000/file-000.mp4` | `f58d11857651dad5983c021b56a50a68a6ce19068834c1fb5cac099219fb3a78` |
+
+Os 25.650 quadros batem com a tabela: o círculo do empurrador está a 0,3 pixel de onde ela diz, na mediana, e a 1,2 em 99 % dos quadros. O bloco se mexe em 48 % das transições.
 
 ## Tarefa
 

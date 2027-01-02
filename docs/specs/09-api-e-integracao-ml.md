@@ -54,6 +54,7 @@ No `DoAction`, o nome da ordem é o tipo da ação, e o corpo é o JSON. No `DoP
 | `open_trajectory` | `source`, `key`, `domain?`, `without_people?`, `origin?`, `imagined_from?`, `media?`, `media_sha256?` | `trajectory`, `writer_token`, `next_step`, `tracks` |
 | `close_trajectory` | `trajectory`, `writer_token` | |
 | `set_health` | `epoch`, `role?`, `trajectory`, `from`, `to`, `health`, `person`, `why` | |
+| `erase_trajectory` | `trajectory`, ou `source` e `key`; `person`, `with_imagined?` | `erased`, `imagined_left`, `clear_bytes_left`. Não há volta: ver [SPEC-008](08-durabilidade-e-recuperacao.md#apagar-uma-trajetória) |
 | `status`, `verify` | | Situação, e conferência completa |
 
 | `DoPut`, `op` | Campos | Colunas do lote | Resposta (`app_metadata`) |
@@ -116,6 +117,8 @@ O `replay` devolve uma linha por janela:
 Com `media_only`, no lugar dos tensores vêm `media` e `media_sha256`, e nenhum latente.
 
 **Repetir um treino:** guarde `jepadb.lsn` da primeira resposta e mande-o em `lsn`. A mesma semente dá os mesmos lotes, também depois de gravar mais dados e de reiniciar o servidor. Para repartir entre `n` processos, o de número `k` pede `first_batch: k, stride: n`. Os lotes são anotados no log **antes** de sair: se um trecho for para a quarentena, dá para saber que rodada treinou com ele.
+
+**Trecho que sai no meio do treino.** Se um trecho vai para a quarentena ou é apagado enquanto os lotes saem, ele não vem mais a partir do lote seguinte. Os lotes continuam com `batch_size` linhas, sem linha vazia, e `probability` e `weight` passam a ser os da tabela sem ele. Retomar com o mesmo `lsn` dá os mesmos lotes, desde que nada mais tenha saído. `jepadb.table` e `jepadb.windows` são os do começo da resposta. Se não sobra nenhuma janela, o pedido termina em `JEPA_E_NOT_FOUND`.
 
 **A política padrão é `uniform`**, porque nenhuma outra treinou melhor no [experimento de valor](../../experimentos/valor/RESULTADO.md). As outras são `uniform_by_trajectory`, `jepadb` e `surprise_only`.
 

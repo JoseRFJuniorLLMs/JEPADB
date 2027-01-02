@@ -159,7 +159,8 @@ Estes valores e os da tabela de cima são hipóteses. Mudou uma regra, sobe a ve
 - Vigia parado: a escrita segue, e os segmentos ficam `unknown`. O atraso aparece em métrica.
 - Linha de base errada: uma pessoa registra outra e pede a reavaliação da fonte. As decisões antigas ficam.
 - Queda entre duas janelas: o que estava na memória se perde, e só atrasa. A segunda janela seguida de um colapso vira a primeira, e a linha de base de uma fonte nova recomeça a contar.
-- Bloco ilegível: o trecho dele vai para a quarentena, e o resto da fonte é avaliado.
+- Bloco ilegível, ou de chave perdida: o trecho dele vai para a quarentena, e o resto da fonte é avaliado.
+- Disco que falha ao ler uma fonte: ela fica para a ronda seguinte, e as outras são avaliadas.
 
 ## Critérios de aceitação
 
@@ -180,11 +181,12 @@ Com teste, em `crates/jepa-ingest/tests/vigia.rs` e `banco.rs`:
 - *Encoder* com uma camada zerada não vira época `active` (cobre JEPA-0006-R3).
 - Com o vigia travado em uma leitura, as câmeras continuam gravando (cobre JEPA-0006-R6).
 - O histórico de um segmento mostra todas as decisões, e dá a lista de lotes que o usaram (cobre JEPA-0006-R4, JEPA-0006-R7, JEPA-0006-R9 e JEPA-0006-R10).
+- Dez milhões de janelas sorteadas de um catálogo com trechos indo para a quarentena no meio do treino: nenhuma toca um deles (cobre JEPA-0006-R5 e JEPA-0006-R9). Está em `crates/jepa-replay/tests/catalogo.rs`, e o mesmo pelo servidor em `crates/jepa-server/tests/banco.rs`.
 - Do passo à decisão no banco de verdade, com cifra, e a decisão volta ao reabrir (cobre JEPA-0006-R5).
 
 Em 432 mundos inventados, 3,3 milhões de passos sem defeito, nenhum foi acusado ([saída](contas/resultado-entrada.txt)). É mundo gaussiano: não diz a taxa de alarme falso com câmera de verdade.
 
-**Falta:** segmento em quarentena ausente de 10 milhões de sorteios, com o replay ligado ao catálogo; e ajustar os limites com dado real.
+**Falta:** ajustar os limites com dado real.
 
 ## Questões em aberto
 

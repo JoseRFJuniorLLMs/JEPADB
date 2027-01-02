@@ -1,5 +1,6 @@
-//! Linha de comando: `jepadb init`, `serve`, `verify`, `status`.
+//! Linha de comando: `jepadb init`, `serve`, `verify`, `status`, `erase`.
 
+use crate::api::{parse, API_VERSION};
 use crate::auth::{Auth, TOKEN_FILE};
 use crate::db::{Database, DbOptions};
 use crate::dry::dry_run;
@@ -34,6 +35,7 @@ jepadb: banco de estados latentes e trajetórias para modelos JEPA
   jepadb serve  PASTA             põe o banco no ar; cria se não existir
   jepadb verify PASTA             confere log, catálogo, blocos e chaves, sem mudar nada
   jepadb status PASTA             o que há no banco
+  jepadb erase  PASTA             apaga uma trajetória para sempre, com a chave dela
 
 Opções:
   --listen ENDEREÇO               onde escutar; padrão 127.0.0.1:7432, e a porta 0
@@ -42,6 +44,12 @@ Opções:
   --tls-key ARQUIVO               chave do certificado, em PEM
   --master-key ARQUIVO            chave-mestra, guardada fora da pasta do banco
   --json                          resposta em JSON
+
+Para o erase:
+  --trajectory NÚMERO             qual apagar, ou, no lugar do número,
+  --source FONTE --key CHAVE      a fonte e a chave com que foi aberta
+  --person NOME                   quem mandou apagar; fica no log, com a hora
+  --with-imagined                 apaga também o que foi imaginado a partir dela
 
 O verify sai com 0 se está tudo certo, 1 se achou defeito e 2 se não conseguiu
 conferir.
@@ -57,6 +65,8 @@ pub struct Args {
     pub tls_key: Option<PathBuf>,
     pub master_key: Option<PathBuf>,
     pub json: bool,
+    /// Os campos da ordem `erase_trajectory`.
+    pub erase: serde_json::Map<String, Value>,
 }
 
 impl Args {
@@ -88,6 +98,19 @@ impl Args {
                 "--tls-key" => a.tls_key = Some(value()?.into()),
                 "--master-key" => a.master_key = Some(value()?.into()),
                 "--json" => a.json = true,
+                "--trajectory" => {
+                    let v = value()?;
+                    let n: u64 = v
+                        .parse()
+                        .map_err(|_| invalid(format!("{v}: esperava o número da trajetória")))?;
+                    a.erase.insert("trajectory".into(), n.into());
+                }
+                "--source" | "--key" | "--person" => {
+                    a.erase.insert(name[2..].to_owned(), value()?.into());
+                }
+                "--with-imagined" => {
+                    a.erase.insert("with_imagined".into(), true.into());
+                }
                 "-h" | "--help" | "-V" | "--version" => words.push(name),
                 n if n.starts_with('-') => return Err(invalid(format!("opção desconhecida: {n}"))),
                 _ => words.push(name),
@@ -127,6 +150,7 @@ pub fn run(env: &Env, args: impl IntoIterator<Item = String>, out: &mut dyn Writ
         "serve" => serve_command(env, &a, out),
         "verify" => verify_command(env, &a, out),
         "status" => status_command(env, &a, out),
+        "erase" => erase_command(env, &a, out),
         c => Err(Error::Invalid(format!(
             "comando desconhecido: {c}; veja jepadb --help"
         ))),
@@ -339,7 +363,7 @@ pub fn verify(env: &Env, a: &Args) -> Result<(i32, Value)> {
             (v, true)
         }
         // Há um servidor com o banco aberto: quem confere é ele.
-        Err(Error::Locked(_)) => (ask(env, a, "verify")?, true),
+        Err(Error::Locked(_)) => (ask(env, a, "verify", json!({}))?, true),
         // O estrago impede até de abrir.
         Err(e @ (Error::Corrupt(_) | Error::Format(_) | Error::KeyMissing(_))) => {
             (json!({"ok": false, "problems": [e.to_string()]}), false)
@@ -449,7 +473,7 @@ fn status_command(env: &Env, a: &Args, out: &mut dyn Write) -> Result<i32> {
                 .0
                 .status()
         }
-        Err(Error::Locked(_)) => ask(env, a, "status")?,
+        Err(Error::Locked(_)) => ask(env, a, "status", json!({}))?,
         Err(e) => return Err(e),
     };
     if a.json {
@@ -486,8 +510,58 @@ fn status_command(env: &Env, a: &Args, out: &mut dyn Write) -> Result<i32> {
     print(out, t.trim_end()).map(|()| 0)
 }
 
+/// Apaga uma trajetória, pelo servidor se houver um no ar.
+fn erase_command(env: &Env, a: &Args, out: &mut dyn Write) -> Result<i32> {
+    let mut order = Value::Object(a.erase.clone());
+    if order["person"].is_null() {
+        return Err(Error::Invalid(
+            "erase: diga quem mandou apagar, com --person".into(),
+        ));
+    }
+    // Sem isto, um nome de pasta errado criaria um banco.
+    let v = match open_dry(env, a) {
+        Ok((db, _)) => {
+            drop(db);
+            let options = DbOptions {
+                background: false,
+                ..DbOptions::default()
+            };
+            let db = Database::open(env.clone(), &a.dir, a.engine(env)?, options)?.0;
+            order["v"] = json!(API_VERSION);
+            let v = db.erase_trajectory(&parse(order.to_string().as_bytes())?)?;
+            db.close()?;
+            v
+        }
+        Err(Error::Locked(_)) => ask(env, a, "erase_trajectory", order)?,
+        Err(e) => return Err(e),
+    };
+    if a.json {
+        return print(out, &v.to_string()).map(|()| 0);
+    }
+    let list = |k: &str| {
+        let all = v[k].as_array().into_iter().flatten();
+        all.map(Value::to_string).collect::<Vec<_>>().join(", ")
+    };
+    let mut t = format!("apagada para sempre: trajetória {}\n", list("erased"));
+    let left = list("imagined_left");
+    if !left.is_empty() {
+        t += &format!(
+            "continuam no banco as imaginadas a partir dela: {left}. Para apagá-las também, repita com --trajectory {} --with-imagined\n",
+            v["trajectory"]
+        );
+    }
+    if v["clear_bytes_left"].as_u64().is_some_and(|n| n > 0) {
+        t += &format!(
+            "a fonte foi declarada sem pessoas, e {} bytes em claro dela ficam em arquivos que outras trajetórias usam\n",
+            v["clear_bytes_left"]
+        );
+    }
+    print(out, t.trim_end()).map(|()| 0)
+}
+
 /// Pergunta ao servidor que está com o banco aberto.
-fn ask(env: &Env, a: &Args, action: &str) -> Result<Value> {
+fn ask(env: &Env, a: &Args, action: &str, mut order: Value) -> Result<Value> {
+    order["v"] = json!(API_VERSION);
     let file = |name: &str| -> Result<String> {
         let p = a.dir.join(name);
         let b = env.read(&p, 4096).map_err(|e| {
@@ -531,7 +605,7 @@ fn ask(env: &Env, a: &Args, action: &str) -> Result<Value> {
         let mut c = FlightClient::new(to.connect().await.map_err(|e| other(&e))?);
         c.add_header("authorization", &format!("Bearer {token}"))
             .map_err(|_| other(&"senha de acesso com letra que não vai em cabeçalho"))?;
-        let order = Action::new(action, json!({"v": 1}).to_string());
+        let order = Action::new(action, order.to_string());
         let all: Vec<_> = c
             .do_action(order)
             .await

@@ -145,7 +145,7 @@ def guardar_webdataset(pasta, c, dados, feito=lambda k: None):
 def esquema_parquet(c):
     import pyarrow as pa
 
-    # Bytes de tamanho fixo. Como lista de `float16`, ler uma janela saiu 10 vezes mais lento.
+    # Bytes de tamanho fixo. Como lista de `float16`, ler uma janela saiu perto de 8 vezes mais lento.
     p, d = forma(c)
     return pa.schema([("trajetoria", pa.int32()), ("passo", pa.int32()), ("z", pa.binary(p * d * 2)), ("a", pa.binary(8))])
 
@@ -616,6 +616,8 @@ def relatar(op):
                 g = acha("guardar", c, nome)
                 custo = [faixa(g[0]["segundos"], 2), f"{g[0]['bytes'] / 1e6:.0f}"] if g else ["", ""]
                 print("| " + " | ".join([nome, *custo, *(ler.get((p, f), "") for f in (False, True) for p in (0, 2))]) + " |")
+    if gerar := next((x for x in linhas if x["medida"] == "gerar"), None):
+        a_conta(acha, gerar)
     print("\n## queda\n\n| Caminho | Dadas por gravadas | Lidas certas | Erro |\n|---|---|---|---|")
     for nome in dict.fromkeys(x["caminho"] for x in linhas if x["medida"] == "queda"):
         v = [x for x in linhas if x["medida"] == "queda" and x["caminho"] == nome]
@@ -631,6 +633,28 @@ def relatar(op):
             print(f"{x['caminho']}, {x['juntos']} ao mesmo tempo: {faixa(x['trajetorias_s'])} trajetórias por segundo")
         elif x["medida"] == "espera do vigia":
             print(f"espera do vigia, {x['dados']}, {x['caminho']}: {x['segundos']:.1f} s")
+
+
+def a_conta(acha, gerar):
+    """Gerar + guardar + ler, em segundos, conforme as passadas. Dados quentes, sem processo a mais."""
+    decodificar, encoder = sum(gerar["decodificar_s"]), sum(gerar["encoder_s"])
+    janelas = gerar["videos"] * gerar["passos"] // GRANDE["janela"]
+
+    def passada(nome):
+        x = next(x for x in acha("ler", "grande", nome) if x["processos"] == 0 and not x["frio"])
+        return janelas / statistics.median(x["janelas_s"])
+
+    video = passada("video, so decodificar") + encoder
+    print("\n## a conta toda, em segundos\n\n| Caminho | Antes de treinar | Cada passada | 1 | 10 | 100 | Empata com o vídeo em |")
+    print("|---|---|---|---|---|---|---|")
+    for nome in ("vídeo", *ARQUIVOS):
+        antes, cada, empata = 0.0, video, ""
+        if nome != "vídeo":
+            espera = sum(x["segundos"] for x in acha("espera do vigia", "grande", nome))
+            antes = decodificar + encoder + statistics.median(acha("guardar", "grande", nome)[0]["segundos"]) + espera
+            cada = passada(nome)
+            empata = f"{antes / (video - cada):.2f} passadas"
+        print(f"| {nome} | {antes:.1f} | {cada:.2f} | " + " | ".join(f"{antes + n * cada:.0f}" for n in (1, 10, 100)) + f" | {empata} |")
 
 
 if __name__ == "__main__":

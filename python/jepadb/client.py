@@ -29,48 +29,20 @@ def connect(where, *, token=None, ca=None):
 
     `where` é a pasta do banco, na mesma máquina, ou um endereço como
     `grpc+tls://treino.local:7432`, com `token` e, se o certificado for próprio,
-    o arquivo `ca`. Com a pasta, a porta e a senha são achadas lá dentro; se o
-    servidor não estiver no ar e o programa `jepadb` estiver instalado, ele sobe
-    junto e para quando o banco for fechado.
+    o arquivo `ca`.
+
+    Com a pasta, a porta e a senha são achadas lá dentro. Se o servidor não estiver no
+    ar e o programa `jepadb` estiver instalado, ele sobe junto, volta se cair, e para
+    quando o banco for fechado.
     """
     if "://" in str(where):
         if token is None:
             raise ValueError("com um endereço, diga também o token")
         return Database(str(where), token, ca=Path(ca).read_bytes() if ca else None)
-    folder = Path(where)
-    found = _running(folder)
-    if found:
-        return found
-    program = os.environ.get("JEPADB_BIN") or shutil.which("jepadb")
-    if not program:
-        raise Unreachable(
-            "JEPA_E_UNREACHABLE",
-            f"nenhum servidor no ar em {folder}, e o programa jepadb não está instalado; "
-            f"suba com `jepadb serve {folder}` ou diga onde ele está em JEPADB_BIN")
-    folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / "server.log", "ab") as log:
-        # Porta livre: dois bancos na mesma máquina não disputam a mesma.
-        server = subprocess.Popen([program, "serve", str(folder), "--listen", "127.0.0.1:0"],
-                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline and server.poll() is None:
-        found = _running(folder)
-        if found:
-            found._server = server
-            return found
-        time.sleep(0.02)
-    server.terminate()
-    tail = (folder / "server.log").read_text("utf-8", "replace")[-2000:]
-    raise Unreachable("JEPA_E_UNREACHABLE", f"o servidor não subiu:\n{tail}")
-
-
-def _running(folder):
-    try:
-        db = Database((folder / "endpoint").read_text().strip(), (folder / "token").read_text().strip())
-        db.status()
-        return db
-    except (FileNotFoundError, Unreachable):
-        return None
+    db = Database(None, None, folder=Path(where))
+    if not db._find():
+        db._start()
+    return db
 
 
 def _sha256(x):
@@ -180,23 +152,24 @@ class Batch:
 class Database:
     """Uma conexão. Pode ir para outro processo: lá ela abre a sua própria."""
 
-    def __init__(self, endpoint, token, ca=None):
+    def __init__(self, endpoint, token, *, ca=None, folder=None):
         self.endpoint = endpoint
         self._token = token
         self._ca = ca
+        self._folder = folder
         self._client = None
         self._pid = None
-        self._server = None
+        self._server = None  # só em quem subiu o servidor
         self._default_bundles = {}
 
     def __repr__(self):
         return f"Database({self.endpoint!r})"
 
     def __getstate__(self):
-        return {"endpoint": self.endpoint, "_token": self._token, "_ca": self._ca}
+        return {"endpoint": self.endpoint, "token": self._token, "ca": self._ca, "folder": self._folder}
 
     def __setstate__(self, state):
-        self.__init__(state["endpoint"], state["_token"], state["_ca"])
+        self.__init__(**state)
 
     def __enter__(self):
         return self
@@ -208,9 +181,7 @@ class Database:
         """Fecha a conexão e para o servidor, se foi este cliente que o subiu."""
         if self._pid not in (None, os.getpid()):
             return
-        if self._client is not None:
-            self._client.close()
-        self._client = None
+        self._hang_up()
         if self._server is not None:
             self._server.terminate()
             self._server.wait()
@@ -226,8 +197,84 @@ class Database:
                 "\"forkserver\" ou \"spawn\" (no PyTorch, use `Replay.loader`)")
         if self._client is None:
             extra = {"tls_root_certs": self._ca} if self._ca else {}
-            self._client, self._pid = flight.FlightClient(self.endpoint, **extra), os.getpid()
+            # Sem isto, uma conexão nova herda a espera da que caiu, que chega a 2 minutos.
+            own = [("grpc.use_local_subchannel_pool", 1)]
+            self._client, self._pid = flight.FlightClient(self.endpoint, generic_options=own, **extra), os.getpid()
         return self._client
+
+    def _hang_up(self):
+        if self._client is not None:
+            self._client.close()
+        self._client = None
+
+    def _find(self):
+        """Acha na pasta a porta e a senha de um servidor que esteja no ar."""
+        try:
+            self.endpoint = (self._folder / "endpoint").read_text().strip()
+            self._token = (self._folder / "token").read_text().strip()
+            self._hang_up()
+            self.status()
+            return True
+        except (FileNotFoundError, Unreachable):
+            return False
+
+    def _start(self):
+        """Sobe o servidor da pasta."""
+        program = os.environ.get("JEPADB_BIN") or shutil.which("jepadb")
+        if not program:
+            raise Unreachable(
+                "JEPA_E_UNREACHABLE",
+                f"nenhum servidor no ar em {self._folder}, e o programa jepadb não está instalado; "
+                f"suba com `jepadb serve {self._folder}` ou diga onde ele está em JEPADB_BIN")
+        self._folder.mkdir(parents=True, exist_ok=True)
+        told = self._folder / "server.log"
+        with open(told, "ab") as log:
+            # Porta livre: dois bancos na mesma máquina não disputam a mesma.
+            self._server = subprocess.Popen([program, "serve", str(self._folder), "--listen", "127.0.0.1:0"],
+                                            stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        deadline = time.monotonic() + 600  # reabrir um banco grande pode demorar
+        while time.monotonic() < deadline and self._server.poll() is None:
+            if self._find():
+                return
+            time.sleep(0.02)
+        self.close()
+        raise Unreachable(
+            "JEPA_E_UNREACHABLE", f"o servidor não subiu:\n{told.read_text('utf-8', 'replace')[-2000:]}")
+
+    def _reconnect(self):
+        """Depois de perder a conexão: outra, com o servidor de volta se era nosso e morreu."""
+        self._hang_up()
+        if self._server is not None and self._server.poll() is not None:
+            self._start()
+        elif self._folder is not None:
+            self._find()
+
+    def _patiently(self, send, timeout, progress=lambda: 0, waited=lambda s: None):
+        """Repete `send` enquanto o banco estiver cheio ou fora do ar.
+
+        Desiste com o erro só depois de `timeout` segundos sem avançar. Nada é
+        descartado em silêncio.
+        """
+        since, mark, pause = time.monotonic(), progress(), 0.05
+        while True:
+            try:
+                return send()
+            except (Busy, Unreachable) as e:
+                why = e
+            except WIRE as e:
+                why = translate(e)
+            if not isinstance(why, (Busy, Unreachable)):
+                raise why
+            now = time.monotonic()
+            if progress() != mark:
+                since, mark, pause = now, progress(), 0.05
+            if now - since > timeout:
+                raise why
+            time.sleep(why.retry_after if isinstance(why, Busy) else pause)
+            pause = min(pause * 2, 2)
+            if isinstance(why, Unreachable):
+                self._reconnect()
+            waited(time.monotonic() - now)
 
     def _options(self, timeout=None):
         return flight.FlightCallOptions(timeout=timeout, headers=[(b"authorization", b"Bearer " + self._token.encode())])
@@ -442,6 +489,8 @@ class Database:
                     raise
                 time.sleep(e.retry_after if isinstance(e, Busy) else pause)
                 pause = min(pause * 2, 2)
+                if isinstance(e, Unreachable):
+                    self._reconnect()
 
     def report(self, batch, *, surprise=None, uncertainty=None, gain=None, cost=None, bundle=None, horizon=1,
                mask_policy="none"):
@@ -472,7 +521,7 @@ class Database:
                     "bundle": bundle.id if bundle else self._bundle(int(batch.meta["epoch"]), horizon),
                     "mask_policy": mask_policy}
             rows = wire.signals_batch(where[0], where[1], means)
-            _patiently(lambda: self._put(head, [rows]), 60)
+            self._patiently(lambda: self._put(head, [rows]), 60)
 
     def _put(self, head, parts):
         """Uma gravação curta: manda tudo, e devolve as respostas."""
@@ -527,33 +576,6 @@ def _join(parts):
         out.append(np.concatenate([
             c if c is not None else np.full((k, *like.shape[1:]), fill, like.dtype) for c, k in zip(cols, n)]))
     return out
-
-
-def _patiently(send, timeout, progress=lambda: 0, waited=lambda s: None):
-    """Repete `send` enquanto o banco estiver cheio ou fora do ar.
-
-    Desiste com o erro só depois de `timeout` segundos sem avançar. Nada é
-    descartado em silêncio.
-    """
-    since, mark, pause = time.monotonic(), progress(), 0.05
-    while True:
-        try:
-            return send()
-        except (Busy, Unreachable) as e:
-            why = e
-        except WIRE as e:
-            why = translate(e)
-        if not isinstance(why, (Busy, Unreachable)):
-            raise why
-        now = time.monotonic()
-        if progress() != mark:
-            since, mark, pause = now, progress(), 0.05
-        if now - since > timeout:
-            raise why
-        wait = why.retry_after if isinstance(why, Busy) else pause
-        pause = min(pause * 2, 2)
-        time.sleep(wait)
-        waited(wait)
 
 
 def _batch(epoch, asked, index, parts, meta):
@@ -622,13 +644,13 @@ class Recorder:
         self._since = self._since or now
         if len(self._buffer) >= self._per_message or now - self._since > 1:
             self._ship()
-            _patiently(lambda: self._drain(IN_FLIGHT), self._timeout, lambda: self.confirmed, self._wait)
+            self._settle(IN_FLIGHT)
         return index
 
     def flush(self):
         """Espera até todo passo juntado estar no disco do servidor."""
         self._ship()
-        _patiently(lambda: self._drain(0), self._timeout, lambda: self.confirmed, self._wait)
+        self._settle(0)
         return self.confirmed
 
     def close(self):
@@ -653,8 +675,11 @@ class Recorder:
         finally:
             self._hang_up()
 
-    def _wait(self, seconds):
-        self.waited += seconds
+    def _settle(self, limit):
+        def waited(seconds):
+            self.waited += seconds
+
+        self._db._patiently(lambda: self._drain(limit), self._timeout, lambda: self.confirmed, waited)
 
     def _ship(self):
         if self._buffer:
@@ -673,6 +698,8 @@ class Recorder:
                 if self._sent < len(self._pending) and self._sent < IN_FLIGHT:
                     self._write(self._pending[self._sent][1])
                     self._sent += 1
+                elif limit == 0 and self._sent == len(self._pending):
+                    self._finish()
                 else:
                     self._read()
         except WIRE as e:
@@ -710,7 +737,12 @@ class Recorder:
             self._sent -= 1
 
     def _finish(self):
-        """Encerra a chamada depois de receber todas as respostas dela."""
+        """Encerra a chamada e espera todas as respostas dela.
+
+        Dizer que acabou faz o servidor fechar o último bloco na hora, em vez de
+        esperar 200 ms por mais passos.
+        """
+        self._open[0].done_writing()
         while self._sent:
             self._read()
         self._open[0].close()

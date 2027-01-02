@@ -32,6 +32,8 @@ struct State {
     next_block: u128,
     /// O erro que a próxima gravação de blocos devolve.
     fail: Option<Error>,
+    /// Blocos que não se leem, e por quê.
+    unreadable: HashMap<BlockId, Error>,
 }
 
 impl EventLog for MemStore {
@@ -83,7 +85,14 @@ impl State {
 impl BlockReader for MemStore {
     fn read_steps(&self, b: &BlockRef, steps: Range<u32>, want: Want) -> Result<Vec<StepData>> {
         drop(self.unstuck.wait_while(self.stuck.lock().unwrap(), |s| *s));
-        let bytes = self.state.lock().unwrap().blocks[&b.addr.block].clone();
+        let bytes = {
+            let st = self.state.lock().unwrap();
+            st.snap.trajectory_or(b.trajectory)?;
+            if let Some(e) = st.unreadable.get(&b.addr.block) {
+                return Err(e.clone());
+            }
+            st.blocks[&b.addr.block].clone()
+        };
         let block = Block::open(bytes, None)?;
         steps
             .map(|s| block.step_data((s - b.first_step) as usize, want))
@@ -178,6 +187,27 @@ impl MemStore {
         let bytes = st.blocks.get_mut(&b).unwrap();
         let at = bytes.len() - 9;
         bytes[at] ^= 0x10;
+    }
+
+    /// A leitura de um bloco passa a falhar. `None`: volta a funcionar.
+    pub fn refuse_reads(&self, b: BlockId, why: Option<Error>) {
+        let all = &mut self.state.lock().unwrap().unreadable;
+        match why {
+            Some(e) => drop(all.insert(b, e)),
+            None => drop(all.remove(&b)),
+        }
+    }
+
+    pub fn erase(&self, trajectory: TrajectoryId) {
+        let actor = Actor::Person("Ana".into());
+        self.with(|d| {
+            d.push(Event::TrajectoryErased {
+                trajectory,
+                actor: actor.clone(),
+                at_us: 0,
+            })
+        })
+        .unwrap();
     }
 
     pub fn open(&self, b: &BlockRef) -> Block {

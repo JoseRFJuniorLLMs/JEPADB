@@ -53,6 +53,8 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.jepa-format]
 opt-level = 2
+[profile.dev.package.jepa-replay]
+opt-level = 2
 [profile.dev.package.jepa-storage]
 opt-level = 2
 [profile.dev.package.jepa-testkit]

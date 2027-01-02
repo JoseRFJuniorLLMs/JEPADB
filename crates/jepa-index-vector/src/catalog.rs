@@ -92,7 +92,9 @@ impl VectorIndex {
                         done.removed += c.retire(lsn, track.trajectory, &(0..u32::MAX));
                     }
                 }
-                Event::TrajectoryErased { trajectory } => done.removed += self.erase(trajectory),
+                Event::TrajectoryErased { trajectory, .. } => {
+                    done.removed += self.erase(trajectory)
+                }
                 _ => {}
             }
         }

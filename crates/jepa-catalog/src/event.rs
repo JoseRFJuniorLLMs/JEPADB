@@ -280,9 +280,12 @@ pub enum Event {
         track: TrackKey,
         covered_by: (EpochId, Role),
     },
-    /// Apaga tudo de uma trajetória. Fica só o número dela.
+    /// Apaga tudo de uma trajetória. Fica só o número dela, quem mandou apagar e
+    /// quando.
     TrajectoryErased {
         trajectory: TrajectoryId,
+        actor: Actor,
+        at_us: i64,
     },
     Health(Decision),
     BaselineSet {
@@ -560,8 +563,17 @@ impl Event {
             Event::WriterAcquired { trajectory, token } => {
                 e.u64(trajectory.0).u64(*token);
             }
-            Event::TrajectoryClosed { trajectory } | Event::TrajectoryErased { trajectory } => {
+            Event::TrajectoryClosed { trajectory } => {
                 e.u64(trajectory.0);
+            }
+            Event::TrajectoryErased {
+                trajectory,
+                actor,
+                at_us,
+            } => {
+                e.u64(trajectory.0);
+                actor.encode(e);
+                e.i64(*at_us);
             }
             Event::Commit { blocks } => {
                 if blocks.len() > MAX_BLOCKS_PER_COMMIT {
@@ -682,6 +694,8 @@ impl Event {
             },
             12 => Event::TrajectoryErased {
                 trajectory: TrajectoryId(d.u64()?),
+                actor: Actor::decode(d)?,
+                at_us: d.i64()?,
             },
             13 => Event::Health(Decision::decode(d)?),
             14 => Event::BaselineSet {
@@ -931,6 +945,8 @@ pub(crate) mod tests {
             },
             Event::TrajectoryErased {
                 trajectory: TrajectoryId(1),
+                actor: Actor::Person("Ana".into()),
+                at_us: 1_798_761_600_000_000,
             },
             Event::Health(Decision {
                 to: Health::Suspect,

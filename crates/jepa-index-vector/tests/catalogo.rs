@@ -225,8 +225,12 @@ fn jepa_0012_r6_r7_r8_r10_o_indice_segue_o_catalogo() {
                 }
                 9 if g.below(3) == 0 => {
                     let t = notes.remove(i);
-                    w.apply(Event::TrajectoryErased { trajectory: t.id })
-                        .unwrap();
+                    w.apply(Event::TrajectoryErased {
+                        trajectory: t.id,
+                        actor: Actor::Person("Ana".into()),
+                        at_us: 0,
+                    })
+                    .unwrap();
                     // Apagado some até de quem lê o passado.
                     for (_, n) in &mut past {
                         n.retain(|x| x.id != t.id);

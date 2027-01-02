@@ -377,7 +377,7 @@ impl Snapshot {
             }
             Event::BlocksReplaced { track, remove, add } => s.replaced(track, remove, add)?,
             Event::TrackRetired { track, covered_by } => s.track_retired(track, *covered_by)?,
-            Event::TrajectoryErased { trajectory } => s.erased(*trajectory)?,
+            Event::TrajectoryErased { trajectory, .. } => s.erased(*trajectory)?,
             Event::Health(d) => s.decided(d)?,
             Event::BaselineSet {
                 epoch,

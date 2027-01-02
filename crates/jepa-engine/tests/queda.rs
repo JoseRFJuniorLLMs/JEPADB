@@ -67,7 +67,7 @@ fn trabalho(m: &Machine) -> Feito {
         if vida == 0 {
             if let Some(x) = minhas.iter().find(|x| x.t.0 == 3) {
                 f.pediu_apagar = Some(*x);
-                f.apagou = db.erase(x.t).is_ok();
+                f.apagou = db.erase(x.t, &quem()).is_ok();
             }
             m.clock.advance_us(20_000_000);
             let _ = db.collect();
@@ -179,7 +179,7 @@ fn jepa_0008_r8_exclusao_interrompida_termina_ao_reabrir() {
             let x = trilha(&db, "pessoa", false).unwrap();
             let c = grava(&db, &x, 0..5).unwrap();
             m.disk.plan(op, Fault::Crash);
-            let certo = db.erase(x.t).is_ok();
+            let certo = db.erase(x.t, &quem()).is_ok();
             drop(db);
             m.disk.power_off();
             m.disk.reboot(como);
@@ -191,7 +191,7 @@ fn jepa_0008_r8_exclusao_interrompida_termina_ao_reabrir() {
             assert_eq!(db.cipher(x.t).is_err(), erased);
             assert_eq!(confere(&db, &c.block).is_err(), erased);
             sem_problemas(&db).unwrap();
-            db.erase(x.t).unwrap();
+            db.erase(x.t, &quem()).unwrap();
             assert_eq!(codigo(db.cipher(x.t).map(|_| ())), "JEPA_E_SHREDDED");
         }
     }

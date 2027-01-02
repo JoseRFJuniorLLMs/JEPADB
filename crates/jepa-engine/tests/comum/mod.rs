@@ -202,3 +202,9 @@ pub fn sem_problemas(db: &Engine) -> std::result::Result<(), String> {
 pub fn codigo<T: std::fmt::Debug>(r: std::result::Result<T, Error>) -> &'static str {
     r.unwrap_err().code()
 }
+
+/// Quem manda apagar nos testes.
+#[allow(dead_code)]
+pub fn quem() -> Actor {
+    Actor::Person("Ana".into())
+}

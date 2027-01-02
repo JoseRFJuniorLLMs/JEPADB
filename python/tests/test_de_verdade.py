@@ -104,6 +104,26 @@ def test_o_que_o_treino_mede_muda_o_sorteio(db, cheio):
     assert pesada == pytest.approx(197 / 1191, abs=0.04)
 
 
+def test_quem_perdeu_a_vez_sabe_na_hora(db, pasta):
+    """Outro cliente assume a gravação. Quem espera o `flush` recebe o erro, e não fica preso."""
+    ep = nova_epoca(db)
+    z, _ = passos(1, 3)
+    t = db.record(ep, source="dois", key="a", without_people=True)
+    t.append(z[0], ts=0)
+    t.flush()
+    with jepadb.connect(pasta) as outro:
+        novo = outro.record(ep, source="dois", key="a", without_people=True)
+        t.append(z[1], ts=1)
+        desde = time.monotonic()
+        with pytest.raises(jepadb.JepaError, match="JEPA_E_FENCED"):
+            t.flush()
+        assert time.monotonic() - desde < 5
+        for i in range(2):  # o que já está gravado vem igual, e é aceito
+            novo.append(z[i], ts=i)
+        novo.close()
+        assert novo.confirmed == 2
+
+
 def test_o_que_foi_confirmado_sobrevive_ao_kill_9(tmp_path, pasta):
     db = jepadb.connect(tmp_path / "b")
     ep = nova_epoca(db)

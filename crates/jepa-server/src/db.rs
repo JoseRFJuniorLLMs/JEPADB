@@ -262,7 +262,7 @@ impl Database {
     /// Abre a trajetória, ou acha a que já existe, e assume a escrita nela.
     pub fn open_trajectory(&self, o: &OpenTrajectory) -> Result<Value> {
         let (origin, media) = (o.origin()?, o.media()?);
-        let id = self.engine().update(|d| {
+        let writer = self.ingest.open(&mut |d| {
             let source = d.source(&SourceSpec {
                 name: o.source.clone(),
                 domain: o.domain.clone(),
@@ -275,8 +275,7 @@ impl Database {
                 media: media.clone(),
             })
         })?;
-        let writer = self.ingest.writer(id)?;
-        let token = writer.token();
+        let (id, token) = (writer.trajectory(), writer.token());
         lock(&self.writers).insert(id, writer);
         let s = self.engine().snapshot();
         // Quem retoma precisa saber até onde foi, em cada espaço.

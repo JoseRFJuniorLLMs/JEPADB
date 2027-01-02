@@ -649,3 +649,20 @@ fn anotacoes_viram_prioridade() {
     assert!((uniform - 0.25).abs() < 0.12, "{uniform}");
     assert!(surprise > 0.8, "{surprise}");
 }
+
+/// Abrir é criar e assumir a escrita, e os dois vão em um registro só do log: quem
+/// grava trajetórias curtas paga essa espera pelo disco em cada uma.
+#[test]
+fn abrir_uma_trajetoria_e_um_registro_no_log() {
+    let (_m, db) = machine(1);
+    // A primeira também cria a fonte.
+    trajectory(&db, 0).unwrap();
+    let lsn = || db.status()["lsn"].as_u64().unwrap();
+    let before = lsn();
+    let (id, token) = trajectory(&db, 1).unwrap();
+    assert_eq!(lsn(), before + 1);
+    // De novo: a mesma, com outro dono.
+    let (same, newer) = trajectory(&db, 1).unwrap();
+    assert_eq!((same, lsn()), (id, before + 2));
+    assert!(newer > token);
+}

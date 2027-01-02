@@ -2,6 +2,8 @@
 //! refaz a partir da trajetória e do número do passo.
 #![allow(dead_code)]
 
+pub mod para;
+
 use jepa_catalog::{
     Actor, EpochCheck, EpochState, Event, Metrics, Origin, Reasons, SourceSpec, TrajectorySpec,
 };

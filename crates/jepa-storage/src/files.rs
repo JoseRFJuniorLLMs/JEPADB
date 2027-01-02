@@ -280,7 +280,7 @@ impl Inner {
 
     /// Lê `part`, contada do começo do bloco. Confere que o arquivo tem o bloco
     /// **antes** de alocar.
-    fn read(&self, addr: &BlockAddr, part: Range<u64>) -> Result<Vec<u8>> {
+    pub fn read(&self, addr: &BlockAddr, part: Range<u64>) -> Result<Vec<u8>> {
         self.read_into(addr, part, Vec::new())
     }
 

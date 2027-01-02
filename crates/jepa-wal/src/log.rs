@@ -444,6 +444,61 @@ impl Log {
         achada.ok_or_else(|| Error::Corrupt(format!("o registro {lsn} sumiu do log")))
     }
 
+    /// Copia para `dir`, que não pode ter log, tudo até `upto`, que tem de estar
+    /// confirmado. São os mesmos bytes, conferidos na leitura, e por isso a mesma
+    /// corrente: a cópia é prova de que é a mesma história.
+    pub fn copy_to(&self, dir: &Path, upto: Lsn) -> Result<()> {
+        if upto > self.durable() {
+            return Err(Error::Invalid(format!(
+                "copiar o log até o registro {upto}, que ainda não está confirmado"
+            )));
+        }
+        let what = || format!("copiar o log para {}", dir.display());
+        self.env.create_dir(dir).ctx(what)?;
+        if !list(&self.env, dir, &self.db_id)?.is_empty() {
+            return Err(Error::Conflict(format!(
+                "já há um log em {}",
+                dir.display()
+            )));
+        }
+        let (segments, len, ..) = self.view();
+        // O primeiro segmento vai sempre: um log vazio também é um log.
+        let n = segments
+            .partition_point(|s| s.header.first_lsn <= upto.0)
+            .max(1);
+        let mut end = Point::default();
+        for (i, s) in segments[..n].iter().enumerate() {
+            let len = segments.get(i + 1).map_or(len, |s| s.header.prev_len);
+            let bytes = load(&self.env, &s.path, Some(len))?;
+            if SegmentHeader::decode(&bytes, &s.path)? != s.header {
+                return Err(Error::Corrupt(format!(
+                    "{}: o cabeçalho mudou desde que o banco abriu",
+                    s.path.display()
+                )));
+            }
+            let seen = scan(&bytes, &s.header, &s.path, |_, _| Ok(()))?;
+            let next = segments.get(i + 1).map(|s| s.header.first_lsn);
+            let last = upto.0.min(next.map_or(upto.0, |n| n - 1));
+            if seen.next <= last {
+                return Err(Error::Corrupt(format!(
+                    "{}: falta o registro {}",
+                    s.path.display(),
+                    seen.next
+                )));
+            }
+            // O registro depois do último fica de fora, e com ele todos os outros.
+            let after = (upto.0 + 1 - s.header.first_lsn) as usize;
+            let cut = seen.offsets.get(after).map_or(seen.at, |o| *o as usize);
+            let path = dir.join(segment::file_name(s.header.number));
+            self.env.publish(&path, &bytes[..cut]).ctx(what)?;
+            end = Point {
+                segment: s.header.number,
+                bytes: cut as u64,
+            };
+        }
+        Mark::open(&self.env, dir)?.advance(end)
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }

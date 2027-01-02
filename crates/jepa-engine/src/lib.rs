@@ -74,12 +74,14 @@
 //! # Ok(()) }
 //! ```
 
+mod backup;
 mod checkpoint;
 mod compact;
 mod engine;
 mod identity;
 mod verify;
 
+pub use backup::Backup;
 pub use compact::Compacted;
 pub use engine::{Committed, Engine, NewBlock, OpenReport, Options};
 pub use verify::{Problem, VerifyReport};

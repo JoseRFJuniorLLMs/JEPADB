@@ -369,6 +369,14 @@ class Database:
         """Confere log, catálogo e todos os blocos, sem mudar nada."""
         return self._act("verify", {}, timeout=None)
 
+    def backup(self, to):
+        """Copia o banco inteiro para a pasta `to`, **na máquina do servidor**, sem
+        parar quem grava. Restaurar é abrir a cópia: `jepadb.connect(to)`.
+
+        A cópia leva as chaves, e o que for apagado depois continua nela.
+        """
+        return self._act("backup", {"to": os.path.abspath(to)}, timeout=None)
+
     def settle(self, timeout=60):
         """Espera o vigia avaliar tudo o que já foi gravado.
 

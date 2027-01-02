@@ -30,15 +30,20 @@ Varre tudo. Para não fazer a conta cara em tudo:
 
 Quando `f32` não é confiável (vetor perto dos limites da faixa), o vetor vai direto para a conta lenta. O resultado é o mesmo que fazer tudo em `f64`.
 
-**Medido** ([saída](contas/resultado-busca.txt)), cosseno, d = 1.024, `k` = 10, máquina virtual de 4 núcleos, uma execução:
+**Medido** ([saída](contas/resultado-busca.txt)), cosseno, d = 1.024, `k` = 10, máquina virtual de 4 núcleos, 31 buscas por linha e duas execuções:
 
-| Vetores | p50 | a pior de 31 |
-|---|---|---|
-| 10 mil | 4,8 ms | 19,7 ms |
-| 100 mil | 19,5 ms | 23,7 ms |
-| 1 milhão | 160 ms | 211 ms |
+| Vetores | Antes, p50 | Agora, p50 | Agora, a pior |
+|---|---|---|---|
+| 100 mil, `bf16` | 18 ms | 10 ms | 11 ms |
+| 1 milhão, `bf16` | 154 e 177 ms | **84 e 79 ms** | 92 ms |
+| 1 milhão, `f16` | 149 e 170 ms | 140 e 129 ms | 178 ms |
+| 1 milhão, `f32` | 188 e 180 ms | 130 e 125 ms | 179 ms |
 
-O acerto foi de 10 em 10 nas 50 buscas conferidas contra a conta direta. A meta da [SPEC-010](10-testes-e-roadmap.md) é 1 milhão em até 100 ms, em 8 núcleos, que **não medimos**. Aqui quem limita é a velocidade da memória: são 1,9 GiB lidos por busca. Se faltar, o próximo passo é uma primeira varredura com 1 byte por número, que lê a metade e continua exata.
+O acerto foi de 10 em 10 nas 50 buscas conferidas contra a conta direta. A meta da [SPEC-010](10-testes-e-roadmap.md), 1 milhão em até 100 ms, é cumprida no `bf16`, o formato padrão, com metade dos núcleos da máquina de referência. Em `f16` e `f32`, com 4 núcleos, **não**; em 8 não medimos. No banco inteiro, com o catálogo e o motor, 1 milhão leva 81 ms, e a pior de 60 buscas, 123 ms: a mediana cumpre, a pior ainda não.
+
+A conta é a mesma, e a memória também. Mudou como ela é escrita: uma função para cada tipo, que o compilador junta de quatro em quatro números, e não de dois em dois; o vetor seguinte é pedido à memória antes de ser usado; e a escolha final pula a página em que ninguém serve.
+
+**Tentado e deixado de fora:** uma primeira varredura com 1 byte por número, com o erro de cada vetor guardado, também exata. Levou 133 ms, com 50 % mais memória e metade da velocidade de inserção. Instruções de 256 bits, escolhidas na hora, dariam perto de 66 ms em `bf16` e 71 em `f16`, em um programa à parte; pedem uma dependência nova, e ficam para quando fizerem falta.
 
 ### Achados afastados
 
@@ -58,7 +63,7 @@ O trecho **para** no horizonte, no fim do que o leitor pode ver, ou em um buraco
 | 16 passos, com os *patches* (8,9 MB) | 9,4 ms | 17 ms |
 | O passo seguinte, com os *patches* | 1,8 ms | 3,0 ms |
 
-Com 1 milhão de vetores, o tempo é quase todo da busca: dez achados com os 16 passos seguintes, em resumo e ação, somam uns 2 ms aos 160 no motor, e uns 5 pela rede. Quem decide ao vivo deve pedir primeiro isso, e os *patches* só do trecho escolhido.
+Com 1 milhão de vetores, o tempo é quase todo da busca: dez achados com os 16 passos seguintes, em resumo e ação, somam uns 2 ms aos 80 no motor, e uns 3 a 5 pela rede. Quem decide ao vivo deve pedir primeiro isso, e os *patches* só do trecho escolhido.
 
 **Cifrado custa quase o mesmo** para o resumo, porque o começo do bloco e cada passo se abrem sozinhos ([SPEC-003](03-modelo-de-dados-e-formato.md#cifra)). É o caso comum: só fica em claro a fonte que alguém declarou sem pessoas.
 
@@ -70,7 +75,7 @@ Com 1 milhão de vetores, o tempo é quase todo da busca: dez achados com os 16 
 | E os 16 passos seguintes | 4,9 ms | 5,1 ms |
 | O mesmo, com os *patches* (90 MB) | 105 ms | 140 ms |
 
-A varredura se soma a isso: 160 ms em 1 milhão de vetores. Nesta medida o cliente está na mesma máquina; rede de verdade entre eles não foi medida.
+A varredura se soma a isso: perto de 80 ms em 1 milhão de vetores. Nesta medida o cliente está na mesma máquina; rede de verdade entre eles não foi medida.
 
 É o que aconteceu, não prova de causa.
 

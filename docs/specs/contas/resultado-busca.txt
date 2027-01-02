@@ -80,3 +80,37 @@ Quando:  2027-01-02, mesma máquina; cliente e servidor nela, por TCP, sem TLS. 
 
 Antes do conserto de 2027-01-02, a resposta esperava mais 40 ms: as duas primeiras
 linhas em claro davam 44 ms. O TCP segurava o último pacote, e isso vale para toda ordem.
+
+
+Busca mais rápida, com a mesma conta e a mesma memória. Antes e depois na mesma
+máquina e na mesma hora, que não é a das medidas acima.
+Comando: cargo run --release -p jepa-index-vector --example medir_busca
+Quando:  2027-01-02. Intel Xeon a 2,1 GHz, 4 núcleos, virtual.
+Antes:   main em 1624c52.   Depois: o commit que traz esta parte.
+p50 de 31 buscas, em ms, e a pior entre parênteses. Duas execuções de cada.
+
+                                          antes 1         antes 2        depois 1        depois 2
+   bf16, 1000000 vetores, 4 linhas      153.8 (161.9)   176.9 (214.1)    84.0 ( 92.1)    78.8 ( 87.7)
+   f16, 1000000 vetores, 4 linhas       149.2 (198.7)   169.7 (216.6)   139.7 (154.4)   128.8 (178.3)
+   f32, 1000000 vetores, 4 linhas       188.3 (233.9)   180.3 (196.4)   129.6 (179.4)   124.6 (136.0)
+   bf16, 10000 vetores, 4 linhas          3.2 (  6.5)     2.9 (  6.6)     2.8 (  6.0)     2.4 (  5.0)
+   bf16, 100000 vetores, 4 linhas        17.9 ( 21.3)    17.9 ( 18.8)    10.3 ( 11.3)    10.0 ( 10.8)
+   bf16, 100000 vetores, 1 linha         67.5 ( 77.7)    61.7 ( 93.2)    36.8 ( 69.5)    35.2 ( 75.2)
+
+   recall@10 depois: 1,0000 em 50 buscas, nas duas execuções.
+
+   De onde veio, em bf16 com 1 milhão, uma execução de cada passo:
+      antes                                                        154 ms
+      uma função por tipo: o compilador junta 4 números, e não 2   104 ms
+      pedir o vetor seguinte à memória antes de usá-lo              88 ms
+      pular na escolha final a página em que ninguém serve          84 ms
+
+   Tentado e deixado de fora: primeira varredura com 1 byte por número e o erro de
+   cada vetor guardado, também exata: 133 ms em bf16, 137 em f16 e 134 em f32, com
+   2,86 GiB no lugar de 1,91 (bf16) e 115 mil inserções por segundo no lugar de 231.
+
+   No banco inteiro, com o catálogo e o motor (`--example medir_motor`, M2), depois,
+   uma execução, 30 buscas por linha:
+      buscar sem filtro                     p50    81,24 ms   a pior    99,97 ms
+      buscar só no que é saudável           p50    79,31 ms   a pior   122,51 ms
+   Antes, na máquina da primeira medida: 155,71 e 153,63 ms.

@@ -13,7 +13,7 @@ pub use ticket::{Ack, Ticket};
 pub use worker::IngestWorker;
 
 use crate::store::{NewBlock, Store};
-use jepa_catalog::{Snapshot, TrackKey};
+use jepa_catalog::{Draft, Snapshot, TrackKey};
 use jepa_format::{BlockBuilder, BlockSpec, EncodedBlock};
 use jepa_types::io::Env;
 use jepa_types::limits::{MAX_BLOCKS_PER_COMMIT, MAX_BLOCK_BYTES, MAX_STEPS_PER_BLOCK};
@@ -198,8 +198,19 @@ impl Ingest {
     /// Assume a escrita de uma trajetória. Quem gravava antes é recusado daqui em
     /// diante, inclusive no que ainda estava na fila.
     pub fn writer(self: &Arc<Self>, trajectory: TrajectoryId) -> Result<Writer> {
-        let mut token = 0;
+        self.open(&mut |_| Ok(trajectory))
+    }
+
+    /// Como [`writer`](Self::writer), para a trajetória que `which` achar ou criar. Os
+    /// dois vão em um registro só do log: criar e assumir em dois custaria mais uma
+    /// espera pelo disco.
+    pub fn open(
+        self: &Arc<Self>,
+        which: &mut dyn FnMut(&mut Draft) -> Result<TrajectoryId>,
+    ) -> Result<Writer> {
+        let (mut trajectory, mut token) = (TrajectoryId::default(), 0);
         self.store.update(&mut |d| {
+            trajectory = which(d)?;
             if d.snapshot().trajectory_or(trajectory)?.erased {
                 return Err(Error::Shredded(trajectory));
             }
@@ -448,6 +459,10 @@ pub struct Writer {
 }
 
 impl Writer {
+    pub fn trajectory(&self) -> TrajectoryId {
+        self.trajectory
+    }
+
     pub fn token(&self) -> u64 {
         self.token
     }
@@ -643,7 +658,7 @@ impl TrackWriter {
             }
             let r = match st.open {
                 Some(_) => Ok(()),
-                None => self.open(st),
+                None => self.open(st, steps.len() - i, s.patches.len()),
             };
             if let Err(e) = r.and_then(|()| st.push(s, c)) {
                 let left = checked[i..].iter().map(|c| c.bytes).sum();
@@ -660,19 +675,29 @@ impl TrackWriter {
         Ok(())
     }
 
-    fn open(&self, st: &mut LaneState) -> Result<()> {
+    /// Abre um bloco para os próximos `coming` passos, de `bytes` cada.
+    fn open(&self, st: &mut LaneState, coming: usize, bytes: usize) -> Result<()> {
         let env = &self.ingest.env;
         let mut luck = [0; 10];
         env.entropy
             .fill(&mut luck)
             .map_err(|e| Error::io("acaso para o nome do bloco", &e))?;
+        let mut builder = BlockBuilder::new(BlockSpec {
+            block: BlockId::new(env.clock.wall_us(), luck),
+            first_step: st.next,
+            gap_before: st.next_after_gap,
+            ..self.lane.template
+        })?;
+        // Só para o que já chegou: ao vivo, um passo ou dois, e não o bloco inteiro.
+        let config = &self.ingest.config;
+        let fit = (config.max_block_bytes / bytes.max(1) as u64).max(1);
+        builder.reserve(
+            coming
+                .min(config.max_block_steps as usize)
+                .min(fit as usize),
+        );
         st.open = Some(Open {
-            builder: BlockBuilder::new(BlockSpec {
-                block: BlockId::new(env.clock.wall_us(), luck),
-                first_step: st.next,
-                gap_before: st.next_after_gap,
-                ..self.lane.template
-            })?,
+            builder,
             since_us: env.clock.mono_us(),
             bytes: 0,
         });

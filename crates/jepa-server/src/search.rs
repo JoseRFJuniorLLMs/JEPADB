@@ -3,19 +3,23 @@
 use crate::api::{self, Hash, Precision, Signals};
 use crate::arrow::{arrow_error, fixed, float_item, list, Shape};
 use crate::db::{lock, shape_metadata, track, Database};
+use crate::pool::{Pool, Sheet};
 use crate::windows::Tensors;
 use arrow_array::{
     ArrayRef, Float32Array, Float64Array, RecordBatch, StringArray, UInt32Array, UInt64Array,
 };
+use arrow_buffer::Buffer;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use jepa_catalog::{SegmentView, Signal, SignalKey, Snapshot, SourceId};
+use jepa_engine::Engine;
 use jepa_index_vector::{Allowed, Hit, Query, Scope, SearchResult, Stop, VectorIndex};
 use jepa_replay::{signals_in, SpaceKey};
-use jepa_types::{Error, Result, Role, StepData, TrajectoryId, Want};
+use jepa_types::{BlockReader, BlockRef, Error, Result, Role, StepData, TrajectoryId, Want};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, TryLockError};
+use std::ops::Range;
+use std::sync::{Arc, Mutex, TryLockError};
 
 /// Pede os estados mais parecidos com um vetor, e os passos que vieram depois.
 #[derive(Debug, Clone, Deserialize)]
@@ -136,7 +140,17 @@ impl FoundSchema {
         self.tensors.row_bytes() + if self.signals { 16 * self.steps } else { 0 }
     }
 
+    /// Bytes dos *patches* de uma linha. `None`: a resposta não os leva.
+    fn patch_bytes(&self) -> Option<usize> {
+        self.tensors.patches().then(|| self.tensors.patch_bytes())
+    }
+
     pub fn batch(&self, rows: &[FoundRow]) -> Result<RecordBatch> {
+        self.batch_with(rows, None)
+    }
+
+    /// O mesmo, com os *patches* de todas as linhas já em ordem, enchimento incluído.
+    fn batch_with(&self, rows: &[FoundRow], patches: Option<Buffer>) -> Result<RecordBatch> {
         // O que falta no fim é enchimento, e `absent` diz que não há nada ali.
         let padded: Vec<Vec<StepData>> = rows
             .iter()
@@ -166,7 +180,7 @@ impl FoundSchema {
             Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.stop))),
         ];
         self.tensors
-            .columns(padded.iter().map(|v| Ok(&v[..])), None, &mut cols)?;
+            .columns(padded.iter().map(|v| Ok(&v[..])), patches, &mut cols)?;
         if self.signals {
             for (_, of) in SIGNAL_COLUMNS {
                 let mut v: Vec<f32> = Vec::with_capacity(rows.len() * self.steps);
@@ -197,6 +211,7 @@ pub struct Found {
     signals: Option<SignalKey>,
     /// Segurar o retrato segura os blocos que ele cita.
     snapshot: Arc<Snapshot>,
+    pool: Pool,
 }
 
 impl Database {
@@ -350,6 +365,7 @@ impl Database {
             precision: o.precision,
             signals: o.signals.as_ref().map(SignalKey::from),
             snapshot: s,
+            pool: Pool::default(),
         })
     }
 
@@ -360,15 +376,69 @@ impl Database {
             return Ok(None);
         }
         let hits = &left[..left.len().min(max.max(1))];
-        let rows = self.in_parallel(hits.iter().collect(), |h| self.follow_hit(f, h))?;
+        let rows = self.in_parallel(hits.iter().collect(), |h| self.follow_hit(f, h, None))?;
         f.next += rows.len();
         Ok(Some(rows))
     }
 
-    fn follow_hit(&self, f: &Found, hit: &Hit) -> Result<FoundRow> {
-        let read = f
-            .allowed
-            .follow(&f.snapshot, self.engine(), hit.at, f.horizon, f.want);
+    /// O mesmo, já em mensagens de até `per_message` achados, com os *patches*
+    /// escritos direto nelas. Lê de uma vez um achado por linha de leitura, no mínimo.
+    pub fn next_found_messages(
+        &self,
+        f: &mut Found,
+        per_message: usize,
+    ) -> Result<Option<Vec<RecordBatch>>> {
+        let max = per_message.max(self.options().read_threads);
+        let Some(size) = f.schema.patch_bytes() else {
+            let Some(rows) = self.next_found(f, max)? else {
+                return Ok(None);
+            };
+            let parts = rows.chunks(per_message).map(|r| f.schema.batch(r));
+            return parts.collect::<Result<_>>().map(Some);
+        };
+        let left = &f.result.hits[f.next..];
+        if left.is_empty() {
+            return Ok(None);
+        }
+        let hits = &left[..left.len().min(max)];
+        let parts = hits.chunks(per_message);
+        let mut sheets: Vec<Sheet> = parts.map(|p| f.pool.take(p.len() * size)).collect();
+        let places = sheets
+            .iter_mut()
+            .flat_map(|s| s.bytes_mut().chunks_exact_mut(size));
+        let items = hits.iter().zip(places.map(Some)).collect();
+        let rows = self.in_parallel(items, |(h, place)| self.follow_hit(f, h, place))?;
+        f.next += rows.len();
+        let parts = rows.chunks(per_message).zip(sheets);
+        parts
+            .map(|(rows, sheet)| f.schema.batch_with(rows, Some(sheet.freeze())))
+            .collect::<Result<_>>()
+            .map(Some)
+    }
+
+    /// Com `place`, os *patches* vão para lá, e o que sobra sai zerado.
+    fn follow_hit(&self, f: &Found, hit: &Hit, place: Option<&mut [u8]>) -> Result<FoundRow> {
+        let follow = |reader: &dyn BlockReader| {
+            f.allowed
+                .follow(&f.snapshot, reader, hit.at, f.horizon, f.want)
+        };
+        let read = match place {
+            None => follow(self.engine()),
+            Some(place) => {
+                let per_step = place.len() / (f.horizon as usize + 1);
+                let to = Placed {
+                    engine: self.engine(),
+                    first: hit.at.step,
+                    per_step,
+                    place: Mutex::new(place),
+                };
+                let read = follow(&to);
+                let place = to.place.into_inner().unwrap_or_else(|e| e.into_inner());
+                let read_steps = read.as_ref().map_or(0, |c| c.steps.len());
+                place[read_steps * per_step..].fill(0);
+                read
+            }
+        };
         let (steps, stop) = match read {
             Ok(c) => (
                 c.steps,
@@ -401,6 +471,25 @@ impl Database {
             stop,
             signals,
         })
+    }
+}
+
+/// O motor, com os *patches* indo direto para o lugar deles na mensagem.
+#[derive(Debug)]
+struct Placed<'a> {
+    engine: &'a Engine,
+    /// O passo que vai no começo de `place`.
+    first: u32,
+    per_step: usize,
+    place: Mutex<&'a mut [u8]>,
+}
+
+impl BlockReader for Placed<'_> {
+    fn read_steps(&self, b: &BlockRef, steps: Range<u32>, want: Want) -> Result<Vec<StepData>> {
+        let at = |step: u32| (step - self.first) as usize * self.per_step;
+        let mut place = lock(&self.place);
+        let here = &mut place[at(steps.start)..at(steps.end)];
+        self.engine.read_steps_into(b, steps, want, here)
     }
 }
 

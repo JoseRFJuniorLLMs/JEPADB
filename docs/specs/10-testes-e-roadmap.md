@@ -142,7 +142,7 @@ São **metas**, não resultados. Máquina de referência: 8 núcleos, 32 GB de R
 | Vigia | até 5 % de uma CPU por fluxo | Com e sem o vigia, mesmo dado |
 | Falso alarme do vigia | até 1 em 1.000 janelas saudáveis | Conjunto de referência, nunca usado para ajustar |
 
-O que já foi medido fica na spec de cada parte, com a saída em [contas](contas/): a confirmação pela rede, na [SPEC-009](09-api-e-integracao-ml.md#medido).
+O que já foi medido fica na spec de cada parte, com a saída em [contas](contas/): a confirmação pela rede e a entrega de janelas, que fica em 42 % do `fio` e **não cumpre a meta**, na [SPEC-009](09-api-e-integracao-ml.md#medido).
 
 Baselines obrigatórios: arquivo cru com `mmap`, Arrow IPC e LanceDB. Se o arquivo cru com um índice simples empatar, isso é dito.
 

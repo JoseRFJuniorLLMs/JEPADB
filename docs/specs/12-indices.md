@@ -62,13 +62,13 @@ Com 1 milhão de vetores, o tempo é quase todo da busca: dez achados com os 16 
 
 **Cifrado custa quase o mesmo** para o resumo, porque o começo do bloco e cada passo se abrem sozinhos ([SPEC-003](03-modelo-de-dados-e-formato.md#cifra)). É o caso comum: só fica em claro a fonte que alguém declarou sem pessoas.
 
-**Medido pela rede**, do pedido à última linha lida, com um índice pequeno e o cache do disco vazio, mediana de 30 pedidos e de três execuções, cinco na última linha ([saída](contas/resultado-cifra.txt)):
+**Medido pela rede**, do pedido à última linha lida, com um índice pequeno e o cache do disco vazio, mediana de 30 pedidos. As duas primeiras linhas são a mediana de três execuções ([saída](contas/resultado-cifra.txt)); a última é de uma só, em outra máquina, depois que a [entrega ficou mais rápida](09-api-e-integracao-ml.md#medido):
 
 | Dez achados, e o que veio junto | Em claro | Cifrado |
 |---|---|---|
 | Só o achado, resumo e ação | 3,1 ms | 3,6 ms |
 | E os 16 passos seguintes | 4,9 ms | 5,1 ms |
-| O mesmo, com os *patches* (90 MB) | 260 ms | 253 ms |
+| O mesmo, com os *patches* (90 MB) | 105 ms | 140 ms |
 
 A varredura se soma a isso: 160 ms em 1 milhão de vetores. Nesta medida o cliente está na mesma máquina; rede de verdade entre eles não foi medida.
 

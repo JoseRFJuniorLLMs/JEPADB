@@ -3,13 +3,14 @@
 //! BF16 não é o `HalfFloat` do Arrow: vai como `UInt16` com a extensão
 //! `jepadb.bf16`, e quem não conhece a extensão vê inteiros, não números errados.
 
+use crate::windows::typed;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, Int64Type, UInt32Type};
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, FixedSizeListArray, Float16Array, Float32Array, Int64Array,
-    RecordBatch, UInt16Array, UInt32Array,
+    Array, ArrayRef, BooleanArray, FixedSizeListArray, Float32Array, Int64Array, RecordBatch,
+    UInt32Array,
 };
-use arrow_buffer::{BooleanBuffer, Buffer, MutableBuffer, NullBuffer, ScalarBuffer};
+use arrow_buffer::{BooleanBuffer, Buffer, MutableBuffer, NullBuffer};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use jepa_types::{Dtype, EpochSpec, Error, Result, StepData, StepInput};
 use std::collections::HashMap;
@@ -168,13 +169,7 @@ fn numbers<'a>(
             )));
         }
     }
-    let n = valid.len() * per_row;
-    let b: Buffer = buf.into();
-    let values: ArrayRef = match dtype {
-        Dtype::F16 => Arc::new(Float16Array::new(ScalarBuffer::new(b, 0, n), None)),
-        Dtype::F32 => Arc::new(Float32Array::new(ScalarBuffer::new(b, 0, n), None)),
-        Dtype::Bf16 => Arc::new(UInt16Array::new(ScalarBuffer::new(b, 0, n), None)),
-    };
+    let values = typed(buf.into(), dtype);
     fixed(item(dtype), per_row, values, valid)
 }
 
@@ -254,6 +249,17 @@ pub fn steps_to_batch(
     schema: &SchemaRef,
     steps: &[StepData],
 ) -> Result<RecordBatch> {
+    steps_to_batch_with(shape, schema, steps, None)
+}
+
+/// O mesmo. `patches` são os de todos os passos, já em ordem, com zeros no buraco;
+/// sem eles, vêm dos passos.
+pub(crate) fn steps_to_batch_with(
+    shape: &Shape,
+    schema: &SchemaRef,
+    steps: &[StepData],
+    patches: Option<Buffer>,
+) -> Result<RecordBatch> {
     // Buraco de captura vai nulo, e não como zeros que alguém possa treinar.
     fn present<'a>(s: &StepData, v: &'a [u8]) -> &'a [u8] {
         if s.is_gap() {
@@ -271,11 +277,14 @@ pub fn steps_to_batch(
         )),
     ];
     if schema.field_with_name("patches").is_ok() {
-        cols.push(numbers(
-            steps.iter().map(|s| present(s, &s.patches)),
-            shape.step_numbers(),
-            shape.dtype,
-        )?);
+        let n = shape.step_numbers();
+        cols.push(match patches {
+            Some(b) => {
+                let valid = steps.iter().map(|s| !s.is_gap()).collect();
+                fixed(item(shape.dtype), n, typed(b, shape.dtype), valid)?
+            }
+            None => numbers(steps.iter().map(|s| present(s, &s.patches)), n, shape.dtype)?,
+        });
     }
     cols.push(flags(
         steps.iter().map(|s| s.absent.as_slice()),

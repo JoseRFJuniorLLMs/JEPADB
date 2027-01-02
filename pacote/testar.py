@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Instala o pacote numa máquina limpa, usa, derruba, confere e desinstala.
 
-    python3 pacote/testar.py dist/
+    python3 pacote/testar.py dist/ ["pyarrow==16.0.0" "numpy==1.24.4"]
 
 Roda em qualquer Linux x86-64 com Python 3.10 ou mais novo. Precisa só do PyPI, para numpy e
 pyarrow. Não pode haver Rust: se o pacote dependesse dele, ninguém veria.
@@ -93,7 +93,8 @@ def main():
         rodar(sys.executable, "-m", "venv", tmp / "v")
         python, programa = tmp / "v/bin/python", tmp / "v/bin/jepadb"
         servidor, cliente = um(dist, "jepadb_server-*.whl"), um(dist, "jepadb-*-py3-none-any.whl")
-        rodar(python, "-m", "pip", "install", "-q", cliente, servidor, env=limpo)
+        # O resto da linha de comando fixa versões, como `pyarrow==16.0.0`.
+        rodar(python, "-m", "pip", "install", "-q", cliente, servidor, *sys.argv[2:], env=limpo)
         versao = rodar(programa, "--version", env=limpo).strip()
         if versao != rodar(solto / "jepadb", "--version", env=limpo).strip() or programa.read_bytes() != (solto / "jepadb").read_bytes():
             raise SystemExit("o programa do .whl não é o do .tar.gz")

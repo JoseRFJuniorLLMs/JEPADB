@@ -483,7 +483,7 @@ class Database:
         if simulated:
             body["origin"] = "simulated"
         role = epoch.role(role)
-        r = self._act("open_trajectory", body)
+        r = self._patiently(lambda: self._act("open_trajectory", body), timeout)
         done = next((t["next_step"] for t in r["tracks"] if (t["epoch"], t["role"]) == (epoch.id, role)), 0)
         return Recorder(self, epoch, role, body, r, done if resume else 0, timeout)
 
@@ -780,7 +780,9 @@ class Recorder:
         """Confirma tudo e fecha a trajetória. O `with` faz isto sozinho."""
         try:
             self.flush()
-            self._db._act("close_trajectory", {k: self._head[k] for k in ("trajectory", "writer_token")})
+            # Fechar duas vezes é aceito: a resposta da primeira pode ter se perdido na queda.
+            end = {k: self._head[k] for k in ("trajectory", "writer_token")}
+            self._db._patiently(lambda: self._db._act("close_trajectory", end), self._timeout)
         finally:
             self._hang_up()
 

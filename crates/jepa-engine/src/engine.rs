@@ -119,6 +119,9 @@ pub(crate) struct Db {
     checkpointed: AtomicU64,
     wake: Mutex<Option<SyncSender<()>>>,
 
+    /// Quem está com isto libera espaço: compacta ou apaga arquivos. Demora, e por
+    /// isso não é a tranca de quem grava. Vem sempre **antes** de `writer`.
+    pub(crate) tidying: Mutex<()>,
     /// Quem está com isto grava blocos. Vem sempre **antes** de `newest`.
     writer: Mutex<Option<Writer>>,
     /// Pedidos à espera de quem está gravando: o próximo leva todos de uma vez.
@@ -236,6 +239,7 @@ impl Engine {
             checkpoint_every: options.checkpoint_every,
             checkpointed: AtomicU64::new(report.catalog.from_checkpoint.0),
             wake: Mutex::new(None),
+            tidying: Mutex::default(),
             writer: Mutex::new(Some(writer)),
             queue: Mutex::default(),
             newest: Mutex::new(snapshot.clone()),
@@ -354,6 +358,7 @@ impl Engine {
 
     /// Apaga os shards que nenhum retrato cita mais.
     pub fn collect(&self) -> Result<jepa_storage::Collected> {
+        let _t = lock(&self.db.tidying);
         self.db.collect()
     }
 
@@ -362,7 +367,7 @@ impl Engine {
     /// copiado libera ao menos outro.
     ///
     /// Precisa de espaço para as cópias antes de liberar o dos arquivos antigos.
-    /// Gravação e leitura continuam enquanto isto roda.
+    /// Gravação e leitura continuam enquanto isto roda, e não esperam por ele.
     pub fn compact(&self, min_dead: f64) -> Result<crate::Compacted> {
         crate::compact::run(&self.db, min_dead)
     }
@@ -761,10 +766,17 @@ impl Db {
         out
     }
 
+    /// Só com `tidying`.
     pub(crate) fn collect(&self) -> Result<jepa_storage::Collected> {
-        // Com a tranca da escrita não há bloco a caminho, gravado e sem nome.
-        let _w = self.writer()?;
-        self.storage.collect(|| self.cited_shards())
+        let garbage = {
+            // Com a tranca da escrita não há bloco a caminho, gravado e sem nome. O da
+            // compactação também não: ela vem com `tidying`.
+            let _w = self.writer()?;
+            self.storage.garbage(|| self.cited_shards())?
+        };
+        // Apagar arquivos de um giga leva mais de um segundo. O que ninguém cita
+        // agora ninguém volta a citar, então quem grava já pode continuar.
+        self.storage.remove(garbage)
     }
 
     /// Os shards citados por algum retrato que alguém ainda tem na mão.

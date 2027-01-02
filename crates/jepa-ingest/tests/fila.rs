@@ -427,12 +427,33 @@ fn fechar_a_trilha_nao_perde_o_que_foi_aceito() {
     let (c, t) = b.track("a");
     let a = t.submit(0, &steps(0..3)).unwrap();
     drop(t);
-    // Sem esperar os 200 ms do bloco: não virá mais nada.
-    assert_eq!(b.ingest.pump(), Some(Duration::from_millis(50)));
-    b.pass_ms(50);
-    b.ingest.pump();
+    // Sem esperar os 200 ms do bloco, porque não virá mais nada, nem os 50 ms do
+    // grupo, porque não há mais ninguém.
+    assert_eq!(b.ingest.pump(), None);
     assert!(a.poll().unwrap().is_ok());
     assert_eq!(b.stored(c.track(b.epoch)), [0, 1, 2]);
+}
+
+/// Quem está sozinho não espera companhia; com outro bloco se enchendo, espera.
+#[test]
+fn o_grupo_so_espera_se_houver_por_quem() {
+    let b = Bank::new(IngestConfig::default());
+    let (_, t) = b.track("a");
+    let (_, outra) = b.track("b");
+    let a = t.submit(0, &steps(0..16)).unwrap();
+    assert_eq!(b.ingest.pump(), None);
+    assert!(a.poll().unwrap().is_ok());
+
+    drop(outra.submit(0, &steps(0..1)).unwrap());
+    let a = t.submit(16, &steps(16..32)).unwrap();
+    assert_eq!(b.ingest.pump(), Some(Duration::from_millis(50)));
+    assert!(a.poll().is_none());
+    // O outro acabou antes do prazo, e os dois vão juntos.
+    drop(outra);
+    let before = b.store.log_len();
+    assert_eq!(b.ingest.pump(), None);
+    assert!(a.poll().unwrap().is_ok());
+    assert_eq!(b.store.log_len(), before + 1);
 }
 
 #[test]

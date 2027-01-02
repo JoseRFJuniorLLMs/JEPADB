@@ -218,3 +218,16 @@ def test_o_exemplo_roda_inteiro():
     r = subprocess.run([sys.executable, str(exemplo), *poucos], capture_output=True, text=True, timeout=120)
     for dito in ("kill -9", "igual bit a bit", "sorteio por prioridade", "Nas transições com toque"):
         assert dito in r.stdout, r.stdout + r.stderr
+
+
+def test_apagada_nao_volta_por_lugar_nenhum(db):
+    ep = nova_epoca(db, pesos=b"pesos de quem apaga")
+    for k in ("fica", "sai"):
+        with db.record(ep, source="camera do apagar", key=k) as t:
+            for z in passos(9, 40)[0]:
+                t.append(z)
+    r = db.erase(source="camera do apagar", key="sai", person="teste")
+    assert r["erased"] == [t.trajectory] and not r["clear_bytes_left"]
+    with pytest.raises(jepadb.JepaError, match="JEPA_E_SHREDDED"):
+        db.read(t.trajectory, ep)
+    assert db.erase(t.trajectory, person="teste")["erased"] == [t.trajectory]  # repetir é seguro

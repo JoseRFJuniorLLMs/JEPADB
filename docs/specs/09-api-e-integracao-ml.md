@@ -185,6 +185,8 @@ for lote in db.replay(ep, window=16, context=8, batch_size=32, seed=7):
 
 **Treinar.** Se a conexão cai no meio, o cliente pede de novo a partir do lote em que estava, com o mesmo `lsn`. Se o sorteio de depois não for o mesmo de antes, ele para com erro, e não troca a sequência calado.
 
+**Buscar e apagar.** `db.search(ep, cena)` traz os estados parecidos e o que veio depois deles. `db.erase(source=..., key=..., person=...)` apaga uma trajetória para sempre: quando volta, nenhuma leitura ou busca a traz, e o servidor não a põe em mais nenhum lote. Os lotes que já estavam a caminho do treino ainda podem trazê-la.
+
 **PyTorch.** `jepadb.torch.Replay` é um `IterableDataset` em que cada item já é um lote. O *worker* `k` de `n` pede os lotes `k`, `k + n`, ..., e o `DataLoader` os entrega na ordem dos números: **a sequência é a mesma com qualquer quantidade de processos**. Os processos nascem por `forkserver`: o gRPC não sobrevive ao `fork`, e uma conexão herdada assim é recusada com erro, em vez de travar.
 
 **JAX.** Os lotes são `numpy`, e quem treina faz o `device_put`.
@@ -192,6 +194,18 @@ for lote in db.replay(ep, window=16, context=8, batch_size=32, seed=7):
 **Erros.** Tudo o que vem do banco é `jepadb.JepaError`, com o código em `code`.
 
 **Sem cópia?** Do gRPC até o `numpy`, e dele até o PyTorch, a coluna é vista sem copiar quando o lote chega em uma mensagem só. As marcas de ausente se copiam, porque o Arrow guarda um bit por valor. Da memória para a GPU há uma cópia, com memória fixada se o PyTorch pedir. Nada disso é promessa: o teste mede e relata.
+
+## Medido
+
+Em 02/01/2027, cliente `pyarrow` e servidor na mesma máquina de 4 núcleos, sem TLS, blocos em claro, passo de 512 KiB, duas rodadas ([saída](contas/resultado-servidor.txt), [programa](../../experimentos/servidor/medir.py)):
+
+| O quê | Medida | Meta da [SPEC-010](10-testes-e-roadmap.md) |
+|---|---|---|
+| Espera até o passo estar no disco, 20 robôs a 10 Hz (105 MB/s) por 60 s | 152 ms na mediana, 272 ms no p99, 398 ms na pior | até 400 ms no p99 |
+| Um robô sem pausa | 272 e 288 MB/s | — |
+| Lotes de 16 janelas de 8 passos, com os blocos na memória do sistema | 660 a 704 MB/s, perto de 10 lotes por segundo | ainda sem comparação com `fio`, nem com cache frio |
+
+Nada aqui passou por uma rede de verdade, e um minuto não é uma hora: a carga longa é medida no motor.
 
 ## Segurança
 

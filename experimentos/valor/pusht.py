@@ -30,6 +30,7 @@ LADO, PATCH, GRADE, DIM = 96, 16, 6, 32
 LARGURA, CAMADAS, CABECAS = 64, 3, 4
 PASSOS_ENCODER, LOTE_ENCODER = 4000, 128
 VISTO = 0.5                                   # fração do quadro que o encoder vê no treino
+INVERSA = 5.0                                 # peso de adivinhar a ação a partir de dois quadros
 TELA = 512                                    # posição e ação vão de 0 a 512
 MEXEU = 0.03                                  # fração dos pixels do bloco que mudou de lugar
 
@@ -146,7 +147,7 @@ def rede_encoder():
         # a ação que levou de um quadro ao outro: sem isto ele ignora o empurrador, que é pequeno
         z, z2 = codificar(enc, im, tudo), codificar(enc, im2, tudo)
         par = jnp.concatenate([z, z2], -1).reshape(z.shape[0], -1)
-        erro += jnp.abs(jax.nn.gelu(par @ pred["ia"]) @ pred["ib"] - a).mean()
+        erro += INVERSA * jnp.abs(jax.nn.gelu(par @ pred["ia"]) @ pred["ib"] - a).mean()
         # contra colapso: cada número varia de um quadro para outro, e dois não repetem o mesmo
         c = z - z.mean(0)
         desvio = jnp.sqrt((c**2).mean(0) + 1e-4)
@@ -210,12 +211,11 @@ def encoders(quadros, saida, passos):
 
 
 def sonda(z, y, teste):
-    """R² em teste de uma conta linear sobre o latente."""
+    """Distância mediana, em teste, entre `y` e uma conta linear sobre o latente."""
     f = np.c_[z.reshape(len(z), -1), np.ones(len(z))].astype(np.float64)
     A, b = f[~teste], y[~teste].astype(np.float64)
-    w = np.linalg.solve(A.T @ A + 1e-2 * len(A) * np.eye(f.shape[1]), A.T @ b)
-    e = ((f[teste] @ w - y[teste]) ** 2).sum(0)
-    return float((1 - e / ((y[teste] - b.mean(0)) ** 2).sum(0)).min())
+    w = np.linalg.solve(A.T @ A + 1e-2 * len(A) * np.eye(f.shape[1]), A.T @ (b - b.mean(0)))
+    return float(np.median(np.linalg.norm(f[teste] @ w + b.mean(0) - y[teste], axis=1)))
 
 
 def conferir_no_banco(jepadb, z, pesos):
@@ -258,9 +258,9 @@ def validar(quadros, latentes, jepadb):
         te = np.flatnonzero(d["teste"])
         amostra = d["z"][te[np.linspace(0, len(te) - 1, min(len(te), 2000)).astype(int)]]
         c = conferir_no_banco(jepadb, amostra, d["pesos"])
-        r2 = sonda(d["z"], d["estado"], d["teste"])
-        ok &= c["passed"] and r2 >= 0.9
-        print(f"parte {p}: check_epoch {'passou' if c['passed'] else 'NÃO passou ' + c['note']}; posição do empurrador com R² {r2:.3f}; "
+        longe = sonda(d["z"], d["estado"] * LADO / TELA, d["teste"])
+        ok &= c["passed"] and longe < PATCH / 2
+        print(f"parte {p}: check_epoch {'passou' if c['passed'] else 'NÃO passou ' + c['note']}; empurrador achado a {longe:.1f} pixels; "
               f"o bloco se mexe em {100 * d['mexeu'].mean():.1f} % das transições")
     print("condições 1 e 2:", "valem" if ok else "NÃO valem: o resultado seria inconclusivo")
     return ok

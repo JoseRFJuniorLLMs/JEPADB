@@ -123,7 +123,7 @@ Recomendação: dois. I-JEPA-Agro para época, índice, vigia e proveniência; e
 
 ### D8. Replay por erro
 
-**Provisório, em 01/01/2027. O dono ainda não confirmou.** No [experimento de valor](../experimentos/valor/RESULTADO.md), escolher as janelas pelo erro treinou tão bem quanto sortear ao acaso (+0,0 %, e o plano pedia 5 %). Pela tabela da [SPEC-010](specs/10-testes-e-roadmap.md), isso manda parar a prioridade ou o projeto.
+**Provisório, em 01/01/2027. O dono ainda não confirmou.** No [experimento de valor](../experimentos/valor/RESULTADO.md), escolher as janelas pelo erro treinou tão bem quanto sortear ao acaso (+0,0 %, e o plano pedia 5 %). Nos outros sete cenários também não chegou à meta. Pela tabela da [SPEC-010](specs/10-testes-e-roadmap.md), isso manda parar a prioridade ou o projeto.
 
 Até ele decidir, seguimos com a saída mais fácil de desfazer:
 

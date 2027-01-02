@@ -69,7 +69,7 @@ Os 5 % e 10 % são escolha nossa, para o resultado compensar a complexidade. O d
 
 ### Resultado no conjunto sintético
 
-01/01/2027: **não passou.** C empatou com a uniforme: +0,0 % na principal (-0,2 % a +0,3 %) e +0,0 % nas difíceis (-0,3 % a +0,4 %), em 20 sementes. Gastar em treino uniforme a conta de reavaliar o acervo rendeu +3,8 %. Números, limites e comando em [experimentos/valor/RESULTADO.md](../../experimentos/valor/RESULTADO.md). O que fazer com isso, pela tabela acima, é decisão do dono.
+01/01/2027: **não passou.** C empatou com a uniforme: +0,0 % na principal (-0,2 % a +0,3 %) e +0,0 % nas difíceis (-0,3 % a +0,4 %), em 20 sementes. Gastar em treino uniforme a conta de reavaliar o acervo rendeu +3,8 %. Nos outros sete cenários, com dez sementes cada, C também não chegou à meta. Números, limites e comando em [experimentos/valor/RESULTADO.md](../../experimentos/valor/RESULTADO.md). O que fazer com isso, pela tabela acima, é decisão do dono.
 
 ### Conjuntos de dados
 
@@ -123,6 +123,8 @@ São **metas**, não resultados. Máquina de referência: 8 núcleos, 32 GB de R
 | Busca exata, 1 milhão de cenas | até 100 ms | d = 1.024; p50 e p99 |
 | Vigia | até 5 % de uma CPU por fluxo | Com e sem o vigia, mesmo dado |
 | Falso alarme do vigia | até 1 em 1.000 janelas saudáveis | Conjunto de referência, nunca usado para ajustar |
+
+O que já foi medido fica na spec de cada parte, com a saída em [contas](contas/): a confirmação pela rede, na [SPEC-009](09-api-e-integracao-ml.md#medido).
 
 Baselines obrigatórios: arquivo cru com `mmap`, Arrow IPC e LanceDB. Se o arquivo cru com um índice simples empatar, isso é dito.
 

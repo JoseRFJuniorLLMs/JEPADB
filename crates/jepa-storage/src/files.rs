@@ -1,13 +1,13 @@
 //! A pasta de shards, os arquivos abertos e a leitura.
 
-use crate::writer::Writer;
+use crate::writer::{Copier, Writer};
 use crate::Options;
 use jepa_format::shard::{Footer, ShardHeader, Trailer, SHARD_HEADER_LEN, TRAILER_LEN};
 use jepa_format::{Block, BlockHead, BlockHeader};
 use jepa_types::error::IoContext;
 use jepa_types::io::{File, OpenMode};
 use jepa_types::limits::MAX_BLOCK_BYTES;
-use jepa_types::{BlockAddr, BlockCipher, Env, Error, Result, ShardId, Want};
+use jepa_types::{BlockAddr, BlockCipher, Env, EpochId, Error, Result, Role, ShardId, Want};
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::ops::Range;
@@ -104,6 +104,13 @@ impl Storage {
             return Err(Error::Conflict("os shards já têm quem escreva".into()));
         }
         Ok(Writer::new(self.0.clone()))
+    }
+
+    /// Quem copia blocos para liberar os arquivos em que eles estão. Trabalha ao lado
+    /// de quem escreve, e pode haver vários. Enquanto um evento não cita o que ele
+    /// fez, quem chama não pode deixar a [coleta](Self::garbage) escolher.
+    pub fn copier(&self, epoch: EpochId, role: Role) -> Result<Copier> {
+        Copier::new(self.0.clone(), (epoch, role))
     }
 
     /// Por que a escrita parou, se parou.
@@ -245,22 +252,30 @@ impl Inner {
         Ok(f)
     }
 
+    /// Guarda o arquivo aberto, e solta os menos usados se passou do teto.
     pub fn remember(&self, shard: ShardId, f: Arc<dyn File>) {
+        // Soltos só depois da tranca, como em [`Self::forget`].
+        let mut soltos = Vec::new();
         let mut o = lock(&self.open);
         o.clock += 1;
         let agora = o.clock;
-        o.files.insert(shard, (f, agora));
+        soltos.extend(o.files.insert(shard, (f, agora)));
         while o.files.len() > self.opts.max_open_files.max(1) {
             let velho = o.files.iter().min_by_key(|(_, (_, uso))| *uso);
             let Some(velho) = velho.map(|(s, _)| *s) else {
                 break;
             };
-            o.files.remove(&velho);
+            soltos.extend(o.files.remove(&velho));
         }
+        drop(o);
     }
 
+    /// Larga o arquivo de um shard que saiu da pasta. É ao fechar o último punho que o
+    /// sistema devolve o espaço, e com um giga isso leva 0,2 s: ninguém pode esperar
+    /// por isso para abrir ou criar outro arquivo.
     pub fn forget(&self, shard: ShardId) {
-        lock(&self.open).files.remove(&shard);
+        let solto = lock(&self.open).files.remove(&shard);
+        drop(solto);
     }
 
     /// Lê `part`, contada do começo do bloco. Confere que o arquivo tem o bloco

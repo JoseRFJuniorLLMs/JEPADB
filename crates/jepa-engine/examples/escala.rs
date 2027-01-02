@@ -152,10 +152,15 @@ fn main() -> Result<()> {
     drop(db);
 
     let reabre = |como: &str| -> Result<()> {
+        // Largado sem fechar, como depois de uma queda. Só o administrador solta o cache
+        // do sistema.
+        let _ = std::process::Command::new("sync").status();
+        let frio = std::fs::write("/proc/sys/vm/drop_caches", "3").is_ok();
         let t = Instant::now();
         let (db, r) = Engine::open(Env::os(), &dir, Options::default())?;
         println!(
-            "abrir {como}: {:.0} ms ({} registros reaplicados)",
+            "abrir {como}, disco {}: {:.0} ms ({} registros reaplicados)",
+            if frio { "frio" } else { "quente" },
             t.elapsed().as_secs_f64() * 1e3,
             r.catalog.replayed
         );

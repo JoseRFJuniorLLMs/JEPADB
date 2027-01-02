@@ -1,0 +1,81 @@
+# Monta o que se baixa para usar sem compilar, e instala em máquinas limpas. Não publica
+# nada: o resultado fica guardado na execução, para uma pessoa pegar.
+name: Pacote
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1" # aviso de segurança novo aparece sem ninguém mexer no código
+  push:
+    branches: [main]
+    paths:
+      - pacote/**
+      - .github/workflows/pacote.yml
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - python/pyproject.toml
+      - python/jepadb/**
+      - .cargo/audit.toml
+permissions:
+  contents: read
+concurrency:
+  group: pacote-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  montar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      # No Debian 11, para o programa abrir em qualquer sistema com glibc 2.31 ou mais nova.
+      # O símbolo de depuração fica de fora: são 120 dos 140 MB.
+      - name: Compilar
+        run: |
+          mkdir -p "$RUNNER_TEMP/alvo"
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$RUNNER_TEMP/alvo:/alvo" -w /src \
+            -e RUSTUP_TOOLCHAIN=1.96.0 -e CARGO_HOME=/alvo/cargo -e CARGO_TARGET_DIR=/alvo \
+            -e CARGO_PROFILE_RELEASE_STRIP=symbols -e CARGO_PROFILE_RELEASE_DEBUG=0 \
+            -e RUSTFLAGS="--remap-path-prefix=/alvo=/build --remap-path-prefix=/src=/jepadb" \
+            rust:1.96.0-bullseye cargo build --release --locked -p jepa-server
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Montar
+        run: |
+          python -m pip wheel --no-deps ./python -w "$RUNNER_TEMP/cliente"
+          python -I pacote/montar.py --binario "$RUNNER_TEMP/alvo/release/jepadb" \
+            --cliente "$RUNNER_TEMP"/cliente/jepadb-*.whl --saida dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: jepadb
+          path: dist/
+          if-no-files-found: error
+  instalar:
+    needs: montar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # O mais velho que se promete, um do meio e um novo.
+        sistema: ["python:3.10-slim-bullseye", "python:3.12-slim-bookworm", "python:3.14-slim-trixie"]
+        versoes: [""]
+        include:
+          # As bibliotecas mais velhas que o cliente aceita, sem o pandas.
+          - sistema: "python:3.10-slim-bullseye"
+            versoes: "pyarrow==16.0.0 numpy==1.24.4"
+    container: ${{ matrix.sistema }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: jepadb
+          path: dist
+      - run: python pacote/testar.py dist ${{ matrix.versoes }}
+  auditoria:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit --deny warnings

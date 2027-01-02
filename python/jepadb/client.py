@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sysconfig
 import threading
 import time
 import uuid
@@ -261,12 +262,15 @@ class Database:
 
     def _start(self):
         """Sobe o servidor da pasta."""
-        program = os.environ.get("JEPADB_BIN") or shutil.which("jepadb")
+        # O pip o põe ao lado do Python. Sem ativar o ambiente, aquela pasta não está no PATH.
+        program = (os.environ.get("JEPADB_BIN") or shutil.which("jepadb", path=sysconfig.get_path("scripts"))
+                   or shutil.which("jepadb"))
         if not program:
             raise Unreachable(
                 "JEPA_E_UNREACHABLE",
                 f"nenhum servidor no ar em {self._folder}, e o programa jepadb não está instalado; "
-                f"suba com `jepadb serve {self._folder}` ou diga onde ele está em JEPADB_BIN")
+                f"instale o pacote jepadb-server, suba com `jepadb serve {self._folder}`, ou diga onde ele está "
+                "em JEPADB_BIN")
         self._folder.mkdir(parents=True, exist_ok=True)
         told = self._folder / "server.log"
         with open(told, "ab") as log:
@@ -495,8 +499,8 @@ class Database:
         Quando volta, nenhuma leitura ou busca a traz, o servidor não a põe em mais nenhum
         lote, e a chave que a abria foi destruída. Os lotes que já estavam a caminho do
         treino ainda podem trazê-la. `person` é quem mandou, e fica registrado. A resposta diz em
-        `clear_bytes_left` quantos bytes de trajetória sem cifra ainda esperam a
-        compactação. Repetir pelo número é seguro; o nome é apagado junto.
+        `clear_bytes_left` quantos bytes de trajetória **sem cifra** ainda estão no disco:
+        eles só saem quando metade do arquivo onde estão já não serve. Repetir pelo número é seguro; o nome é apagado junto.
         """
         who = {"trajectory": int(trajectory)} if trajectory is not None else {"source": source, "key": key}
         return self._act("erase_trajectory", {**who, "person": person, "with_imagined": with_imagined})
@@ -527,6 +531,9 @@ class Database:
         hits = Hits(*cols, sum((p.column("stop").to_pylist() for p, _ in parts), []), parts[0][1])
         if not hits.complete:
             warnings.warn("a busca não conseguiu ler todos os blocos, e pode faltar achado: rode verify", stacklevel=2)
+        if not len(hits) and (waiting := self.status()["steps_by_health"].get("unknown", 0)):
+            warnings.warn(f"nada achado, e {waiting} passos ainda esperam o vigia: `settle()` espera por eles",
+                          stacklevel=2)
         return hits
 
     # ------------------------------------------------------------------ replay
@@ -586,18 +593,23 @@ class Database:
 
     def report(self, batch, *, surprise=None, uncertainty=None, gain=None, cost=None, bundle=None, horizon=1,
                mask_policy="none"):
-        """Devolve o que o treino mediu em um lote. Vale na próxima tabela.
+        """Devolve o que um modelo mediu em um lote de treino, ou em um trecho lido com `read`.
 
-        Cada medida tem um número por janela, `(janelas,)`, um por passo previsto,
-        `(janelas, passos - context)`, ou um por passo, `(janelas, passos)`. NaN é "não
-        medido". Um passo que aparece em duas janelas do lote fica com a média.
+        Vale na próxima tabela. Em um trecho, cada medida tem um número por passo, `(passos,)`.
+        Em um lote, um por janela, `(janelas,)`, um por passo previsto, `(janelas, passos -
+        context)`, ou um por passo, `(janelas, passos)`. NaN é "não medido". Um passo que
+        aparece em duas janelas do lote fica com a média.
         """
         given = {"surprise": surprise, "uncertainty": uncertainty, "gain": gain, "cost": cost}
         rows = {k: _per_step(k, v, batch) for k, v in given.items() if v is not None}
         if not rows:
             raise ValueError("nenhuma medida para devolver")
-        track = np.repeat(wire.to_numpy(batch.trajectory).astype(np.uint64), batch.window)
-        step = wire.to_numpy(batch.steps).reshape(-1).astype(np.uint64)
+        if isinstance(batch, Steps):
+            track = np.full(len(batch), batch.trajectory, np.uint64)
+            step = batch.index.astype(np.uint64)
+        else:
+            track = np.repeat(wire.to_numpy(batch.trajectory).astype(np.uint64), batch.window)
+            step = wire.to_numpy(batch.steps).reshape(-1).astype(np.uint64)
         seen = np.any([~np.isnan(v) for v in rows.values()], axis=0)
         where, at = np.unique(np.stack([track[seen], step[seen]]), axis=1, return_inverse=True)
         at = at.reshape(-1)
@@ -640,6 +652,10 @@ def _per_message(epoch):
 
 def _per_step(name, v, batch):
     v = wire.to_numpy(v).astype(np.float64)
+    if isinstance(batch, Steps):
+        if v.shape != (len(batch),):
+            raise ValueError(f"{name}: veio {v.shape}, e cabe ({len(batch)},), um número por passo")
+        return v
     n, w, c = len(batch), batch.window, batch.context
     out = np.full((n, w), np.nan)
     if v.shape == (n,):

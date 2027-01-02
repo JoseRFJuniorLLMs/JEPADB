@@ -66,7 +66,7 @@ No `DoAction`, o nome da ordem é o tipo da ação, e o corpo é o JSON. No `DoP
 | `DoGet`, `op` | Campos |
 |---|---|
 | `read` | `trajectory`, `epoch`, `role?`, `from`, `to?`, `patches?`, `precision?` |
-| `replay` | `epoch`, `role?`, `window`, `context`, `batch_size`, `seed`, `first_batch?`, `stride?`, `batches?`, `lsn?`, `policy?`, `omega?`, `beta?`, `signals? {bundle, horizon?, mask_policy?}`, `include_imagined?`, `media_only?`, `patches?`, `precision?`, `run?` |
+| `replay` | `epoch`, `role?`, `window`, `context`, `batch_size`, `seed`, `first_batch?`, `stride?`, `batches?`, `lsn?`, `policy?`, `omega?`, `beta?`, `recent_windows?`, `signals? {bundle, horizon?, mask_policy?}`, `include_imagined?`, `media_only?`, `patches?`, `precision?`, `run?` |
 | `search` | `epoch`, `role?`, `weights_sha256`, `vector`, `k?` (10), `horizon?` (16), `min_gap?`, `sources?`, `except_trajectories?`, `patches?` (**falso**), `signals? {bundle, horizon?, mask_policy?}`, `precision?`, `diagnostic?` |
 
 `role` só é obrigatório em época com codificadores de contexto e alvo diferentes. Uma época nova só recebe passos depois de `check_epoch` ou `approve_epoch`.
@@ -103,7 +103,7 @@ O `replay` devolve uma linha por janela:
 
 | Coluna | Tipo Arrow |
 |---|---|
-| `batch` | `UInt64`. Um lote maior que uma mensagem chega em pedaços; junte as linhas do mesmo número até completar `batch_size` |
+| `batch` | `UInt64`. Um lote maior que uma mensagem, que leva perto de 16 MiB, chega em pedaços; junte as linhas do mesmo número até completar `batch_size` |
 | `trajectory`, `first_step` | `UInt64`, `UInt32` |
 | `probability`, `weight` | `Float64` |
 | `ts_capture_us` | lista fixa de `janela` `Int64` |
@@ -203,9 +203,19 @@ Em 02/01/2027, cliente `pyarrow` e servidor na mesma máquina de 4 núcleos, sem
 |---|---|---|
 | Espera até o passo estar no disco, 20 robôs a 10 Hz (105 MB/s) por 60 s | 152 ms na mediana, 272 ms no p99, 398 ms na pior | até 400 ms no p99 |
 | Um robô sem pausa | 272 e 288 MB/s | — |
-| Lotes de 16 janelas de 8 passos, com os blocos na memória do sistema | 660 a 704 MB/s, perto de 10 lotes por segundo | ainda sem comparação com `fio`, nem com cache frio |
 
 Nada aqui passou por uma rede de verdade, e um minuto não é uma hora: a carga longa é medida no motor.
+
+**Entrega de dados grandes**, recebida pelo `pyarrow`, em lotes de 8 janelas de 16 passos com os *patches* (67 MB), antes e depois de tirar as cópias do caminho ([saída](contas/resultado-entrega.txt)):
+
+| | Antes | Depois | Meta: 80 % do `fio` |
+|---|---|---|---|
+| Em claro, disco frio | 744 MB/s | **1.610 MB/s** | 3.040 MB/s: **não cumprida**, 42 % do `fio` |
+| Em claro, na memória do sistema | 800 MB/s | **1.910 MB/s** | 21.300 MB/s: fora do alcance de uma conexão TCP, que faz 4.800 |
+| Cifrado, disco frio | 726 MB/s | **1.190 MB/s** | |
+| Cifrado, na memória do sistema | 744 MB/s | **1.350 MB/s** | |
+
+Metade do tempo era copiar e pedir memória nova. Hoje os *patches* vão do bloco lido direto para a mensagem, e a mensagem sai para a rede sem outra cópia; a memória é reusada dentro da resposta. O que falta já não é do banco: o `pyarrow` falando com ele mesmo, com um lote pronto e sem banco, faz de 2.050 a 2.500 MB/s. Passar disso pede mais de uma conexão, ou memória compartilhada para o cliente da mesma máquina.
 
 ## Segurança
 

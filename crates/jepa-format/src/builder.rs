@@ -164,6 +164,15 @@ impl BlockBuilder {
         self.payloads.len()
     }
 
+    /// Guarda lugar para mais `steps` passos cheios, para a memória não crescer aos
+    /// pedaços, com uma cópia em cada um.
+    pub fn reserve(&mut self, steps: usize) {
+        let (step, _) = self.header(1).payload_len(self.order.patches());
+        let max = MAX_BLOCK_BYTES as usize - self.payloads.len();
+        let want = steps.saturating_mul(align_up(step, PART_ALIGN) as usize);
+        self.payloads.reserve_exact(want.min(max));
+    }
+
     /// O índice que o próximo passo terá.
     pub fn next_step(&self) -> u64 {
         self.spec.first_step as u64 + self.entries.len() as u64

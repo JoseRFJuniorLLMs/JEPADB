@@ -2,7 +2,7 @@
 """A comparação do JEPADB com arquivos. O desenho está em PLANO.md.
 
     cargo build --release -p jepa-server
-    pip install './python[torch]' av h5py webdataset
+    pip install './python[torch]' av h5py webdataset pylance
     python experimentos/arquivos/comparar.py rodar --pasta /caminho/com/10GB --saida experimentos/arquivos/resultados/bruto.jsonl
     python experimentos/arquivos/comparar.py relatar experimentos/arquivos/resultados/bruto.jsonl
 """
@@ -165,6 +165,47 @@ def guardar_parquet(pasta, c, dados, feito=lambda k: None):
             feito(k)
 
 
+def em_lotes(c, k, z, a):
+    """Uma trajetória como `RecordBatch`, com o vetor em lista de `float16` de tamanho fixo."""
+    import pyarrow as pa
+
+    def lista(v):
+        return pa.FixedSizeListArray.from_arrays(pa.array(v.reshape(-1)), v[0].size)
+
+    n = len(z)
+    return pa.record_batch([pa.array(np.full(n, k, np.int32)), pa.array(np.arange(n, dtype=np.int32)), lista(z), lista(a)],
+                           ["trajetoria", "passo", "z", "a"])
+
+
+def guardar_arrow(pasta, c, dados, feito=lambda k: None):
+    """Arrow IPC: um `RecordBatch` por trajetória, em um arquivo só."""
+    import pyarrow as pa
+
+    f = None
+    for k, (z, a) in enumerate(dados):
+        b = em_lotes(c, k, z, a)
+        f = f or pa.ipc.new_file(pasta / "tudo.arrow", b.schema)
+        f.write(b)
+        feito(k)
+    f.close()
+
+
+def guardar_lance(pasta, c, dados, feito=None):
+    """O formato do LanceDB. Com `feito`, uma adição por trajetória; sem ele, tudo de uma vez."""
+    import lance
+    import pyarrow as pa
+
+    lotes = (em_lotes(c, k, z, a) for k, (z, a) in enumerate(dados))
+    if feito is None:
+        primeiro = next(lotes)
+        todos = (b for g in ((primeiro,), lotes) for b in g)
+        lance.write_dataset(pa.RecordBatchReader.from_batches(primeiro.schema, todos), pasta / "tudo.lance")
+        return
+    for k, b in enumerate(lotes):
+        lance.write_dataset(pa.Table.from_batches([b]), pasta / "tudo.lance", mode="append" if k else "create")
+        feito(k)
+
+
 def abrir_jepadb(pasta, c):
     db = jepadb.connect(pasta)
     ep = db.epoch(b"pesos da comparacao", license="nossa", grid=c["grade"], dim=c["dim"], dtype="f16")
@@ -199,11 +240,13 @@ class Janelas(Dataset):
     def __len__(self):
         return self.lotes
 
+    def sortear(self, n):
+        c, r = self.c, np.random.default_rng([self.semente, n])
+        return r.integers(0, c["trajetorias"], c["lote"]), r.integers(0, c["passos"] - c["janela"] + 1, c["lote"])
+
     def __getitem__(self, n):
         c = self.c
-        r = np.random.default_rng([self.semente, n])
-        ks = r.integers(0, c["trajetorias"], c["lote"])
-        de = r.integers(0, c["passos"] - c["janela"] + 1, c["lote"])
+        ks, de = self.sortear(n)
         z = np.empty((c["lote"], c["janela"], *forma(c)), np.float16)
         a = np.empty((c["lote"], c["janela"], 2), np.float32)
         for j, (k, i) in enumerate(zip(ks, de)):
@@ -244,6 +287,36 @@ class Parquet(Janelas):
         t = self.f.read_row_groups(list(g), columns=["z", "a"], use_threads=False).combine_chunks()
         for nome, para in (("z", z), ("a", a)):
             para[:] = np.frombuffer(t[nome].chunk(0).buffers()[1], para.dtype).reshape(-1, *para.shape[1:])[i % 16:i % 16 + n]
+
+
+class Arrow(Janelas):
+    def ler(self, k, i, z, a):
+        import pyarrow as pa
+
+        if not hasattr(self, "f"):
+            self.f, self.lotes_dele = pa.ipc.open_file(pa.memory_map(str(self.pasta / "tudo.arrow"))), {}
+        if k not in self.lotes_dele:
+            b = self.f.get_batch(k)
+            self.lotes_dele[k] = [b[n].flatten().to_numpy().reshape(len(b), *v.shape[1:]) for n, v in (("z", z), ("a", a))]
+        mz, ma = self.lotes_dele[k]
+        z[:], a[:] = mz[i:i + len(z)], ma[i:i + len(z)]
+
+
+class Lance(Janelas):
+    """Um `take` por lote, que é como o Lance lê linhas ao acaso."""
+
+    def __getitem__(self, n):
+        import lance
+
+        c, w = self.c, self.c["janela"]
+        if not hasattr(self, "f"):
+            self.f = lance.dataset(self.pasta / "tudo.lance")
+        ks, de = self.sortear(n)
+        linhas = (ks[:, None] * c["passos"] + de[:, None] + np.arange(w)).reshape(-1)
+        t = self.f.take(linhas, columns=["z", "a"]).combine_chunks()
+        z, a = (t[n].chunk(0).flatten().to_numpy() for n in ("z", "a"))
+        return (torch.from_numpy(z.reshape(len(ks), w, *forma(c)).copy()), torch.from_numpy(a.reshape(len(ks), w, 2).copy()),
+                torch.from_numpy(ks), torch.from_numpy(de))
 
 
 class WebDataset(IterableDataset):
@@ -288,7 +361,8 @@ class Video(Janelas):
 
 ARQUIVOS = {
     "npy": (guardar_npy, Npy), "hdf5": (guardar_hdf5, Hdf5), "webdataset": (guardar_webdataset, WebDataset),
-    "parquet": (guardar_parquet, Parquet), "jepadb": (guardar_jepadb, None),
+    "parquet": (guardar_parquet, Parquet), "arrow ipc": (guardar_arrow, Arrow), "lance": (guardar_lance, Lance),
+    "jepadb": (guardar_jepadb, None),
     "jepadb cifrado": (guardar_jepadb_cifrado, None),
 }
 
@@ -400,6 +474,14 @@ def sobrou(nome, pasta, ditas):
             f = h5py.File(pasta / "tudo.h5", "r")
         elif nome == "parquet":
             f = pq.ParquetFile(pasta / "tudo.parquet")
+        elif nome == "arrow ipc":
+            import pyarrow as pa
+
+            f = pa.ipc.open_file(pasta / "tudo.arrow")
+        elif nome == "lance":
+            import lance
+
+            f = lance.dataset(pasta / "tudo.lance")
         elif nome.startswith("jepadb"):
             db, ep = abrir_jepadb(pasta, c)
         elif nome == "webdataset":
@@ -424,6 +506,11 @@ def sobrou(nome, pasta, ditas):
                 por = -(-c["passos"] // 16)
                 v = f.read_row_groups(list(range(k * por, (k + 1) * por)), ["z"]).combine_chunks()["z"].chunk(0)
                 v = np.frombuffer(v.buffers()[1], np.float16).reshape(z.shape)
+            elif nome == "arrow ipc":
+                v = f.get_batch(k)["z"].flatten().to_numpy().reshape(z.shape)
+            elif nome == "lance":
+                v = f.take(range(k * c["passos"], (k + 1) * c["passos"]), ["z"])["z"].combine_chunks()
+                v = v.flatten().to_numpy().reshape(z.shape)
             elif nome == "webdataset":
                 v = np.concatenate([tem[f"{k:05}-{i:05}"] for i in range(0, c["passos"], c["janela"])])
             else:
@@ -506,7 +593,7 @@ def rodar(op):
 
     git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=RAIZ, capture_output=True, text=True).stdout.strip()
     cpu = next((x.split(":")[1].strip() for x in open("/proc/cpuinfo") if x.startswith("model name")), "")
-    versoes = {m: __import__(m).__version__ for m in ("torch", "numpy", "pyarrow", "h5py", "webdataset", "av")}
+    versoes = {m: __import__(m).__version__ for m in ("torch", "numpy", "pyarrow", "h5py", "webdataset", "lance", "av")}
     anota(medida="maquina", commit=git, cpu=cpu, nucleos=os.cpu_count(), python=platform.python_version(), **versoes,
           memoria_gb=round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1), quando=time.strftime("%F %T"))
 

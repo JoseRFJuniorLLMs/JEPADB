@@ -125,6 +125,9 @@ impl Running {
             let _ = stopped.await;
         }));
         let channel = tonic::transport::Channel::from_shared(url.clone())?
+            // Com a janela de fábrica, de 64 KB, mede-se o cliente, e não o servidor.
+            .initial_stream_window_size(16 << 20)
+            .initial_connection_window_size(64 << 20)
             .connect()
             .await?;
         let c = FlightServiceClient::new(channel).max_decoding_message_size(limit);

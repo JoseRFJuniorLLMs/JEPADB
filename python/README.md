@@ -9,6 +9,8 @@ cargo build --release -p jepa-server && export JEPADB_BIN=$PWD/target/release/je
 pip install './python[torch]'          # or ./python, without PyTorch
 ```
 
+New here? The [user guide](../docs/guide.md) goes step by step, and covers running, backing up, erasing and every error.
+
 ## The whole path, in one command
 
 ```bash
@@ -88,7 +90,7 @@ hits.distance, hits.summary, hits.actions, hits.steps
 db.erase(source="cam04", key="2026-12-30", person="Ana")   # for good: there is no undo
 ```
 
-When it returns, no read or search brings that trajectory, the server puts it in no more batches, and the key that opened it is gone. Batches already on their way to the trainer may still hold it.
+When it returns, no read or search brings that trajectory, the server puts it in no more batches, and the key that opened it is gone. Batches already on their way to the trainer may still hold it, and a trajectory recorded with `without_people=True` stays in the disk file until half of that file is dead: `clear_bytes_left` in the answer says how much.
 
 ## Tests
 

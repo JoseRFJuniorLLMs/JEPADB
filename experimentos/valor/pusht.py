@@ -258,9 +258,9 @@ def validar(quadros, latentes, jepadb):
         te = np.flatnonzero(d["teste"])
         amostra = d["z"][te[np.linspace(0, len(te) - 1, min(len(te), 2000)).astype(int)]]
         c = conferir_no_banco(jepadb, amostra, d["pesos"])
-        r2 = sonda(d["z"], d["estado"], d["teste"])
-        ok &= c["passed"] and r2 >= 0.9
-        print(f"parte {p}: check_epoch {'passou' if c['passed'] else 'NÃO passou ' + c['note']}; posição do empurrador com R² {r2:.3f}; "
+        longe = sonda(d["z"], d["estado"] * LADO / TELA, d["teste"])
+        ok &= c["passed"] and longe < PATCH / 2
+        print(f"parte {p}: check_epoch {'passou' if c['passed'] else 'NÃO passou ' + c['note']}; empurrador achado a {longe:.1f} pixels; "
               f"o bloco se mexe em {100 * d['mexeu'].mean():.1f} % das transições")
     print("condições 1 e 2:", "valem" if ok else "NÃO valem: o resultado seria inconclusivo")
     return ok

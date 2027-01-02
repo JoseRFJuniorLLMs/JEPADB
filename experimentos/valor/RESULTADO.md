@@ -54,7 +54,7 @@ O que eles acrescentam:
 1. **Onde havia ganho a tirar, C não o achou.** Com treino curto, saber onde está o contato rende 3,6 %: é o único cenário em que o oráculo ganha. C empatou com o acaso também ali.
 2. **Muito ruído engana a medida principal.** Os +3,0 % de C vêm de errar menos nos passos com ruído. Tirando-os, ele fica 11,1 % pior. Num acervo sujo, escolher pelo erro atrapalha, mesmo com a incerteza no sinal.
 3. **Treino a mais, sorteado ao acaso, ganha em todos os sete.** Com treino curto, 22,8 %. Só quando o treino já é longo isso deixa de importar (+0,3 %).
-4. **Com treino longo, prioridade deixa o modelo instável.** DISPAROU
+4. **Com treino longo, prioridade deixa o modelo instável.** Em algumas sementes, umas poucas previsões de 8 passos crescem sem parar, e uma só estraga a média: numa semente, o erro médio do braço D passou de duas mil vezes o tamanho do alvo. Aconteceu em C em 1 de 10 sementes, em D em 4, em E nas 10, no oráculo em 1, e **em nenhuma** de A, B e A+. Todas partem de um passo com ruído: sem eles, ninguém dispara. Repetimos a semente 4 com um contador ([bruto](resultados/repeticao-longo-4.jsonl)): em C foram 13 de 10.217 previsões. A causa não foi investigada.
 
 ## Como foi rodado
 

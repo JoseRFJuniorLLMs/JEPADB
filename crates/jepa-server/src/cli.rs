@@ -335,6 +335,20 @@ fn notes(r: &OpenReport) -> Vec<String> {
             r.missing_keys.len()
         ));
     }
+    let names = &r.locked_names;
+    if !names.no_key.is_empty() {
+        v.push(format!(
+            "{} trajetórias só aparecem pelo número: falta a chave que abre o nome delas. \
+             Devolva a pasta `chaves`, ou a chave mestra, e reabra",
+            names.no_key.len()
+        ));
+    }
+    if !names.damaged.is_empty() {
+        v.push(format!(
+            "o nome de {} trajetórias não abre com a chave delas: rode `jepadb verify`",
+            names.damaged.len()
+        ));
+    }
     if !r.erasures_finished.is_empty() {
         v.push(format!(
             "terminada a exclusão de {} trajetórias que uma queda tinha interrompido",

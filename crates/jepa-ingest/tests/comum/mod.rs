@@ -72,7 +72,9 @@ impl EventLog for MemStore {
 }
 
 impl State {
-    fn write(&mut self, d: Draft) -> Result<()> {
+    fn write(&mut self, mut d: Draft) -> Result<()> {
+        // Este banco de mentira não tem chaves.
+        d.seal(|_, name| Ok(name))?;
         if let Some(p) = d.finish()? {
             self.log.push(p.record);
             assert_eq!(p.snapshot.lsn().0, self.log.len() as u64);

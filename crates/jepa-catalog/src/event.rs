@@ -12,6 +12,7 @@ use jepa_types::{
     BlockRef, BundleId, BundleSpec, EpochId, EpochSpec, Error, EventLog, Lsn, Result, Role,
     TrajectoryId,
 };
+use std::sync::Arc;
 
 /// O tipo do registro no log. O catálogo só tem um.
 pub const RECORD_KIND: u16 = 1;
@@ -59,6 +60,27 @@ pub struct TrajectorySpec {
     pub key: String,
     pub origin: Origin,
     pub media: Option<Media>,
+}
+
+/// O nome e a mídia de uma trajetória, como vão ao log quando a fonte tem pessoas:
+/// cifrados com a chave dela. Apagar a chave leva os dois (JEPA-0008-R17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sealed {
+    /// Em claro: o sorteio de quem só quer a mídia é o mesmo com a chave e sem ela.
+    pub has_media: bool,
+    pub bytes: Arc<[u8]>,
+}
+
+impl Sealed {
+    pub(crate) fn encode(&self, e: &mut Enc) {
+        e.bool(self.has_media).bytes(&self.bytes);
+    }
+    pub(crate) fn decode(d: &mut Dec<'_>) -> Result<Self> {
+        Ok(Self {
+            has_media: d.bool()?,
+            bytes: d.bytes()?.into(),
+        })
+    }
 }
 
 /// Um bloco já no disco, e o que só quem gravou sabe.
@@ -256,6 +278,14 @@ pub enum Event {
         id: TrajectoryId,
         spec: TrajectorySpec,
     },
+    /// O mesmo, de fonte com pessoas. É [`crate::Draft::seal`] que troca um pelo outro
+    /// antes de gravar.
+    TrajectorySealed {
+        id: TrajectoryId,
+        source: SourceId,
+        origin: Origin,
+        sealed: Sealed,
+    },
     /// Um escritor novo assume; o anterior passa a ser recusado.
     WriterAcquired {
         trajectory: TrajectoryId,
@@ -339,6 +369,7 @@ kinds! {
     Event::AdapterRegistered { .. } => 16 "adapter_registered",
     Event::Annotated(_) => 17 "annotated",
     Event::ReplayDelivered(_) => 18 "replay_delivered",
+    Event::TrajectorySealed { .. } => 19 "trajectory_sealed",
 }
 
 /// Um nome dado de fora: nem vazio, nem maior que o teto.
@@ -385,34 +416,82 @@ impl SourceSpec {
     }
 }
 
-impl TrajectorySpec {
+impl Origin {
     pub(crate) fn encode(&self, e: &mut Enc) {
-        e.u32(self.source.0).str(&self.key);
-        match self.origin {
+        match *self {
             Origin::Observed => e.u8(0),
             Origin::Simulated => e.u8(1),
             Origin::Imagined { from } => e.u8(2).opt(from, |e, (t, s)| {
                 e.u64(t.0).u32(s);
             }),
         };
+    }
+    pub(crate) fn decode(d: &mut Dec<'_>) -> Result<Self> {
+        Ok(match d.u8()? {
+            0 => Origin::Observed,
+            1 => Origin::Simulated,
+            2 => Origin::Imagined {
+                from: d.opt(|d| Ok((TrajectoryId(d.u64()?), d.u32()?)))?,
+            },
+            n => return Err(d.erro(format!("origem desconhecida: {n}"))),
+        })
+    }
+}
+
+impl TrajectorySpec {
+    pub(crate) fn encode(&self, e: &mut Enc) {
+        e.u32(self.source.0).str(&self.key);
+        self.origin.encode(e);
         e.opt(self.media.as_ref(), |e, m| m.encode(e));
     }
     pub(crate) fn decode(d: &mut Dec<'_>) -> Result<Self> {
         Ok(Self {
             source: SourceId(d.u32()?),
             key: d.str()?.to_owned(),
-            origin: match d.u8()? {
-                0 => Origin::Observed,
-                1 => Origin::Simulated,
-                2 => Origin::Imagined {
-                    from: d.opt(|d| Ok((TrajectoryId(d.u64()?), d.u32()?)))?,
-                },
-                n => return Err(d.erro(format!("origem desconhecida: {n}"))),
-            },
+            origin: Origin::decode(d)?,
             media: d.opt(Media::decode)?,
         })
     }
+
+    pub(crate) fn check_names(&self) -> Result<()> {
+        check_name("o nome da trajetória", &self.key)?;
+        match &self.media {
+            Some(m) => check_name("o endereço da mídia", &m.uri),
+            None => Ok(()),
+        }
+    }
+
+    /// O nome e a mídia, prontos para cifrar. O tamanho sobe de 32 em 32 bytes, para
+    /// o que sobra no log depois de apagar dizer menos.
+    pub(crate) fn secret(&self) -> Vec<u8> {
+        let mut e = Enc::new();
+        e.str(&self.key)
+            .opt(self.media.as_ref(), |e, m| m.encode(e));
+        let mut v = e.into_vec();
+        v.resize(v.len().next_multiple_of(SECRET_STEP), 0);
+        v
+    }
+
+    pub(crate) fn reveal(&mut self, secret: &[u8]) -> Result<()> {
+        let mut d = Dec::new(secret, "nome da trajetória");
+        let open = Self {
+            key: d.str()?.to_owned(),
+            media: d.opt(Media::decode)?,
+            ..*self
+        };
+        let rest = d.raw(d.remaining())?;
+        if rest.len() >= SECRET_STEP || rest.iter().any(|b| *b != 0) {
+            return Err(Error::Corrupt("sobra no nome da trajetória".into()));
+        }
+        open.check_names()?;
+        *self = open;
+        Ok(())
+    }
 }
+
+const SECRET_STEP: usize = 32;
+/// Um nome, um endereço e um *hash* no tamanho máximo, com folga para a cifra.
+pub(crate) const MAX_SEALED: usize = 2 * MAX_NAME_BYTES + 256;
 
 impl CommittedBlock {
     const MIN_LEN: usize = BlockRef::ENCODED_LEN + 8 + 4 + 4;
@@ -559,6 +638,16 @@ impl Event {
             Event::TrajectoryOpened { id, spec } => {
                 e.u64(id.0);
                 spec.encode(e);
+            }
+            Event::TrajectorySealed {
+                id,
+                source,
+                origin,
+                sealed,
+            } => {
+                e.u64(id.0).u32(source.0);
+                origin.encode(e);
+                sealed.encode(e);
             }
             Event::WriterAcquired { trajectory, token } => {
                 e.u64(trajectory.0).u64(*token);
@@ -743,6 +832,12 @@ impl Event {
                 catalog: Lsn(d.u64()?),
                 ranges: d.list(StepRange::MIN_LEN, StepRange::decode)?,
             }),
+            19 => Event::TrajectorySealed {
+                id: TrajectoryId(d.u64()?),
+                source: SourceId(d.u32()?),
+                origin: Origin::decode(d)?,
+                sealed: Sealed::decode(d)?,
+            },
             _ => return Err(d.erro(format!("evento de tipo desconhecido: {kind}"))),
         })
     }
@@ -1024,6 +1119,15 @@ pub(crate) mod tests {
                 catalog: Lsn(33),
                 ranges: vec![range],
             }),
+            Event::TrajectorySealed {
+                id: TrajectoryId(1),
+                source: SourceId(1),
+                origin: Origin::Observed,
+                sealed: Sealed {
+                    has_media: true,
+                    bytes: vec![7; 60].into(),
+                },
+            },
         ]
     }
 

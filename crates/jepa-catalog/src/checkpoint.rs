@@ -10,7 +10,7 @@
 //! retrato, e não em um arquivo ao lado que possa discordar; e recusar retrato
 //! que esteja à frente do log, que é o que uma queda de energia pode deixar.
 
-use crate::event::{check_name, AdapterSpec, SignalKey, SourceSpec, TrajectorySpec};
+use crate::event::{check_name, AdapterSpec, Sealed, SignalKey, SourceSpec, TrajectorySpec};
 use crate::health::{Actor, Baseline, Decision, Health};
 use crate::ids::{AdapterId, AnchorSetId, EventRef, SourceId, TrackKey};
 use crate::snapshot::*;
@@ -23,7 +23,8 @@ use jepa_types::{
 use std::sync::Arc;
 
 const MAGIC: &[u8; 4] = b"JPC1";
-const VERSION: u16 = 1;
+/// A 1 guardava em claro o nome de toda trajetória.
+const VERSION: u16 = 2;
 /// magic, versão, reservado, tamanho do corpo, BLAKE3 do corpo.
 const HEADER: usize = 4 + 2 + 2 + 8 + 32;
 
@@ -173,7 +174,12 @@ impl Snapshot {
         });
         map(e, &self.trajectories, |e, _, x| {
             e.u64(x.id.0);
-            x.spec.encode(e);
+            e.opt(x.sealed.as_ref(), |e, s| s.encode(e));
+            // O que se sabe por ter a chave não vai ao disco, nem muda o *hash*.
+            match x.sealed {
+                Some(_) => x.without_names().encode(e),
+                None => x.spec.encode(e),
+            }
             e.u64(x.writer_token).bool(x.closed).bool(x.erased);
             e.u32(x.next_step);
         });
@@ -282,12 +288,16 @@ impl Snapshot {
             let id = TrajectoryId(d.u64()?);
             let x = Trajectory {
                 id,
+                sealed: d.opt(Sealed::decode)?,
                 spec: TrajectorySpec::decode(d)?,
                 writer_token: d.u64()?,
                 closed: d.bool()?,
                 erased: d.bool()?,
                 next_step: d.u32()?,
             };
+            if x.sealed.is_some() && (x.erased || x.spec != x.without_names()) {
+                return Err(d.erro(format!("a trajetória {id} tem nome demais")));
+            }
             Ok((id, Arc::new(x)))
         })?;
         s.tracks = items(d, |d| {
@@ -402,9 +412,9 @@ impl Snapshot {
             check_name("o nome da fonte", &x.name)?;
             s.source_by_name.insert(x.name.clone(), *id);
         }
-        for t in s.trajectories.values().filter(|t| !t.erased) {
+        for t in s.trajectories.values().filter(|t| t.name().is_some()) {
             s.trajectory_by_key
-                .insert((t.spec.source, t.spec.key.clone()), t.id);
+                .insert((t.spec.source, t.spec.key.clone(), t.id), ());
         }
         Ok(s)
     }

@@ -210,7 +210,9 @@ proptest! {
         prop_assert_eq!(&report.rejected, &None);
         prop_assert_eq!(report.from_checkpoint, old.lsn());
         prop_assert_eq!(report.replayed, w.log.head().0 - old.lsn().0);
-        // E o reaberto continua igual ao que não caiu.
+        // E o reaberto continua igual ao que não caiu, com os nomes abertos.
+        let again = unlocked(again);
+        prop_assert_eq!(again.state_hash(), full);
         let mut w2 = World { log: w.log.cut(w.log.head().0 as usize), snap: again, next_offset: w.next_offset };
         for op in &ops {
             prop_assert_eq!(act(&mut w, op).is_ok(), act(&mut w2, op).is_ok());

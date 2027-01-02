@@ -185,12 +185,14 @@ fn open(db: &Db, b: &BlockRef, cipher: &dyn BlockCipher) -> Result<()> {
     Ok(())
 }
 
-/// Cada trajetória cifrada tem a chave, e nenhuma apagada ainda tem.
+/// Cada trajetória cifrada tem a chave, que abre o nome dela, e nenhuma apagada ainda
+/// tem.
 fn keys(db: &Db, r: &mut VerifyReport) {
     // Sobre o retrato de agora, e sem exclusão no meio: entre o evento e a
     // destruição a chave está viva, e isso não é defeito.
     let _g = lock(&db.erasing);
     let snap = db.published();
+    let mut names = db.keys.names();
     for t in snap.trajectories() {
         let live = db.keys.is_live(t.id);
         r.keys += live as u64;
@@ -199,7 +201,12 @@ fn keys(db: &Db, r: &mut VerifyReport) {
             let e = Error::Corrupt("a trajetória foi apagada, e a chave não".into());
             r.add(place(), e);
         } else if !t.erased && snap.is_encrypted(t) {
-            if let Err(e) = db.keys.cipher(t.id) {
+            let sealed = t.sealed.as_ref();
+            let opened = match sealed {
+                Some(s) => names.open(t.id, &s.bytes).map(drop),
+                None => db.keys.cipher(t.id).map(drop),
+            };
+            if let Err(e) = opened {
                 r.add(place(), e);
             }
         }

@@ -25,7 +25,7 @@ pub use draft::{Draft, Prepared};
 pub use event::{
     decode_record, encode_record, read_event, AdapterEvaluation, AdapterKind, AdapterSpec, Anchor,
     AnchorSet, Annotation, CommittedBlock, Delivery, DomainRecall, EpochCheck, Event, Media,
-    Origin, Signal, SignalKey, SourceSpec, Split, TrajectorySpec, RECORD_KIND,
+    Origin, Sealed, Signal, SignalKey, SourceSpec, Split, TrajectorySpec, RECORD_KIND,
 };
 pub use health::{Actor, Baseline, Decision, Health, Metrics, Reason, Reasons, StepRange};
 pub use ids::{AdapterId, AnchorSetId, EventRef, SourceId, TrackKey};

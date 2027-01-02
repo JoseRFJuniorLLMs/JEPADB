@@ -13,5 +13,5 @@ mod log;
 mod mark;
 mod segment;
 
-pub use keys::{KeyStore, KeyStoreReport, MasterKey, TrajectoryCipher};
+pub use keys::{KeyStore, KeyStoreReport, MasterKey, Names, TrajectoryCipher};
 pub use log::{Log, LogOptions, LogReport, OpenReport, TailCut};

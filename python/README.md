@@ -40,7 +40,7 @@ with db.record(ep, source="cam04", media="cam04.mp4") as t:
 - **`action` is the one that led to this step.** Step 0 has none.
 - **Recording the same thing again is safe.** Equal steps are accepted, different ones raise `JEPA_E_CONFLICT`. `resume=True` continues after the last confirmed step.
 - **When the database is full, goes down or restarts, the client waits and sends again.** `t.waited` says for how long. It gives up with an error after `timeout` seconds without progress, and never drops a step silently. `t.confirmed` says up to where the steps are on disk, and `t.flush()` waits for all of them.
-- **Data is encrypted** unless you state `without_people=True`.
+- **Data is encrypted** unless you state `without_people=True`, and so are the trajectory's `key` and media address. Erasing a trajectory destroys its key, and the three go with it. The name of the `source` stays in the clear: do not put a person in it.
 - **Importing many short trajectories? Record several at once**, in threads: closing one waits for the disk, and 8 at a time went 4 times faster than one by one.
 - **Short clips are fine, one per source or not.** The watchdog judges them together, never mixed with data it has already approved. Only in a database with nothing approved yet do they wait, until they add up to as many varied steps as the vector has dimensions (1,024 for `dim=1024`), not counting steps nearly equal to the one before. `db.status()["watchdog"]["waiting"]` says which sources wait, why, and how many steps are missing.
 

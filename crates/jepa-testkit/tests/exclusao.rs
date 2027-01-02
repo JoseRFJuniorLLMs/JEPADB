@@ -415,6 +415,9 @@ fn erased_end_to_end(master: bool) {
     assert!(clear
         .iter()
         .all(|p| on_disk(&m, std::slice::from_ref(p)) == 1));
+    for (i, people) in PEOPLE.into_iter().enumerate() {
+        assert_eq!(names_on_disk(&m, i) > 0, !people, "consulta-{i}");
+    }
     let keys: Vec<Vec<u8>> = (0..2).map(|i| key_on_disk(&m, s.tracks[i])).collect();
     assert_eq!(on_disk(&m, &keys[..1]), 1);
 
@@ -505,13 +508,16 @@ fn erased_end_to_end(master: bool) {
     db.collect().unwrap();
     assert_eq!(on_disk(&m, &all_clear), 0);
 
-    // O limite conhecido: o nome e o endereço da mídia ficam no log, em claro. Se um
-    // dia saírem, este teste avisa, e a SPEC-008 tem de mudar junto.
-    let log = files(&m).into_iter();
-    let log = log.filter(|(p, _)| p.starts_with(Path::new(DIR).join("log")));
-    assert!(log
-        .into_iter()
-        .any(|(_, b)| contains(&b, media(0).as_bytes())));
+    // O limite conhecido: o nome e o endereço da mídia de fonte sem pessoas ficam no
+    // log, em claro. Se um dia saírem, este teste avisa, e a SPEC-008 muda junto.
+    for (i, people) in PEOPLE.into_iter().enumerate() {
+        assert_eq!(names_on_disk(&m, i) > 0, !people, "consulta-{i}");
+    }
+}
+
+/// Em quantos arquivos do banco está, em claro, o nome da trajetória ou a mídia.
+fn names_on_disk(m: &Machine, i: usize) -> usize {
+    on_disk(m, &[format!("consulta-{i}").into(), media(i).into()])
 }
 
 /// Os 48 bytes da vaga de uma chave, como estão no disco (ver `jepa-wal`, `keys.rs`).

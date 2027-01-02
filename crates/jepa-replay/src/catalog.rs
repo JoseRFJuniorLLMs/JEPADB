@@ -242,7 +242,7 @@ fn push_segment(s: &Snapshot, space: SpaceKey, v: &SegmentView<'_>, out: &mut Ve
             born_lsn,
             eligible: v.segment.health.is_eligible(),
             imagined: v.trajectory.is_imagined(),
-            has_media: v.trajectory.spec.media.is_some(),
+            has_media: v.trajectory.has_media(),
             missing_steps,
         });
     };

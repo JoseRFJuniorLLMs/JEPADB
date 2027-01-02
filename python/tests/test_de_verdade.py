@@ -5,6 +5,7 @@
 
 import os
 import signal
+import threading
 import time
 from pathlib import Path
 
@@ -108,11 +109,11 @@ def test_quem_perdeu_a_vez_sabe_na_hora(db, pasta):
     """Outro cliente assume a gravação. Quem espera o `flush` recebe o erro, e não fica preso."""
     ep = nova_epoca(db)
     z, _ = passos(1, 3)
-    t = db.record(ep, source="dois", key="a", without_people=True)
+    t = db.record(ep, source="revezada", key="a", without_people=True)
     t.append(z[0], ts=0)
     t.flush()
     with jepadb.connect(pasta) as outro:
-        novo = outro.record(ep, source="dois", key="a", without_people=True)
+        novo = outro.record(ep, source="revezada", key="a", without_people=True)
         t.append(z[1], ts=1)
         desde = time.monotonic()
         with pytest.raises(jepadb.JepaError, match="JEPA_E_FENCED"):
@@ -122,6 +123,34 @@ def test_quem_perdeu_a_vez_sabe_na_hora(db, pasta):
             novo.append(z[i], ts=i)
         novo.close()
         assert novo.confirmed == 2
+
+
+def test_servidor_mudo_nao_prende_quem_grava(tmp_path, pasta, monkeypatch):
+    """A rede some sem avisar, ou o servidor congela: o TCP segue aberto, e ninguém responde."""
+    monkeypatch.setattr(jepadb.client, "ALIVE_S", 1)
+    db = jepadb.connect(tmp_path / "b")
+    ep = nova_epoca(db)
+    z, _ = passos(1, 20)
+    t = db.record(ep, source="cam", key="a", without_people=True, timeout=2)
+    t.append(z[0], ts=0)
+    assert t.flush() == 1
+    os.kill(db._server.pid, signal.SIGSTOP)
+    saiu = []
+
+    def espera():
+        t.append(z[1], ts=1)
+        with pytest.raises(jepadb.JepaError, match="JEPA_E_UNREACHABLE"):
+            t.flush()
+        saiu.append(True)
+
+    fio = threading.Thread(target=espera, daemon=True)
+    fio.start()
+    fio.join(25)
+    os.kill(db._server.pid, signal.SIGCONT)
+    assert saiu, "o cliente ficou preso"
+    # O servidor volta a responder, e o passo que esperava é gravado.
+    assert t.flush() == 2
+    t.close()
 
 
 def test_o_que_foi_confirmado_sobrevive_ao_kill_9(tmp_path, pasta):

@@ -996,6 +996,18 @@ impl Database {
         self.engine().verify()
     }
 
+    /// O caminho é desta máquina, e inteiro: a pasta onde o servidor foi ligado não diz
+    /// nada a quem pede de longe.
+    pub fn backup(&self, o: &api::Backup) -> Result<Value> {
+        if !o.to.is_absolute() {
+            return Err(Error::Invalid(format!(
+                "{}: a cópia pede o caminho inteiro, a começar da raiz",
+                o.to.display()
+            )));
+        }
+        Ok(api::backup_json(&self.engine().backup(&o.to)?))
+    }
+
     pub fn status(&self) -> Value {
         let s = self.engine().snapshot();
         let mut health: BTreeMap<&str, u64> = BTreeMap::new();

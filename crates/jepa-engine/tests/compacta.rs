@@ -4,18 +4,14 @@
 
 mod comum;
 
+use comum::para::{Onde, Para};
 use comum::*;
 use jepa_catalog::TrackKey;
 use jepa_engine::{Engine, Options};
 use jepa_testkit::Machine;
-use jepa_types::io::{DirEntry, File, Fs, OpenMode};
-use jepa_types::{BlockRef, Env, Result};
-use std::io;
-use std::path::{Path, PathBuf};
+use jepa_types::{BlockRef, Result};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 fn no_disco(m: &Machine) -> u64 {
     let pasta = Path::new(DIR).join("shards");
@@ -133,110 +129,6 @@ fn jepa_0001_r3_o_retrato_antigo_le_os_mesmos_bytes_durante_cem_compactacoes() {
     sem_problemas(&db).unwrap();
 }
 
-/// Onde a compactação para no meio.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Onde {
-    CriaCopia,
-    ApagaAntigo,
-    /// Ao fechar o arquivo que já saiu da pasta, que é quando o espaço volta.
-    FechaAntigo,
-}
-
-/// Um disco que para uma vez, em `onde`, até o teste mandar seguir.
-#[derive(Debug, Clone)]
-struct Para(Arc<Estado>);
-
-#[derive(Debug)]
-struct Estado {
-    disco: Arc<dyn Fs>,
-    onde: Mutex<Option<Onde>>,
-    parou: Sender<()>,
-    segue: Mutex<Receiver<()>>,
-}
-
-impl Para {
-    fn passa(&self, aqui: Onde, arquivo: &Path) {
-        let bloco = arquivo.extension().is_some_and(|e| e == "jps");
-        let onde = || self.0.onde.lock().unwrap().take_if(|o| *o == aqui);
-        if !bloco || onde().is_none() {
-            return;
-        }
-        self.0.parou.send(()).unwrap();
-        // Se ninguém mandar, quem está do outro lado ficou preso numa tranca: seguir
-        // é o que deixa o teste acabar, e dizer o que houve.
-        let segue = self.0.segue.lock().unwrap();
-        let _ = segue.recv_timeout(Duration::from_secs(20));
-    }
-}
-
-#[derive(Debug)]
-struct Arquivo {
-    dentro: Box<dyn File>,
-    nome: PathBuf,
-    disco: Para,
-}
-
-impl Drop for Arquivo {
-    fn drop(&mut self) {
-        if !self.disco.0.disco.exists(&self.nome).unwrap() {
-            self.disco.passa(Onde::FechaAntigo, &self.nome);
-        }
-    }
-}
-
-impl File for Arquivo {
-    fn read_at(&self, pos: u64, b: &mut [u8]) -> io::Result<usize> {
-        self.dentro.read_at(pos, b)
-    }
-    fn write_at(&self, pos: u64, b: &[u8]) -> io::Result<usize> {
-        self.dentro.write_at(pos, b)
-    }
-    fn len(&self) -> io::Result<u64> {
-        self.dentro.len()
-    }
-    fn set_len(&self, n: u64) -> io::Result<()> {
-        self.dentro.set_len(n)
-    }
-    fn sync(&self) -> io::Result<()> {
-        self.dentro.sync()
-    }
-    fn try_lock(&self) -> io::Result<bool> {
-        self.dentro.try_lock()
-    }
-}
-
-impl Fs for Para {
-    fn open(&self, p: &Path, m: OpenMode) -> io::Result<Box<dyn File>> {
-        if m == OpenMode::CreateNew {
-            self.passa(Onde::CriaCopia, p);
-        }
-        Ok(Box::new(Arquivo {
-            dentro: self.0.disco.open(p, m)?,
-            nome: p.to_owned(),
-            disco: self.clone(),
-        }))
-    }
-    fn remove_file(&self, p: &Path) -> io::Result<()> {
-        self.passa(Onde::ApagaAntigo, p);
-        self.0.disco.remove_file(p)
-    }
-    fn create_dir_all(&self, p: &Path) -> io::Result<()> {
-        self.0.disco.create_dir_all(p)
-    }
-    fn read_dir(&self, p: &Path) -> io::Result<Vec<DirEntry>> {
-        self.0.disco.read_dir(p)
-    }
-    fn exists(&self, p: &Path) -> io::Result<bool> {
-        self.0.disco.exists(p)
-    }
-    fn rename(&self, a: &Path, b: &Path) -> io::Result<()> {
-        self.0.disco.rename(a, b)
-    }
-    fn sync_dir(&self, p: &Path) -> io::Result<()> {
-        self.0.disco.sync_dir(p)
-    }
-}
-
 /// Medido com robôs de verdade: apagar arquivos de um giga com a tranca da gravação
 /// fazia a resposta demorar 1,6 s.
 #[test]
@@ -247,20 +139,8 @@ fn jepa_0003_r13_quem_grava_nao_espera_pela_compactacao() {
         acervo(&db, &["sai", "sai também", "fica", "sai mais tarde"], 12);
         db.close().unwrap();
 
-        let (parou, espera) = channel();
-        let (manda, segue) = channel();
-        let env = m.env();
-        let disco = Para(Arc::new(Estado {
-            disco: env.fs.clone(),
-            onde: Mutex::new(None),
-            parou,
-            segue: Mutex::new(segue),
-        }));
-        let db = abre(Env {
-            fs: Arc::new(disco.clone()),
-            ..env
-        })
-        .unwrap();
+        let (env, disco) = Para::novo(m.env());
+        let db = abre(env).unwrap();
         // O arquivo aberto de quem grava já existe antes.
         let nova = trilha(&db, "nova", false).unwrap();
         grava(&db, &nova, 0..4).unwrap();
@@ -269,10 +149,10 @@ fn jepa_0003_r13_quem_grava_nao_espera_pela_compactacao() {
         for x in [t("sai", true), t("sai também", false)] {
             db.erase(x.t, &quem()).unwrap();
         }
-        *disco.0.onde.lock().unwrap() = Some(onde);
+        disco.arma(onde);
         std::thread::scope(|s| {
             let compacta = s.spawn(|| db.compact(0.2).unwrap());
-            espera.recv_timeout(Duration::from_secs(20)).unwrap();
+            disco.espera();
 
             // Bastante para encher o arquivo aberto e criar outro.
             for p in 1..6 {
@@ -286,7 +166,7 @@ fn jepa_0003_r13_quem_grava_nao_espera_pela_compactacao() {
             drop(snap);
             // Presos um no outro, a compactação só anda depois dos 20 s do disco.
             assert!(!compacta.is_finished(), "{onde:?}: gravar esperou por ela");
-            manda.send(()).unwrap();
+            disco.segue();
             let c = compacta.join().unwrap();
             assert!(
                 c.moved_blocks >= 12 && !c.collected.removed.is_empty(),

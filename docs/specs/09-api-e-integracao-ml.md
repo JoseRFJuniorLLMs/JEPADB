@@ -28,7 +28,7 @@ Autenticação/autorização antes de expor rede multiusuário. Embedded pode us
 | Câmera, robô, simulador | Grava passos à medida que acontecem | `record` |
 | Treinador de preditor ou modelo de mundo | Recebe lotes de janelas com peso, e devolve surpresa e incerteza | `replay`, `report` |
 | Planejador | Busca cenas parecidas e lê o que veio depois | `search`, `read` |
-| Operador | Confere, vê a situação, corrige saúde | linha de comando |
+| Operador | Confere, vê a situação, copia, apaga | linha de comando |
 
 ## Um serviço, uma porta
 
@@ -36,7 +36,7 @@ O servidor é um processo só, com uma porta [Arrow Flight](../REFERENCIAS.md#ar
 
 | Chamada Flight | Para quê |
 |---|---|
-| `DoAction` | Ordens curtas: registrar época e modelo, abrir e fechar trajetória, situação, conferir, mudar saúde |
+| `DoAction` | Ordens curtas: registrar época e modelo, abrir e fechar trajetória, situação, conferir, copiar, apagar, mudar saúde |
 | `DoPut` | Gravar passos; gravar anotações |
 | `DoGet` | Ler passos, receber lotes de replay e buscar estados parecidos |
 
@@ -56,6 +56,7 @@ No `DoAction`, o nome da ordem é o tipo da ação, e o corpo é o JSON. No `DoP
 | `set_health` | `epoch`, `role?`, `trajectory`, `from`, `to`, `health`, `person`, `why` | |
 | `erase_trajectory` | `trajectory`, ou `source` e `key`; `person`, `with_imagined?` | `erased`, `imagined_left`, `clear_bytes_left`. Não há volta: ver [SPEC-008](08-durabilidade-e-recuperacao.md#apagar-uma-trajetória) |
 | `status`, `verify` | | Situação, e conferência completa |
+| `backup` | `to`: o caminho inteiro de uma pasta nova, **na máquina do servidor** | `lsn`, `shards`, `blocks`, `bytes`, `damaged`. Volta quando a cópia está no disco: ver [SPEC-008](08-durabilidade-e-recuperacao.md#cópia-de-segurança) |
 
 | `DoPut`, `op` | Campos | Colunas do lote | Resposta (`app_metadata`) |
 |---|---|---|---|
@@ -241,6 +242,7 @@ O simples funciona sozinho, e o perigoso não abre sem querer.
 - **JEPA-0009-R12** O comando `verify` DEVE conferir log, catálogo, chaves e todos os blocos sem mudar nada no disco, nem o que a abertura consertaria, e DEVE sair com código diferente de zero se achar defeito.
 - **JEPA-0009-R13** O cliente DEVE conhecer a época pelo *hash* do arquivo de pesos, e NÃO PODE registrar uma época só pelo nome.
 - **JEPA-0009-R14** A busca DEVE recusar vetor de outro modelo, pelo *hash* dos pesos. A resposta DEVE dizer quantos passos de cada linha valem e por que o trecho acabou, e DEVE avisar quando pode faltar achado. Passo que não existe NÃO DEVE parecer dado.
+- **JEPA-0009-R15** O comando `backup` DEVE copiar o banco no ar, pelo servidor, e parado, sem mudar nada na pasta de origem, e DEVE sair com código diferente de zero se a cópia não ficou pronta ou levou bloco estragado.
 
 ## Parâmetros
 
@@ -279,6 +281,7 @@ Os da busca estão na [SPEC-012](12-indices.md).
 - Sem senha, com senha errada, escutando fora sem TLS e com versão desconhecida, tudo é recusado, e a senha não está em nenhum registro (cobre JEPA-0009-R8 e JEPA-0009-R9).
 - Cliente que pede um acervo inteiro e não lê: a memória do servidor fica no teto (cobre JEPA-0009-R10).
 - Um bit trocado em cada tipo de arquivo faz o `verify` falhar e dizer onde (cobre JEPA-0009-R12).
+- `backup` pela linha de comando, com o servidor no ar e sem ele; o banco some, e cada cópia ocupa o lugar dele. A que parou no meio se recusa (cobre JEPA-0009-R15).
 - Dois arquivos de pesos diferentes com o mesmo nome dão épocas diferentes (cobre JEPA-0009-R13).
 - Pela rede, a busca devolve os mesmos achados da conta direta em `f64`, com os passos seguintes iguais aos do `read`; vetor com os pesos de outro modelo é recusado; passo aprovado agora aparece na busca seguinte (cobre JEPA-0009-R14).
 

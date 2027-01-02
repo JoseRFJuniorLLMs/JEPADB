@@ -169,6 +169,27 @@ O servidor compacta sozinho: a cada 60 s, copia o que há de vivo nos arquivos c
 - Cópias da pasta feitas antes, **com** a pasta `chaves`. Cópia sem ela, com as chaves de hoje, não abre a trajetória.
 - O que um modelo aprendeu com ela. O banco diz em que lotes ela foi entregue.
 
+## Cópia de segurança
+
+`jepadb backup PASTA DESTINO`, com o servidor no ar ou parado, ou a ordem `backup`. **A cópia é um banco inteiro: restaurar é abri-la**, no lugar onde está ou onde a pessoa a puser. Gravação, leitura, exclusão e compactação continuam enquanto ela é feita.
+
+Ela tem o que estava confirmado perto do **fim** da cópia, e não do começo:
+
+1. os blocos do retrato de agora, que é o grosso;
+2. um retrato novo e as chaves, com a exclusão parada por esse instante;
+3. os blocos que chegaram enquanto isso. O que foi apagado ou mudou de lugar vira zeros na cópia;
+4. o log até o retrato novo, com os mesmos bytes e a mesma corrente, e um *checkpoint*;
+5. o arquivo `JEPADB`, que diz que banco é aquele.
+
+O último passo é o que torna a pasta um banco. Antes dele ela tem um arquivo `COPIA-INCOMPLETA` e se recusa a abrir: sem isso, abrir uma cópia que parou cedo criaria ali um banco vazio, e quem a restaurasse acharia que perdeu tudo. Copiar de novo para a mesma pasta recomeça do zero. Uma pasta com qualquer outra coisa dentro não é tocada.
+
+- **Conferida na leitura.** Cada bloco e cada registro do log passa pelo mesmo *checksum* de sempre. Bloco que já estava estragado vai como está, e a resposta o lista: os outros se salvam.
+- **Com o servidor parado, a pasta de origem não muda um byte**, nem o que a abertura consertaria. Serve para tirar o que se pode de um disco que está falhando, e também de um banco que ficou só de leitura.
+- **Leva as chaves.** Sem chave mestra, quem tem a cópia lê tudo; com ela, a cópia precisa da mesma. Não leva a senha de acesso: o servidor cria outra.
+- **O que for apagado depois continua na cópia.** Quem tem de apagar uma pessoa apaga também nas cópias, com o mesmo comando, ou as refaz.
+- Enquanto ela dura, o espaço do que é apagado não volta.
+- É sempre inteira. Cópia só do que mudou desde a última não existe ainda.
+
 ## Requisitos
 
 - **JEPA-0008-R1** A resposta de sucesso DEVE vir depois do `fsync` dos blocos, do `fsync` do evento que os nomeia e do `fsync` da marca que o cobre, nesta ordem.
@@ -184,6 +205,9 @@ O servidor compacta sozinho: a cada 60 s, copia o que há de vivo nos arquivos c
 - **JEPA-0008-R11** Um segundo processo NÃO DEVE conseguir abrir o banco.
 - **JEPA-0008-R12** Confirmada a exclusão de uma trajetória, leitura, busca, replay, troca de blocos e banco reaberto NÃO DEVEM devolver nada dela, e a chave dela NÃO DEVE estar em nenhum arquivo do banco.
 - **JEPA-0008-R13** A exclusão DEVE registrar quem mandou e quando.
+- **JEPA-0008-R14** A cópia de segurança DEVE abrir como um banco inteiro, com tudo o que estava confirmado quando ela começou e a mesma corrente do log, sem parar quem grava, apaga ou compacta. Bloco que já estava estragado DEVE ser listado.
+- **JEPA-0008-R15** Cópia interrompida NÃO DEVE abrir, nem parecer um banco vazio. Repetir para a mesma pasta DEVE funcionar, e o banco copiado NÃO DEVE ser afetado.
+- **JEPA-0008-R16** O que foi apagado antes de a cópia terminar de ler as chaves NÃO DEVE ter nela nem chave, nem bytes em claro.
 
 ## Parâmetros
 
@@ -215,6 +239,8 @@ O servidor compacta sozinho: a cada 60 s, copia o que há de vivo nos arquivos c
 - Duas aberturas ao mesmo tempo (cobre JEPA-0008-R11).
 - `crates/jepa-testkit/tests/exclusao.rs`: a trajetória sai por todo lado antes de apagar, e por nenhum depois: leitura, busca, replay, compactação, bytes no disco, banco reaberto com e sem *checkpoint*, e uma cópia antiga com as chaves de hoje. Com queda, erro e disco cheio em cada operação, ela está inteira ou não está (cobre JEPA-0008-R8 e JEPA-0008-R12).
 - A ordem pelo servidor e pela linha de comando, com alguém ainda gravando (cobre JEPA-0008-R13).
+- `crates/jepa-engine/tests/sorteado.rs`: criar, gravar, apagar, compactar, copiar, reabrir e cair, em ordem sorteada, e a cada passo o banco é comparado com um modelo simples na memória. 30 histórias de 80 passos a cada envio; 4.000 em 02/01/2027, com 31.418 quedas e 357.622 blocos, sem diferença (cobre JEPA-0008-R1, JEPA-0008-R3, JEPA-0008-R8 e JEPA-0008-R12).
+- Queda, erro e disco cheio em cada operação da cópia: a origem continua inteira, e a cópia abre inteira ou se recusa; repetir funciona (cobre JEPA-0008-R15). Com a cópia parada no meio, apagar, compactar e gravar (cobre JEPA-0008-R14 e JEPA-0008-R16). No disco de verdade, oito cópias seguidas com três gravando e apagando (cobre JEPA-0008-R14).
 - Leitura e busca que já tinham começado param na trajetória apagada, em claro ou cifrada, e os vetores dela saem da memória na hora (cobre JEPA-0008-R12).
 
 ## Fora do MVP

@@ -9,7 +9,8 @@ use jepa_types::{
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::path::PathBuf;
 
 /// Versão desta API. Não tem relação com a do formato em disco.
 pub const API_VERSION: u64 = 1;
@@ -322,6 +323,27 @@ pub struct SetHealth {
     pub health: String,
     pub person: String,
     pub why: String,
+}
+
+/// Copia o banco inteiro para uma pasta da máquina do servidor.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backup {
+    pub to: PathBuf,
+}
+
+pub fn backup_json(b: &jepa_engine::Backup) -> Value {
+    let damaged = b.damaged.iter().map(|(b, e)| {
+        let at = b.addr;
+        format!("shard {}, bloco {}: {e}", at.shard, at.block)
+    });
+    json!({
+        "lsn": b.lsn.0,
+        "shards": b.shards,
+        "blocks": b.blocks,
+        "bytes": b.bytes,
+        "damaged": damaged.collect::<Vec<_>>(),
+    })
 }
 
 /// Ordem sem nenhum campo.

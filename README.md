@@ -96,6 +96,7 @@ What each arrow carries, and what stays outside the database, is in [SPEC-000](d
 | Catalog: epochs, health, adapters | `jepa-catalog` | written and tested |
 | Block files | `jepa-storage` | written; tested with a crash at every disk operation |
 | Engine: joins everything in a single commit point, and verifies all of it | `jepa-engine` | written; tested with a crash at every disk operation and with `kill -9` |
+| Online backup, and restore by opening the copy | `jepa-engine` | written; tested with a crash at every disk operation |
 | Data ingestion and collapse watchdog | `jepa-ingest` | written and tested |
 | Exact search and replay | `jepa-index-vector`, `jepa-replay` | written, tested and served over the network; replay samples uniformly by default, and prioritized sampling is experimental |
 | All of it together, from recording to training batch | `jepa-testkit` | tested with a crash at every disk operation, and with [4 million steps](docs/specs/contas/resultado-carga.txt) |

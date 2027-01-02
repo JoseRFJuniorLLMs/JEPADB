@@ -1,5 +1,6 @@
 """O cliente: gravar passos, receber lotes de treino, devolver medidas e ler."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -252,7 +253,7 @@ class Database:
             self.endpoint = (self._folder / "endpoint").read_text().strip()
             self._token = (self._folder / "token").read_text().strip()
             self._hang_up()
-            self.status()
+            self._act("status", {}, again=False)
             return True
         except (FileNotFoundError, Unreachable):
             return False
@@ -286,6 +287,10 @@ class Database:
     def _reconnect(self):
         """Depois de perder a conexão: outra, com o servidor de volta se era nosso e morreu."""
         self._hang_up()
+        if self._server is not None:
+            # A conexão cai um instante antes de o processo terminar de morrer.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self._server.wait(0.2)
         if self._server is not None and self._server.poll() is not None:
             self._start()
         elif self._folder is not None:
@@ -321,12 +326,23 @@ class Database:
     def _options(self, timeout=None):
         return flight.FlightCallOptions(timeout=timeout, headers=[(b"authorization", b"Bearer " + self._token.encode())])
 
-    def _act(self, name, body, timeout=60):
+    def _once_more(self, ask):
+        """Faz um pedido que se pode repetir. Se o servidor caiu desde o último, tenta mais uma vez."""
         try:
-            results = list(self._flight().do_action(flight.Action(name, wire.order(body)), self._options(timeout)))
-        except WIRE as e:
-            raise translate(e) from None
-        return json.loads(results[0].body.to_pybytes()) if results else {}
+            return ask()
+        except Unreachable:
+            self._reconnect()
+            return ask()
+
+    def _act(self, name, body, timeout=60, again=True):
+        def ask():
+            try:
+                results = list(self._flight().do_action(flight.Action(name, wire.order(body)), self._options(timeout)))
+            except WIRE as e:
+                raise translate(e) from None
+            return json.loads(results[0].body.to_pybytes()) if results else {}
+
+        return self._once_more(ask) if again else ask()
 
     def _get(self, body):
         """As mensagens de uma leitura, com os metadados do esquema."""
@@ -352,6 +368,14 @@ class Database:
     def verify(self):
         """Confere log, catálogo e todos os blocos, sem mudar nada."""
         return self._act("verify", {}, timeout=None)
+
+    def backup(self, to):
+        """Copia o banco inteiro para a pasta `to`, **na máquina do servidor**, sem
+        parar quem grava. Restaurar é abrir a cópia: `jepadb.connect(to)`.
+
+        A cópia leva as chaves, e o que for apagado depois continua nela.
+        """
+        return self._act("backup", {"to": os.path.abspath(to)}, timeout=None)
 
     def settle(self, timeout=60):
         """Espera o vigia avaliar tudo o que já foi gravado.
@@ -482,7 +506,7 @@ class Database:
         shapes = {"patches": (epoch.patches, epoch.dim), "absent": (epoch.patches,), "summary": (epoch.dim,),
                   "action_in": (-1,), "proprio": (-1,), "err_rel_max": ()}
         got, meta = [], {}
-        for data, meta in self._get(body):
+        for data, meta in self._once_more(lambda: list(self._get(body))):
             got.append((data, [wire.column(data, "step_index"), wire.column(data, "ts_capture_us"),
                                *(wire.column(data, n, *s) for n, s in shapes.items())]))
         if not got[0][0].num_rows:
@@ -522,7 +546,7 @@ class Database:
         w = horizon + 1
         shapes = {"trajectory": (), "first_step": (), "distance": (), "steps": (), **_window_shapes(epoch, w),
                   "surprise": (w,), "uncertainty": (w,), "gain": (w,), "cost": (w,)}
-        parts = list(self._get(body))
+        parts = self._once_more(lambda: list(self._get(body)))
         cols = _join([[wire.column(p, n, *s) for n, s in shapes.items()] for p, _ in parts])
         hits = Hits(*cols, sum((p.column("stop").to_pylist() for p, _ in parts), []), parts[0][1])
         if not hits.complete:

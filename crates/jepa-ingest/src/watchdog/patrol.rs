@@ -10,7 +10,7 @@ use jepa_catalog::{
 use jepa_format::num::to_f32;
 use jepa_types::io::Clock;
 use jepa_types::{BlockRef, EpochId, EpochSpec, Error, Lsn, Result, Role, TrajectoryId, Want};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
@@ -20,10 +20,10 @@ const READ_STEPS: u32 = 16;
 /// Julgamentos globais até esquecer a janela de uma fonte que se calou.
 const STALE: u32 = 16;
 
-type Space = (EpochId, Role);
+pub(super) type Space = (EpochId, Role);
 
 /// O que uma ronda fez.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WatchdogReport {
     /// Janelas de fonte fechadas.
     pub windows: u32,
@@ -33,6 +33,67 @@ pub struct WatchdogReport {
     pub decisions: u32,
     /// Passos ainda sem avaliação. É o atraso do vigia.
     pub pending_steps: u64,
+    /// De quem são esses passos, e o que falta.
+    pub waiting: Vec<Waiting>,
+}
+
+impl WatchdogReport {
+    pub(super) fn waits(&mut self, job: &Job, vectors: usize, missing: u64, why: Wait) {
+        let steps = count(&job.queue);
+        self.pending_steps += steps;
+        self.waiting.push(Waiting {
+            space: job.space,
+            source: job.source,
+            steps,
+            vectors,
+            missing,
+            why,
+        });
+    }
+}
+
+/// Uma fonte com passos fora do treino, à espera do vigia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waiting {
+    pub space: (EpochId, Role),
+    pub source: SourceId,
+    pub steps: u64,
+    /// Vetores diferentes que os passos deram, se já foram lidos. Passo quase igual ao
+    /// anterior não dá nenhum.
+    pub vectors: usize,
+    /// Quantos passos faltam para avaliar, se cada um trouxer novidade. Zero: está para
+    /// ser avaliada, ou o que falta não são passos.
+    pub missing: u64,
+    pub why: Wait,
+}
+
+/// Por que se espera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// A janela não encheu. Fecha com mais passos, ou quando a fonte parar.
+    Arriving,
+    /// A fonte parou com poucos passos. Soma-se às outras curtas da mesma época; o
+    /// que falta pode vir de qualquer fonte.
+    Short,
+    /// Devolvida por uma pessoa com poucos passos: só ela decide.
+    Recovering,
+    /// A época não tem linha de base.
+    NoBaseline,
+    /// Falta a chave, ou o bloco é de uma versão que este programa não lê. Não quer
+    /// dizer que o dado esteja ruim.
+    Unreadable,
+}
+
+impl Wait {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Arriving => "arriving",
+            Self::Short => "short",
+            Self::Recovering => "recovering",
+            Self::NoBaseline => "no_baseline",
+            Self::Unreadable => "unreadable",
+        }
+    }
 }
 
 /// O vigia. Faz uma ronda por vez; quem chama escolhe quando.
@@ -47,9 +108,13 @@ pub struct Watchdog {
 /// a linha de base de uma fonte nova recomeça a contar, e a segunda janela seguida
 /// passa a ser a primeira.
 #[derive(Debug, Default)]
-struct Memory {
-    sources: BTreeMap<(Space, SourceId), SourceMemory>,
+pub(super) struct Memory {
+    pub(super) sources: BTreeMap<(Space, SourceId), SourceMemory>,
     pools: BTreeMap<Space, Pool>,
+    /// Desde quando há fontes curtas à espera.
+    pub(super) short: BTreeMap<Space, u64>,
+    /// Espaços em que os últimos trechos curtos saíram por culpa do *encoder*.
+    pub(super) distrust: BTreeSet<Space>,
 }
 
 impl Memory {
@@ -63,19 +128,22 @@ impl Memory {
 }
 
 #[derive(Debug, Default)]
-struct SourceMemory {
+pub(super) struct SourceMemory {
     /// Janelas saudáveis, até haver o bastante para a linha de base.
     healthy: Vec<Metrics>,
     /// Trechos da última janela, se ela pediu quarentena.
-    strike: Option<Vec<StepRange>>,
-    /// Trechos da última janela: completam a sobra pequena no fim de uma fonte.
-    last: Vec<StepRange>,
+    pub(super) strike: Option<Vec<StepRange>>,
     /// Passos à espera na última olhada, e desde quando são estes.
     seen: (u64, u64),
     /// Não adianta reler antes de haver este tanto de passos à espera, e se a
     /// fonte já estava parada quando se tentou. Parar muda a conta: a janela passa
     /// a fechar com o que houver.
-    retry: (u64, bool),
+    pub(super) retry: (u64, bool),
+    /// Vetores que a sobra dá, da última vez que se leu.
+    pub(super) sampled: usize,
+    /// O que não se consegue ler agora e não é defeito do dado. Não se tenta de novo
+    /// a cada ronda, só quando o processo recomeça.
+    unreadable: Vec<StepRange>,
 }
 
 /// O conjunto de todas as fontes, para a janela global.
@@ -104,7 +172,7 @@ struct Part {
 
 /// Por que se está avaliando.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Why {
+pub(super) enum Why {
     /// Passos que acabaram de chegar.
     New,
     /// Saíram da quarentena: ou voltam a servir, ou voltam para ela.
@@ -114,20 +182,32 @@ enum Why {
 }
 
 /// Uma fonte com passos à espera.
-struct Job {
-    space: Space,
-    source: SourceId,
-    why: Why,
+pub(super) struct Job {
+    pub(super) space: Space,
+    pub(super) source: SourceId,
+    pub(super) why: Why,
     /// Na ordem em que foram gravados.
-    queue: Vec<StepRange>,
+    pub(super) queue: Vec<StepRange>,
     /// A linha de base da fonte.
-    own: Option<Baseline>,
+    pub(super) own: Option<Baseline>,
     /// Fontes com passos à espera no mesmo espaço, contando esta.
-    peers: usize,
+    pub(super) peers: usize,
+    /// O primeiro registro da fila.
+    pub(super) since: Lsn,
+}
+
+/// O que fazer com uma fonte depois de olhar para ela.
+enum Next {
+    /// Fechou uma janela, e pode haver outra.
+    More,
+    /// Por ora não há mais o que fechar.
+    Done,
+    /// A fonte parou com menos do que se mede sozinho.
+    Short,
 }
 
 /// Quando parar de juntar passos, além de quando a amostra enche.
-struct Limit {
+pub(super) struct Limit {
     /// Cena parada: passos demais sem novidade.
     steps: u64,
     /// Os *patches* de cada passo são quase iguais entre si: esperar novidade não
@@ -137,7 +217,7 @@ struct Limit {
 }
 
 impl Limit {
-    const NONE: Self = Self {
+    pub(super) const NONE: Self = Self {
         steps: u64::MAX,
         flat_after: u64::MAX,
         flat: 0.0,
@@ -150,12 +230,14 @@ impl Limit {
     }
 }
 
-struct Reading {
-    window: Window,
+pub(super) struct Reading {
+    pub(super) window: Window,
     /// O que a janela usou.
-    ranges: Vec<StepRange>,
+    pub(super) ranges: Vec<StepRange>,
     /// Um bloco que não passou na conferência, e por quê.
-    broken: Option<(StepRange, Error)>,
+    pub(super) broken: Option<(StepRange, Error)>,
+    /// Um que não se consegue ler, sem que ele tenha defeito.
+    pub(super) skipped: Option<StepRange>,
 }
 
 impl Watchdog {
@@ -171,12 +253,21 @@ impl Watchdog {
         &self.config
     }
 
+    pub(super) fn now_us(&self) -> u64 {
+        self.clock.mono_us()
+    }
+
+    pub(super) fn wall_us(&self) -> i64 {
+        self.clock.wall_us()
+    }
+
     /// Avalia tudo o que já dá para avaliar.
     pub fn run_once(&self, store: &dyn Store) -> Result<WatchdogReport> {
         let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
         let snap = store.snapshot();
         memory.forget_erased(&snap);
         let mut queues: BTreeMap<(Space, SourceId, Why), Vec<(Lsn, StepRange)>> = BTreeMap::new();
+        let mut report = WatchdogReport::default();
         for g in snap.waiting() {
             let key = (
                 (g.track.epoch, g.track.role),
@@ -193,18 +284,33 @@ impl Watchdog {
         for (space, _, why) in queues.keys() {
             *peers.entry(*space).or_default() += usize::from(*why == Why::New);
         }
-        let jobs = queues.into_iter().map(|((space, source, why), mut q)| {
+        let mut jobs = Vec::new();
+        for ((space, source, why), mut q) in queues {
             q.sort_unstable();
-            Job {
+            let mut job = Job {
                 space,
                 source,
                 why,
+                since: q[0].0,
                 queue: q.into_iter().map(|(_, r)| r).collect(),
                 own: own_baseline(&snap, space, source),
                 peers: peers[&space],
+            };
+            let all = std::mem::take(&mut job.queue);
+            if let Some(mem) = memory.sources.get(&(space, source)) {
+                let left = subtract(&all, &mem.unreadable);
+                job.queue = subtract(&all, &left);
+                if !job.queue.is_empty() {
+                    report.waits(&job, 0, 0, Wait::Unreadable);
+                }
+                job.queue = left;
+            } else {
+                job.queue = all;
             }
-        });
-        self.work(store, &snap, &mut memory, jobs.collect())
+            jobs.push(job);
+        }
+        self.work(store, &snap, &mut memory, jobs, &mut report)?;
+        Ok(report)
     }
 
     /// Avalia de novo, agora, trechos de uma fonte que já têm decisão. Não mexe na
@@ -224,8 +330,11 @@ impl Watchdog {
             queue,
             own: own_baseline(&snap, space, source),
             peers: 1,
+            since: Lsn::ZERO,
         };
-        self.work(store, &snap, &mut Memory::default(), vec![job])
+        let mut report = WatchdogReport::default();
+        self.work(store, &snap, &mut Memory::default(), vec![job], &mut report)?;
+        Ok(report)
     }
 
     /// Uma janela de cada fonte por vez. Assim, ao pôr em dia um atraso, a janela
@@ -236,15 +345,17 @@ impl Watchdog {
         snap: &Snapshot,
         memory: &mut Memory,
         mut jobs: Vec<Job>,
-    ) -> Result<WatchdogReport> {
-        let mut report = WatchdogReport::default();
+        report: &mut WatchdogReport,
+    ) -> Result<()> {
         let mut failed = None;
+        let mut short: BTreeMap<Space, Vec<Job>> = BTreeMap::new();
         while !jobs.is_empty() {
             let mut next = Vec::with_capacity(jobs.len());
             for mut job in jobs {
-                match self.step(store, snap, memory, &mut job, &mut report) {
-                    Ok(true) => next.push(job),
-                    Ok(false) => {}
+                match self.step(store, snap, memory, &mut job, report) {
+                    Ok(Next::More) => next.push(job),
+                    Ok(Next::Done) => {}
+                    Ok(Next::Short) => short.entry(job.space).or_default().push(job),
                     // O disco falhou nesta fonte. As outras não esperam por ela, e
                     // ela tenta de novo na próxima ronda.
                     Err(e @ Error::Io { .. }) => drop(failed.get_or_insert(e)),
@@ -253,10 +364,17 @@ impl Watchdog {
             }
             jobs = next;
         }
-        failed.map_or(Ok(report), Err)
+        memory.short.retain(|space, _| short.contains_key(space));
+        for (space, jobs) in short {
+            match self.together(store, memory, space, jobs, report) {
+                Err(e @ Error::Io { .. }) => drop(failed.get_or_insert(e)),
+                r => r?,
+            }
+        }
+        failed.map_or(Ok(()), Err)
     }
 
-    /// Fecha uma janela da fonte. `false`: por ora não há mais o que fechar.
+    /// Fecha uma janela da fonte.
     fn step(
         &self,
         store: &dyn Store,
@@ -264,11 +382,16 @@ impl Watchdog {
         memory: &mut Memory,
         job: &mut Job,
         report: &mut WatchdogReport,
-    ) -> Result<bool> {
+    ) -> Result<Next> {
         let spec = &snap.epoch_or(job.space.0)?.spec;
         let (epoch, role) = job.space;
+        let pending = count(&job.queue);
+        if pending == 0 {
+            return Ok(Next::Done);
+        }
         let Some(base) = snap.baseline(epoch, role, None).map(|b| b.baseline) else {
-            return Ok(false);
+            report.waits(job, 0, 0, Wait::NoBaseline);
+            return Ok(Next::Done);
         };
         let min = self.config.min_samples(spec.latent_dim as usize);
         let fill = self.window(spec, 0).steps_to_fill();
@@ -279,10 +402,6 @@ impl Watchdog {
         };
         let now = self.clock.mono_us();
         let mem = memory.sources.entry((job.space, job.source)).or_default();
-        let pending = count(&job.queue);
-        if pending == 0 {
-            return Ok(false);
-        }
         if job.why == Why::New && mem.seen.0 != pending {
             mem.seen = (pending, now);
         }
@@ -292,60 +411,44 @@ impl Watchdog {
         if job.why == Why::New && mem.retry.1 == idle {
             wanted = wanted.max(mem.retry.0);
         }
+        // Parada e já lida: é das curtas.
+        let waits = |report: &mut WatchdogReport, job: &Job| match (job.why, idle) {
+            (Why::New, true) => Next::Short,
+            (Why::New, false) => {
+                report.waits(job, 0, fill.saturating_sub(pending), Wait::Arriving);
+                Next::Done
+            }
+            _ => {
+                report.waits(job, 0, 0, Wait::Recovering);
+                Next::Done
+            }
+        };
         if pending < wanted {
-            report.pending_steps += pending;
-            return Ok(false);
+            return Ok(waits(report, job));
         }
 
         let read = self.read(store, snap, spec, job, &job.queue, &limit)?;
-        let mut measured = limit.reached(&read.window)
+        if let Some(r) = read.skipped {
+            mem.unreadable.push(r);
+            let rest = subtract(&job.queue, &[r]);
+            job.queue = vec![r];
+            report.waits(job, 0, 0, Wait::Unreadable);
+            job.queue = rest;
+            return Ok(Next::More);
+        }
+        let measured = limit.reached(&read.window)
             || (idle && read.window.sampled() >= min)
             || read.broken.is_some();
-        let mut metrics = read.window.metrics(min);
-        let mut note = String::new();
-        if job.why == Why::New && idle && !measured {
-            // Sobra pequena no fim de uma fonte: o que precisa de muitos vetores,
-            // que é o posto e o desvio, mede-se junto com os passos de antes dela.
-            // O resto é só dela, e a decisão também.
-            if mem.last.is_empty() {
-                mem.last = before(snap, job, fill);
-            }
-            let mut both = job.queue.clone();
-            both.extend(&mem.last);
-            let more = self.read(store, snap, spec, job, &both, &Limit::NONE)?;
-            if more.broken.is_none() && more.window.sampled() >= min {
-                let all = more.window.metrics(min);
-                metrics.effective_rank = all.effective_rank;
-                metrics.std_p5 = all.std_p5;
-                metrics.std_p50 = all.std_p50;
-                metrics.sampled = all.sampled;
-                note = format!("posto e desvio medidos em {} passos", all.steps);
-                measured = true;
-            }
-        }
+        let metrics = read.window.metrics(min);
         if let Some((range, why)) = read.broken {
-            let d = Decision {
-                to: Health::Quarantined,
-                reasons: Reasons::default().with(Reason::Unreadable),
-                source: Some(job.source),
-                metrics: None,
-                baseline: None,
-                score: 0.0,
-                confidence: 1.0,
-                actor: Actor::Watchdog(WATCHDOG_VERSION),
-                note: why.to_string(),
-                at_us: self.clock.wall_us(),
-                ranges: vec![range],
-            };
-            self.write(store, vec![Event::Health(d)], report)?;
-            job.queue = subtract(&job.queue, &[range]);
-            return Ok(true);
+            self.condemn(store, job, range, &why, report)?;
+            return Ok(Next::More);
         }
         // Com menos que o mínimo não se decide nada: fica como está.
         if !measured || metrics.vectors.max(metrics.sampled as u64) < min as u64 {
             mem.retry = (pending + if idle { 1 } else { pending / 2 }, idle);
-            report.pending_steps += pending;
-            return Ok(false);
+            mem.sampled = read.window.sampled();
+            return Ok(waits(report, job));
         }
         mem.retry.0 = 0;
         report.windows += 1;
@@ -364,7 +467,7 @@ impl Watchdog {
             score: verdict.score,
             confidence: self.confidence(metrics.sampled, spec),
             actor: Actor::Watchdog(WATCHDOG_VERSION),
-            note,
+            note: String::new(),
             at_us: self.clock.wall_us(),
             ranges: read.ranges.clone(),
         };
@@ -384,8 +487,11 @@ impl Watchdog {
                 (true, None) => mem.strike = Some(read.ranges.clone()),
                 _ => {}
             }
-            if job.own.is_none() && decision.to == Health::Healthy {
-                mem.healthy.push(metrics);
+            if decision.to == Health::Healthy {
+                memory.distrust.remove(&job.space);
+                if job.own.is_none() {
+                    mem.healthy.push(metrics);
+                }
             }
             events.push(Event::Health(decision));
             if mem.healthy.len() >= self.config.baseline_windows as usize {
@@ -404,11 +510,37 @@ impl Watchdog {
             let pool = memory.pools.entry(job.space).or_default();
             let d = self.global(pool, &read, job, low, spec, &base, report);
             events.extend(d.map(Event::Health));
-            mem.last.clone_from(&read.ranges);
         }
         self.write(store, events, report)?;
         job.queue = subtract(&job.queue, &read.ranges);
-        Ok(true)
+        Ok(Next::More)
+    }
+
+    /// Bloco que não confere vai para a quarentena, só o trecho dele.
+    pub(super) fn condemn(
+        &self,
+        store: &dyn Store,
+        job: &mut Job,
+        range: StepRange,
+        why: &Error,
+        report: &mut WatchdogReport,
+    ) -> Result<()> {
+        let d = Decision {
+            to: Health::Quarantined,
+            reasons: Reasons::default().with(Reason::Unreadable),
+            source: Some(job.source),
+            metrics: None,
+            baseline: None,
+            score: 0.0,
+            confidence: 1.0,
+            actor: Actor::Watchdog(WATCHDOG_VERSION),
+            note: why.to_string(),
+            at_us: self.clock.wall_us(),
+            ranges: vec![range],
+        };
+        self.write(store, vec![Event::Health(d)], report)?;
+        job.queue = subtract(&job.queue, &[range]);
+        Ok(())
     }
 
     fn window(&self, spec: &EpochSpec, seed: u64) -> Window {
@@ -423,12 +555,12 @@ impl Watchdog {
         )
     }
 
-    fn confidence(&self, sampled: u32, spec: &EpochSpec) -> f64 {
+    pub(super) fn confidence(&self, sampled: u32, spec: &EpochSpec) -> f64 {
         (sampled as f64 / self.config.window_for(spec.latent_dim as usize) as f64).min(1.0)
     }
 
     /// Lê trechos até encher a janela, chegar ao limite ou acabar.
-    fn read(
+    pub(super) fn read(
         &self,
         store: &dyn Store,
         snap: &Snapshot,
@@ -441,6 +573,7 @@ impl Watchdog {
             window: self.window(spec, seed(job, &ranges[0])),
             ranges: Vec::new(),
             broken: None,
+            skipped: None,
         };
         let mut last: Option<StepRange> = None;
         for r in ranges {
@@ -460,23 +593,27 @@ impl Watchdog {
                         first: at,
                         end: to.min(at + READ_STEPS),
                     };
+                    let whole = StepRange {
+                        track: r.track,
+                        first: from,
+                        end: to,
+                    };
                     match read_steps(store, spec, &b.block, at..piece.end, &mut out.window) {
                         Ok(()) => {}
-                        // Com a trajetória apagada no meio da ronda o trecho já não
-                        // existe, e a decisão sai vazia.
+                        Err(e @ (Error::Corrupt(_) | Error::ReconMismatch(_))) => {
+                            out.broken = Some((whole, e));
+                            return Ok(out);
+                        }
+                        // Um programa antigo num banco novo, ou a pasta de chaves que
+                        // ainda não foi devolvida: o dado pode estar perfeito. Ou a
+                        // trajetória foi apagada no meio da ronda.
                         Err(
-                            e @ (Error::Corrupt(_)
-                            | Error::ReconMismatch(_)
-                            | Error::Format(_)
+                            Error::Format(_)
+                            | Error::Unsupported(_)
                             | Error::KeyMissing(_)
-                            | Error::Shredded(_)),
+                            | Error::Shredded(_),
                         ) => {
-                            let bad = StepRange {
-                                track: r.track,
-                                first: from,
-                                end: to,
-                            };
-                            out.broken = Some((bad, e));
+                            out.skipped = Some(whole);
                             return Ok(out);
                         }
                         Err(e) => return Err(e),
@@ -574,7 +711,7 @@ impl Watchdog {
     /// Grava as decisões. O catálogo pode ter andado desde a leitura: sai da
     /// decisão o trecho que não existe mais, e o que uma pessoa decidiu e não
     /// devolveu ao vigia.
-    fn write(
+    pub(super) fn write(
         &self,
         store: &dyn Store,
         events: Vec<Event>,
@@ -644,26 +781,6 @@ fn ours(s: &Snapshot, r: &StepRange) -> Vec<StepRange> {
     out
 }
 
-/// Os últimos passos já avaliados da fonte, uns `wanted`: depois de reabrir o
-/// banco, é com eles que se mede uma sobra pequena.
-fn before(snap: &Snapshot, job: &Job, wanted: u64) -> Vec<StepRange> {
-    let mut all: Vec<(Lsn, StepRange)> = snap
-        .segments(job.space.0, job.space.1)
-        .filter(|g| g.source() == job.source && g.is_eligible())
-        .map(|g| (g.segment.last_lsn, g.range()))
-        .collect();
-    all.sort_unstable();
-    let mut left = wanted;
-    let mut out = Vec::new();
-    while let Some((_, mut r)) = all.pop().filter(|_| left > 0) {
-        r.first = r.first.max(r.end.saturating_sub(left as u32));
-        left -= (r.end - r.first) as u64;
-        out.push(r);
-    }
-    out.reverse();
-    out
-}
-
 /// Uma só semente para cada janela: reavaliar dá a mesma amostra.
 fn seed(job: &Job, first: &StepRange) -> u64 {
     let mut h = blake3::Hasher::new();
@@ -701,12 +818,12 @@ fn average(all: &[Metrics]) -> Baseline {
     }
 }
 
-fn count(ranges: &[StepRange]) -> u64 {
+pub(super) fn count(ranges: &[StepRange]) -> u64 {
     ranges.iter().map(|r| (r.end - r.first) as u64).sum()
 }
 
 /// O que sobra da fila depois de tirar o que se usou.
-fn subtract(queue: &[StepRange], used: &[StepRange]) -> Vec<StepRange> {
+pub(super) fn subtract(queue: &[StepRange], used: &[StepRange]) -> Vec<StepRange> {
     let mut left = queue.to_vec();
     for u in used {
         left = left

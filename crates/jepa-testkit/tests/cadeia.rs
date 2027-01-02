@@ -290,8 +290,11 @@ fn train(m: &Machine, told: &Told) -> Checked {
 
     // O vigia avalia o que chegou; só então entra no treino.
     let w = watchdog(m);
-    w.run_once(&*db).map_err(e)?;
-    m.clock.advance_us(10_000_000);
+    // Uma ronda para ver que as câmeras pararam, e outra para juntar as sobras.
+    for _ in 0..2 {
+        w.run_once(&*db).map_err(e)?;
+        m.clock.advance_us(10_000_000);
+    }
     let pending = w.run_once(&*db).map_err(e)?.pending_steps;
     let snap = db.snapshot();
     let eligible: u64 = snap

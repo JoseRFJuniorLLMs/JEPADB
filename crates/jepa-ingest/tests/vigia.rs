@@ -256,7 +256,7 @@ fn jepa_0006_r8_a_fonte_que_para_sem_encher_a_janela_e_avaliada() {
 }
 
 #[test]
-fn jepa_0006_r8_a_sobra_do_fim_se_mede_com_o_que_veio_antes() {
+fn jepa_0006_r8_a_sobra_do_fim_e_avaliada_quando_a_fonte_para() {
     let mut b = Bench::new(2, 110);
     b.run(3 * WINDOW + 16, |_, _, _, _| {});
     // Enquanto a fonte pode continuar, a sobra espera.
@@ -433,22 +433,25 @@ fn bloco_ilegivel_vai_para_a_quarentena_e_nao_segura_os_outros() {
     assert_eq!(health, want);
 }
 
-/// A chave de uma trajetória se perdeu, e o disco falhou em outra: nenhuma das
-/// duas pode parar a avaliação das demais.
+/// A chave de uma trajetória se perdeu, um bloco é de versão que não se conhece, e o
+/// disco falhou em outra: nenhuma pode parar a avaliação das demais, nem ser dada por
+/// estragada. Um programa antigo em um banco novo não condena dado bom.
 #[test]
-fn uma_fonte_que_nao_se_le_nao_para_as_outras() {
-    let mut b = Bench::new(3, 151);
+fn jepa_0006_r12_sem_chave_ou_de_outra_versao_nao_e_estragado() {
+    let mut b = Bench::new(4, 151);
     b.run(3 * WINDOW, |_, _, _, _| {});
     let snap = b.store.snapshot();
     let block = |c: usize| {
         let track = b.cameras[c].0.track(b.epoch);
         snap.block_at(track, 0).unwrap().block.addr.block
     };
-    let (lost, failing) = (block(0), block(1));
+    let (lost, failing, newer) = (block(0), block(1), block(3));
     let key = Error::KeyMissing(b.cameras[0].0.trajectory);
     b.store.refuse_reads(lost, Some(key));
     let io = Error::io("ler o shard", &std::io::Error::other("setor ruim"));
     b.store.refuse_reads(failing, Some(io));
+    let format = Error::Format("bloco da versão 9".into());
+    b.store.refuse_reads(newer, Some(format));
 
     b.clock.advance_us(10_000_000);
     for _ in 0..2 {
@@ -457,15 +460,35 @@ fn uma_fonte_que_nao_se_le_nao_para_as_outras() {
         b.clock.advance_us(10_000_000);
     }
     let all = 3 * WINDOW as u32;
-    let want = [(Health::Healthy, all - 16), (Health::Quarantined, 16)];
+    let want = [(Health::Unknown, 16), (Health::Healthy, all - 16)];
     assert_eq!(b.health(0, 0).0, want, "só o bloco sem chave fica de fora");
+    assert_eq!(
+        b.health(3, 0).0,
+        want,
+        "só o bloco de outra versão fica de fora"
+    );
     assert_eq!(b.health(1, 0).0, [(Health::Unknown, all)]);
     assert_eq!(b.health(2, 0).0, [(Health::Healthy, all)]);
 
     // O disco voltou: nada se perdeu, só atrasou.
     b.store.refuse_reads(failing, None);
-    b.watch();
+    let waiting: Vec<_> = b
+        .watch()
+        .waiting
+        .iter()
+        .map(|w| (w.source, w.steps, w.why))
+        .collect();
     assert_eq!(b.health(1, 0).0, [(Health::Healthy, all)]);
+    let unread = |c: usize| (b.cameras[c].0.source, 16, Wait::Unreadable);
+    assert_eq!(waiting, [unread(0), unread(3)]);
+
+    // Voltou a chave, e o programa novo: o vigia que recomeça avalia o que faltava.
+    b.store.refuse_reads(lost, None);
+    b.store.refuse_reads(newer, None);
+    b.watchdog = Watchdog::new(config(), std::sync::Arc::new(b.clock.clone()));
+    assert_eq!(b.watch().pending_steps, 0);
+    assert_eq!(b.share(0, 0, Health::Healthy), 1.0);
+    assert_eq!(b.share(3, 0, Health::Healthy), 1.0);
 }
 
 /// A janela global guarda vetores de cada fonte por um tempo. Os de trajetória

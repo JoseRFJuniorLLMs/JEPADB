@@ -319,7 +319,8 @@ impl Engine {
     /// destruída. Repetir termina o que tiver falhado.
     ///
     /// Trajetória em claro (de fonte sem pessoas) não tem chave: os bytes ficam
-    /// no arquivo até a coleta.
+    /// no arquivo até [`Engine::compact`], ou até o arquivo inteiro morrer e a coleta
+    /// passar.
     ///
     /// `actor` é quem mandou apagar, e fica no log com a hora. O nome e o endereço
     /// da mídia da trajetória também ficam lá, em claro: não ponha neles nada que

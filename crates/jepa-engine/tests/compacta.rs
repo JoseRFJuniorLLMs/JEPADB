@@ -58,7 +58,7 @@ fn jepa_0003_r11_compactar_libera_o_espaco_e_nao_muda_o_que_se_le() {
     let antes = db.snapshot();
     let d = t[3];
     for x in &t[..3] {
-        db.erase(x.t).unwrap();
+        db.erase(x.t, &quem()).unwrap();
     }
     let c = db.compact(0.5).unwrap();
     assert_eq!(c.moved_blocks, 12, "{c:?}");
@@ -107,7 +107,7 @@ fn jepa_0001_r3_o_retrato_antigo_le_os_mesmos_bytes_durante_cem_compactacoes() {
             grava(&db, &x, r * 4..r * 4 + 4).unwrap();
         }
         grava(&db, &cresce, vez * 4..vez * 4 + 4).unwrap();
-        db.erase(x.t).unwrap();
+        db.erase(x.t, &quem()).unwrap();
         m.clock.advance_us(11_000_000);
         mudados += db.compact(0.5).unwrap().moved_blocks;
         for b in &meus {
@@ -134,7 +134,7 @@ fn bloco_ilegivel_fica_onde_esta_e_e_dito() {
     let m = Machine::new(3);
     let db = abre(m.env()).unwrap();
     let t = acervo(&db, &["a", "b"], 8);
-    db.erase(t[0].t).unwrap();
+    db.erase(t[0].t, &quem()).unwrap();
     db.close().unwrap();
     let db = abre(m.env()).unwrap();
     let ruim = blocos(&db)[2];
@@ -176,7 +176,7 @@ fn compactar_nao_atrapalha_quem_grava_apaga_e_le() {
                             grava(db, &x, r * 4..r * 4 + 4)?;
                         }
                         if v % 3 != 0 {
-                            db.erase(x.t)?;
+                            db.erase(x.t, &quem())?;
                         }
                     }
                     Ok(())

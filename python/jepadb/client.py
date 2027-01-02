@@ -499,8 +499,8 @@ class Database:
         Quando volta, nenhuma leitura ou busca a traz, o servidor não a põe em mais nenhum
         lote, e a chave que a abria foi destruída. Os lotes que já estavam a caminho do
         treino ainda podem trazê-la. `person` é quem mandou, e fica registrado. A resposta diz em
-        `clear_bytes_left` quantos bytes de trajetória sem cifra ainda esperam a
-        compactação. Repetir pelo número é seguro; o nome é apagado junto.
+        `clear_bytes_left` quantos bytes de trajetória **sem cifra** ainda estão no disco:
+        eles só saem quando metade do arquivo onde estão já não serve. Repetir pelo número é seguro; o nome é apagado junto.
         """
         who = {"trajectory": int(trajectory)} if trajectory is not None else {"source": source, "key": key}
         return self._act("erase_trajectory", {**who, "person": person, "with_imagined": with_imagined})

@@ -49,7 +49,7 @@ Quando:  2027-01-01, mesma máquina, ext4 em disco virtual. Uma execução, 30 l
 
 
 Medida pela rede: do pedido mandado à última linha lida.
-Comando: cargo run --release -p jepa-server --example medir_busca -- /pasta/no/disco
+Comando: cargo run --release -p jepa-server --example medir_rede -- /pasta/no/disco
 Quando:  2027-01-02, mesma máquina; cliente e servidor nela, por TCP, sem TLS. Uma execução.
 Índice:  120 vetores, para se ver o que não é varredura. A de um acervo grande (B1, M2) se soma.
 "1ª vez": cache do sistema solto antes de cada pedido. A pior da primeira linha inclui montar o índice.

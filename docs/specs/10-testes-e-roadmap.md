@@ -77,7 +77,7 @@ Os 5 % e 10 % são escolha nossa, para o resultado compensar a complexidade. O d
 |---|---|---|---|---|
 | I-JEPA-Agro (folhas de soja) | não | não | Época, índice, vigia, proveniência | Dados do dono; **modelo CC-BY-NC-4.0** |
 | Sintético do `jepa-testkit` | sim | sim | Replay, ruído, colapso, drift, com resposta conhecida | Nosso |
-| **PushT** (pessoas empurrando um bloco em T num simulador 2D), na versão do LeRobot | sim | sim | Replay, rollout, planejamento em máquina modesta. [Plano](../../experimentos/valor/PLANO-PUSHT.md) | MIT, pela página do conjunto |
+| **PushT** (pessoas empurrando um bloco em T num simulador 2D), na versão do LeRobot | sim | sim | Replay, rollout, planejamento em máquina modesta. [Plano](../../experimentos/valor/PLANO-PUSHT.md) | MIT, lida na página do conjunto em 02/01/2027 |
 | **DROID** (braço robótico real), só uma fração | sim | sim | Vídeo real; é o dado usado no V-JEPA 2-AC | **A conferir** para os dados |
 
 Recomendação: **sintético e PushT** no experimento. PushT é pequeno, tem ação e simulador. Nenhum dado entra no projeto antes de a licença ser lida na fonte e anotada aqui. O *encoder* também precisa de licença compatível: o do I-JEPA-Agro não serve para produto comercial.
@@ -100,6 +100,24 @@ Recomendação: **sintético e PushT** no experimento. PushT é pequeno, tem aç
 A exclusão pode ser antecipada para antes da fase 3: **é obrigatória antes do primeiro dado com pessoa**. Não há prazo estimado: falta base para isso.
 
 O MVP são as fases 0 a 3.
+
+**Fase 3, critério de saída cumprido em 02/01/2027:** pelo banco, o experimento deu o mesmo erro que por arquivo, com diferença de -0,07 % (-0,19 a +0,04), e nenhum bit saiu diferente ([resultado](../../experimentos/valor/RESULTADO-BANCO.md)).
+
+### O *gate* de release, na versão 0.1.0
+
+| Exigência | Como está |
+|---|---|
+| Recuperação automática | Queda simulada em toda operação de disco, e `kill -9`, a cada envio ao GitHub |
+| Formatos documentados | [SPEC-003](03-modelo-de-dados-e-formato.md) e [SPEC-008](08-durabilidade-e-recuperacao.md) |
+| Migração e compatibilidade | **Parcial.** Arquivo de outra versão é recusado com erro claro. Não há migração, e as notas da versão dizem isso |
+| *Fuzz* dos *parsers* críticos | Blocos (`malformado.rs`), arquivos de blocos (`estragos.rs`), registros do log, e as mensagens que chegam pela rede (`jepa-server/tests/malformado.rs`) |
+| Medidas que se repetem | Saída e comando em [contas](contas/) e em `experimentos/` |
+| SBOM | Vai dentro do pacote, com as licenças de terceiros (`pacote/montar.py`) |
+| Auditoria de dependências | `cargo audit` a cada mudança do `Cargo.lock` e uma vez por semana (`pacote.yml`) |
+| Política de segurança | [SECURITY.md](../../SECURITY.md) |
+| Instalação limpa | O pacote é instalado, usado, derrubado, conferido e removido em três sistemas sem Rust (`pacote/testar.py`) |
+
+As notas estão em [0.1.0](../lancamentos/0.1.0.md), como rascunho. Publicar depende do dono.
 
 ## Requisitos
 

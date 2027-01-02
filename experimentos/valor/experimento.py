@@ -261,7 +261,7 @@ class Sorteio:
 # ── uma execução: um mundo, todos os braços ─────────────────────────────────
 
 
-def rodar(cen, semente, lr, omega, beta, bracos=BRACOS, jx=None, dados=None):
+def rodar(cen, semente, lr, omega, beta, bracos=BRACOS, jx=None, dados=None, sorteio=Sorteio):
     jax, jnp, iniciar, treinar, sinais, rollout = jx or preparar_jax()
     t0 = time.time()
     d = dados or Dados(cen, semente)
@@ -277,7 +277,7 @@ def rodar(cen, semente, lr, omega, beta, bracos=BRACOS, jx=None, dados=None):
     chave = jax.random.key(semente)
     est = [iniciar(chave if b != "juiz" else jax.random.fold_in(chave, 1), d.d, d.a.shape[1]) for b in bracos]
     est = jax.tree.map(lambda *x: jnp.stack(x), *est)
-    sorteios = {b: Sorteio(b, d, semente, omega, beta) for b in bracos}
+    sorteios = {b: sorteio(b, d, semente, omega, beta) for b in bracos}
     sinal = {b: None for b in bracos}
     etapas = cen["etapas"]
     t_sinais = 0.0

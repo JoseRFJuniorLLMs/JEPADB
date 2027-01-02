@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sysconfig
 import time
 import uuid
 import warnings
@@ -258,12 +259,15 @@ class Database:
 
     def _start(self):
         """Sobe o servidor da pasta."""
-        program = os.environ.get("JEPADB_BIN") or shutil.which("jepadb")
+        # O pip o põe ao lado do Python. Sem ativar o ambiente, aquela pasta não está no PATH.
+        program = (os.environ.get("JEPADB_BIN") or shutil.which("jepadb", path=sysconfig.get_path("scripts"))
+                   or shutil.which("jepadb"))
         if not program:
             raise Unreachable(
                 "JEPA_E_UNREACHABLE",
                 f"nenhum servidor no ar em {self._folder}, e o programa jepadb não está instalado; "
-                f"suba com `jepadb serve {self._folder}` ou diga onde ele está em JEPADB_BIN")
+                f"instale o pacote jepadb-server, suba com `jepadb serve {self._folder}`, ou diga onde ele está "
+                "em JEPADB_BIN")
         self._folder.mkdir(parents=True, exist_ok=True)
         told = self._folder / "server.log"
         with open(told, "ab") as log:

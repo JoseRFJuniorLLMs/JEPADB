@@ -32,7 +32,7 @@ No [primeiro experimento](RESULTADO.md) o mundo era inventado por nós, e escolh
 
 Prever o latente do próximo quadro a partir do latente de agora e da ação, com *encoder* congelado.
 
-**Encoder.** Nosso e pequeno, treinado do zero só com os quadros de **treino** de cada divisão, e congelado antes da comparação. Quadro de 96 × 96 em 6 × 6 *patches*, 32 números cada. Treino no estilo JEPA: a partir de metade dos *patches* do quadro de agora e da ação, prever o latente do quadro seguinte, com alvo por média móvel e termos de variância e covariância contra colapso. Assim não dependemos do peso de ninguém. Se um *encoder* público de licença permissiva puder ser baixado, ele entra como **segunda** rodada, relatada à parte, e não troca esta.
+**Encoder.** Nosso e pequeno, treinado do zero só com os quadros de **treino** de cada divisão, e congelado antes da comparação. Quadro de 96 × 96 em 6 × 6 *patches*, 32 números cada. Treino no estilo JEPA: a partir de metade dos *patches* do quadro de agora e da ação, prever o latente do quadro seguinte, com alvo por média móvel e termos de variância e covariância contra colapso. Um terceiro termo adivinha a ação a partir dos latentes de dois quadros seguidos. Assim não dependemos do peso de ninguém. Se um *encoder* público de licença permissiva puder ser baixado, ele entra como **segunda** rodada, relatada à parte, e não troca esta.
 
 **Preditor.** O mesmo do primeiro experimento: três redes pequenas, perda L1, Adam, lote de 64, taxa que cai até zero. A discordância entre as três é a incerteza.
 
@@ -41,7 +41,7 @@ Prever o latente do próximo quadro a partir do latente de agora e da ação, co
 Conferido **antes** de olhar qualquer braço além do A. Se falhar, o resultado é "inconclusivo", e diz por quê:
 
 1. O *encoder* passa no `check_epoch` do próprio JEPADB, nos quadros de teste.
-2. Uma conta linear sobre o latente acha a posição do empurrador com R² de ao menos 0,9 em teste. Se ele não vê nem isso, não há dinâmica para aprender.
+2. Uma conta linear sobre o latente acha o empurrador a menos de 8 pixels (meio *patch*) de onde ele está, na mediana de teste. Se ele não vê nem isso, não há dinâmica para aprender.
 3. O braço A erra ao menos 20 % menos que copiar o quadro atual, em 8 passos.
 
 ## Divisão e repetição
@@ -92,3 +92,6 @@ A decisão é do dono.
   - O preditor usa só o quadro de agora, e não também o anterior, para ser o mesmo programa do primeiro experimento.
   - O *encoder* aprende prevendo o quadro **seguinte**, e não o pedaço escondido do mesmo quadro. Onde o empurrador está num pedaço escondido não se adivinha, e o *encoder* aprenderia a ignorá-lo.
   - O piloto escolhia pelo erro na parte de teste da primeira divisão, que também entra no resultado. Agora escolhe por uma parte separada do treino.
+- **02/01/2027, 00:39 UTC, ainda sem os dados.** No conjunto falso, com 200 demonstrações, o *encoder* quase ignorava o empurrador, que ocupa 30 pixels de 9.216:
+  - Entrou no treino dele o termo que adivinha a ação a partir de dois quadros, com peso 5. Ele usa a ação, que o preditor também vê, e nunca a posição. Em 1.200 passos de treino, a distância até o empurrador ficou em 4,8 pixels; com peso 1, em 6,7. Em 300 passos, era 9,8 sem o termo e 9,5 com peso 1.
+  - A condição 2 pedia R² de 0,9. O R² depende de quanto o empurrador passeia em cada conjunto: saber só em que *patch* ele está já muda de nota conforme o conjunto. Em pixels, a condição quer dizer a mesma coisa em qualquer um.

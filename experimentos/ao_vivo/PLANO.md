@@ -2,7 +2,7 @@
 
 A [comparação anterior](../arquivos/RESULTADO.md) mostrou que, para só ler vetor pronto, o arquivo ganha. Falta o que sobra para um banco fazer: gravar e treinar ao mesmo tempo, apagar no meio do treino, e trocar o modelo que gera os vetores (regra 4 da [SPEC-010](../../docs/specs/10-testes-e-roadmap.md)).
 
-O concorrente é o script mais simples e honesto que achamos: [arquivos.py](arquivos.py), 80 linhas, um arquivo por trajetória, registros de tamanho fixo acrescentados no fim, uma pasta por modelo. Ele confirma no disco a cada 16 passos ou 200 ms, como o JEPADB.
+O concorrente é o script mais simples e honesto que achamos: [arquivos.py](arquivos.py), 78 linhas, um arquivo por trajetória, registros de tamanho fixo acrescentados no fim, uma pasta por modelo. Ele confirma no disco a cada 16 passos ou 200 ms, como o JEPADB.
 
 **O que esperamos.** O script ganha em 1, nas duas contas: lê mais rápido, e o passo novo fica disponível na hora. O JEPADB segura o passo novo até o vigia julgar 2.048 passos da fonte, ou ela parar por 5 s. Em 2 e 3 esperamos empate no resultado, com esta diferença: no script, a garantia depende de quem o escreveu lembrar de cada caso. Se sair diferente, relatamos como sair.
 

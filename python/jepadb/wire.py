@@ -139,6 +139,8 @@ def column(batch, name, *shape):
     gone = c.is_null().to_numpy(zero_copy_only=False) if c.null_count else None
     if pa.types.is_fixed_size_list(c.type):
         size = c.type.list_size
+        known = int(np.prod([n for n in shape if n > 0]))
+        shape = [size // known if n < 0 else n for n in shape]
         c = c.values.slice(c.offset * size, len(c) * size)
     if pa.types.is_boolean(c.type):
         out = c.fill_null(True).to_numpy(zero_copy_only=False)  # um bit por valor: sempre copia

@@ -140,16 +140,18 @@ impl BlockRef {
     }
 }
 
-/// A cifra do corpo de um bloco, com a chave de uma trajetória. Implementada por
+/// A cifra das partes de um bloco, com a chave de uma trajetória. Implementada por
 /// `jepa-wal`. O `jepa-format` recebe isto e não sabe de onde a chave vem.
 pub trait BlockCipher: Send + Sync {
-    /// Bytes que a cifra acrescenta ao corpo.
+    /// Bytes da etiqueta de cada parte.
     fn overhead(&self) -> usize;
-    /// Cifra no lugar. `aad` é autenticado junto, e não é cifrado.
-    fn seal(&self, nonce: &[u8; 12], aad: &[u8], body: &mut Vec<u8>) -> Result<()>;
-    /// Abre no lugar. Falha se qualquer bit do corpo, do `nonce` ou do `aad`
-    /// tiver mudado.
-    fn open(&self, nonce: &[u8; 12], aad: &[u8], body: &mut Vec<u8>) -> Result<()>;
+    /// Cifra no lugar. Os últimos [`overhead`](Self::overhead) bytes de `part` são
+    /// o lugar da etiqueta. `aad` é autenticado junto, e não é cifrado. Repetir um
+    /// `nonce` com a mesma chave revela o conteúdo: quem chama garante que não.
+    fn seal(&self, nonce: &[u8; 12], aad: &[u8], part: &mut [u8]) -> Result<()>;
+    /// Abre no lugar, menos a etiqueta, que fica como estava. Falha se qualquer bit
+    /// da parte, do `nonce` ou do `aad` tiver mudado, e aí não decifra nada.
+    fn open(&self, nonce: &[u8; 12], aad: &[u8], part: &mut [u8]) -> Result<()>;
 }
 
 /// O que ler de cada passo. Resumo, ação e estado do corpo ficam juntos no começo

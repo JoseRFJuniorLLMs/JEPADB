@@ -6,6 +6,7 @@
 
 use crate::builder::{mean, recon_digest};
 use crate::bytes::*;
+use crate::cipher::Parts;
 use crate::header::*;
 use crate::levels::{self, levels_len, Level};
 use crate::num::{check_finite, push_f32, to_f32};
@@ -14,40 +15,39 @@ use crate::{corrupt, invalid};
 use jepa_types::{BlockCipher, Dtype, Error, Result, StepData, Want};
 use std::ops::Range;
 
-/// Cabeçalho e tabela de passos conferidos: o bastante para saber quais bytes do
-/// arquivo cada passo ocupa.
-#[derive(Debug, Clone, PartialEq)]
-pub struct BlockIndex {
+/// O começo de um bloco, aberto e conferido: cabeçalho, tabela de passos, resumos,
+/// ações e estado do corpo. Diz que bytes do arquivo cada passo ocupa.
+#[derive(Debug, Clone)]
+pub struct BlockHead {
     header: BlockHeader,
     layout: Layout,
     entries: Vec<StepEntry>,
+    /// O cabeçalho e a parte fixa, decifrada.
+    bytes: Vec<u8>,
 }
 
-impl BlockIndex {
-    /// Confere a parte fixa de um bloco **em claro**. `head` são os seus primeiros
-    /// bytes, ao menos [`BlockHeader::head_len`]. Bloco cifrado só se abre
-    /// inteiro, com [`Block::open`].
-    pub fn parse(head: &[u8]) -> Result<Self> {
-        let header = BlockHeader::decode(head)?;
-        if header.encrypted {
-            return Err(invalid("bloco", "cifrado, e só se lê inteiro"));
-        }
-        Self::with_body(header, head.get(BLOCK_HEADER_LEN..).unwrap_or_default())
-    }
-
-    fn with_body(header: BlockHeader, body: &[u8]) -> Result<Self> {
+impl BlockHead {
+    /// `bytes` são os primeiros do bloco, ao menos [`BlockHeader::head_len`]; o que
+    /// passar disso é ignorado. Um bloco cifrado precisa de `cipher`.
+    pub fn open(mut bytes: Vec<u8>, cipher: Option<&dyn BlockCipher>) -> Result<Self> {
+        let header = BlockHeader::decode(&bytes)?;
         let layout = header.layout()?;
-        let Some(meta) = body.get(..layout.meta_len as usize) else {
+        let fim = BLOCK_HEADER_LEN + layout.payloads as usize;
+        if bytes.len() < fim {
             return Err(corrupt("bloco", "cortado antes do fim da parte fixa"));
-        };
-        if !header.encrypted && crc32c::crc32c(meta) != header.meta_crc32c {
+        }
+        bytes.truncate(fim);
+        let meta = &mut bytes[BLOCK_HEADER_LEN..];
+        if let Some(mut parts) = parts(&header, cipher)? {
+            parts.open(0, meta)?;
+        } else if crc32c::crc32c(meta) != header.meta_crc32c {
             return Err(corrupt("parte fixa do bloco", "crc32c não confere"));
         }
-        let entries = read_steps(&header, &layout, meta)?;
         Ok(Self {
+            entries: read_steps(&header, &layout, meta)?,
             header,
             layout,
-            entries,
+            bytes,
         })
     }
 
@@ -62,71 +62,32 @@ impl BlockIndex {
     /// Os bytes dos payloads destes passos, contados do começo do bloco. É um
     /// trecho só, porque os payloads são seguidos.
     pub fn payload_range(&self, steps: Range<usize>) -> Result<Range<u64>> {
-        match self.entries.get(steps.clone()) {
-            Some([a, .., b]) => Ok(a.in_block().start..b.in_block().end),
-            Some([a]) => Ok(a.in_block()),
-            _ => Err(invalid("passos", format!("{steps:?} fora do bloco"))),
-        }
-    }
-}
-
-/// Um bloco aberto, com todos os passos ou com um trecho deles.
-#[derive(Debug, Clone)]
-pub struct Block {
-    index: BlockIndex,
-    /// A parte fixa começa em `base`; os payloads de `loaded`, em `payloads`.
-    buf: Vec<u8>,
-    base: usize,
-    payloads: usize,
-    loaded: Range<usize>,
-}
-
-impl Block {
-    /// Abre um bloco inteiro, decifrando se for o caso.
-    ///
-    /// Confere o cabeçalho, a parte fixa e, se cifrado, a autenticidade do corpo
-    /// todo. O payload de cada passo é conferido em [`Self::step`], ou todos em
-    /// [`Self::verify`].
-    pub fn open(mut bytes: Vec<u8>, cipher: Option<&dyn BlockCipher>) -> Result<Self> {
-        let header = BlockHeader::decode(&bytes)?;
-        if header.total_len() != bytes.len() as u64 {
-            return Err(corrupt(
-                "bloco",
-                format!("tem {} bytes e declara {}", bytes.len(), header.total_len()),
-            ));
-        }
-        let mut base = BLOCK_HEADER_LEN;
-        if header.encrypted {
-            let Some(cipher) = cipher else {
-                return Err(Error::KeyMissing(header.trajectory));
-            };
-            let mut body = bytes.split_off(BLOCK_HEADER_LEN);
-            cipher.open(&header.nonce, &bytes[..HEADER_AAD_LEN], &mut body)?;
-            if body.len() as u64 != header.plain_body_len() {
-                return Err(corrupt("bloco", "a cifra devolveu um tamanho inesperado"));
-            }
-            (bytes, base) = (body, 0);
-        }
-        let index = BlockIndex::with_body(header, &bytes[base..])?;
-        Ok(Self {
-            loaded: 0..index.entries.len(),
-            payloads: base + index.layout.meta_len as usize,
-            index,
-            buf: bytes,
-            base,
-        })
+        let (Some(a), Some(b)) = (
+            self.entries.get(steps.start),
+            self.entries.get(steps.clone()).and_then(|v| v.last()),
+        ) else {
+            return Err(invalid("passos", format!("{steps:?} fora do bloco")));
+        };
+        let base = BLOCK_HEADER_LEN as u64;
+        let ultimo = match self.header.encrypted {
+            true => self.header.part_len(b.payload_len as u64),
+            false => b.payload_len as u64,
+        };
+        Ok(base + a.payload_offset..base + b.payload_offset + ultimo)
     }
 
-    /// Junta a cabeça de um bloco em claro com os payloads de `steps`, lidos da
-    /// faixa que [`BlockIndex::payload_range`] deu. Com `steps` vazio, ficam só as
-    /// colunas: tempo, resumo, ação e estado do corpo.
-    pub fn from_parts(mut head: Vec<u8>, steps: Range<usize>, payloads: &[u8]) -> Result<Self> {
-        let index = BlockIndex::parse(&head)?;
+    /// Junta os payloads de `steps`, lidos da faixa que [`Self::payload_range`] deu,
+    /// e os decifra. Com `steps` vazio ficam só as colunas: tempo, resumo, ação e
+    /// estado do corpo.
+    pub fn load(
+        self,
+        steps: Range<usize>,
+        payloads: Vec<u8>,
+        cipher: Option<&dyn BlockCipher>,
+    ) -> Result<Block> {
         let esperado = match steps.is_empty() {
             true => 0,
-            false => index
-                .payload_range(steps.clone())
-                .map(|r| r.end - r.start)?,
+            false => self.payload_range(steps.clone()).map(|r| r.end - r.start)?,
         };
         if payloads.len() as u64 != esperado {
             return Err(invalid(
@@ -134,25 +95,98 @@ impl Block {
                 format!("{} bytes, e não {esperado}", payloads.len()),
             ));
         }
-        let base = BLOCK_HEADER_LEN;
-        head.truncate(base + index.layout.meta_len as usize);
-        let inicio = head.len();
-        head.extend_from_slice(payloads);
+        Block::new(self, steps, payloads, 0, cipher)
+    }
+
+    fn column(&self, start: u64, per_step: u64, i: usize) -> &[u8] {
+        let at = BLOCK_HEADER_LEN + (start + per_step * i as u64) as usize;
+        self.bytes
+            .get(at..at + per_step as usize)
+            .unwrap_or_default()
+    }
+}
+
+/// As partes de um bloco cifrado. `None`: está em claro.
+fn parts<'a>(h: &BlockHeader, cipher: Option<&'a dyn BlockCipher>) -> Result<Option<Parts<'a>>> {
+    match (h.encrypted, cipher) {
+        (false, _) => Ok(None),
+        (true, Some(c)) => Ok(Some(Parts::new(c, h))),
+        (true, None) => Err(Error::KeyMissing(h.trajectory)),
+    }
+}
+
+/// Um bloco aberto, com os *patches* de todos os passos ou de um trecho deles.
+#[derive(Debug, Clone)]
+pub struct Block {
+    head: BlockHead,
+    /// Os payloads de `loaded`, decifrados, a partir de `base`.
+    buf: Vec<u8>,
+    base: usize,
+    loaded: Range<usize>,
+}
+
+impl Block {
+    /// Abre um bloco inteiro, decifrando se for o caso.
+    ///
+    /// Confere o cabeçalho, a parte fixa e, se cifrado, a autenticidade de cada
+    /// parte. O payload de cada passo é conferido em [`Self::step`], ou todos em
+    /// [`Self::verify`].
+    pub fn open(bytes: Vec<u8>, cipher: Option<&dyn BlockCipher>) -> Result<Self> {
+        let header = BlockHeader::decode(&bytes)?;
+        if header.total_len() != bytes.len() as u64 {
+            return Err(corrupt(
+                "bloco",
+                format!("tem {} bytes e declara {}", bytes.len(), header.total_len()),
+            ));
+        }
+        let base = header.head_len()? as usize;
+        let head = BlockHead::open(bytes[..base].to_vec(), cipher)?;
+        let todos = 0..head.entries.len();
+        Self::new(head, todos, bytes, base, cipher)
+    }
+
+    /// `buf` tem, a partir de `base`, exatamente os payloads de `loaded`.
+    fn new(
+        head: BlockHead,
+        loaded: Range<usize>,
+        mut buf: Vec<u8>,
+        base: usize,
+        cipher: Option<&dyn BlockCipher>,
+    ) -> Result<Self> {
+        // Só com as colunas não há o que abrir, nem com que chave.
+        let parts = match loaded.is_empty() {
+            true => None,
+            false => parts(&head.header, cipher)?,
+        };
+        if let Some(mut parts) = parts {
+            let mut resto = &mut buf[base..];
+            for i in loaded.clone() {
+                let e = &head.entries[i];
+                let n = head.header.part_len(e.payload_len as u64) as usize;
+                let Some((payload, depois)) = resto.split_at_mut_checked(n) else {
+                    return Err(corrupt(
+                        "payload",
+                        format!("passo {}: cortado", e.step_index),
+                    ));
+                };
+                parts.open(i + 1, payload)?;
+                resto = depois;
+            }
+        }
         Ok(Self {
-            index,
-            buf: head,
+            head,
+            buf,
             base,
-            payloads: inicio,
-            loaded: steps,
+            loaded,
         })
     }
 
     pub fn header(&self) -> &BlockHeader {
-        &self.index.header
+        &self.head.header
     }
 
     pub fn entries(&self) -> &[StepEntry] {
-        &self.index.entries
+        &self.head.entries
     }
 
     /// Quais passos, contados do começo do bloco, têm os *patches* na memória.
@@ -162,8 +196,8 @@ impl Block {
 
     /// Onde um payload está em `buf`.
     fn payload_at(&self, e: &StepEntry) -> usize {
-        let primeiro = self.index.entries[self.loaded.start].payload_offset;
-        self.payloads + (e.payload_offset - primeiro) as usize
+        let primeiro = self.head.entries[self.loaded.start].payload_offset;
+        self.base + (e.payload_offset - primeiro) as usize
     }
 
     /// Os *patches* do passo de posição `i` no bloco, com o payload conferido:
@@ -175,7 +209,7 @@ impl Block {
                 format!("os patches do passo {i} não foram lidos"),
             ));
         }
-        let (h, e) = (&self.index.header, &self.index.entries[i]);
+        let (h, e) = (&self.head.header, &self.head.entries[i]);
         let passo = |d: &str| corrupt("payload", format!("passo {}: {d}", e.step_index));
         let at = self.payload_at(e);
         let Some(p) = self.buf.get(at..at + e.payload_len as usize) else {
@@ -211,22 +245,17 @@ impl Block {
         self.loaded.clone().map(|i| self.step(i))
     }
 
-    fn column(&self, start: u64, per_step: u64, i: usize) -> &[u8] {
-        let at = self.base + (start + per_step * i as u64) as usize;
-        self.buf.get(at..at + per_step as usize).unwrap_or_default()
-    }
-
     /// Os `scene_count` vetores de resumo do passo `i`, no tipo da época. Zeros se
     /// o passo não tem ([`StepEntry::has_summary`]).
     pub fn summary_raw(&self, i: usize) -> &[u8] {
-        let l = &self.index.layout;
-        self.column(l.summaries, l.summary_step, i)
+        let l = &self.head.layout;
+        self.head.column(l.summaries, l.summary_step, i)
     }
 
     /// O vetor de resumo `k` do passo `i`. `None` se não há.
     pub fn summary(&self, i: usize, k: usize) -> Option<Vec<f32>> {
-        let h = &self.index.header;
-        if !self.index.entries.get(i)?.has_summary() {
+        let h = &self.head.header;
+        if !self.head.entries.get(i)?.has_summary() {
             return None;
         }
         let len = h.vector_len();
@@ -241,24 +270,24 @@ impl Block {
 
     /// A ação que chegou ao passo `i`.
     pub fn action_in(&self, i: usize) -> Option<Vec<f32>> {
-        let tem = self.index.entries.get(i)?.has_action();
+        let tem = self.head.entries.get(i)?.has_action();
         tem.then(|| f32s(self.action_raw(i)))
     }
 
     /// O estado do corpo no passo `i`.
     pub fn proprio(&self, i: usize) -> Option<Vec<f32>> {
-        let tem = self.index.entries.get(i)?.has_proprio();
+        let tem = self.head.entries.get(i)?.has_proprio();
         tem.then(|| f32s(self.proprio_raw(i)))
     }
 
     fn action_raw(&self, i: usize) -> &[u8] {
-        let l = &self.index.layout;
-        self.column(l.actions, l.action_step, i)
+        let l = &self.head.layout;
+        self.head.column(l.actions, l.action_step, i)
     }
 
     fn proprio_raw(&self, i: usize) -> &[u8] {
-        let l = &self.index.layout;
-        self.column(l.proprio, l.proprio_step, i)
+        let l = &self.head.layout;
+        self.head.column(l.proprio, l.proprio_step, i)
     }
 
     /// Dá para responder `want` do passo `i` sem ler o payload dele? Os ausentes
@@ -269,10 +298,10 @@ impl Block {
 
     /// O passo `i` como o banco o devolve, linha por linha da grade.
     pub fn step_data(&self, i: usize, want: Want) -> Result<StepData> {
-        let Some(e) = self.index.entries.get(i) else {
+        let Some(e) = self.head.entries.get(i) else {
             return Err(invalid("passos", format!("o passo {i} não está no bloco")));
         };
-        let h = &self.index.header;
+        let h = &self.head.header;
         let n = h.num_patches as usize;
         let mut d = StepData {
             step_index: e.step_index,
@@ -304,19 +333,19 @@ impl Block {
     /// Confere tudo o que o bloco diz de si: cada passo lido, os enchimentos, que
     /// nenhum número é NaN ou infinito, e que o resumo por média é a média.
     pub fn verify(&self) -> Result<()> {
-        let (h, l) = (&self.index.header, &self.index.layout);
+        let (h, l) = (&self.head.header, &self.head.layout);
         let s = h.step_count as u64;
         for (de, ate) in [
             (s * STEP_ENTRY_LEN as u64, l.summaries),
             (l.summaries + s * l.summary_step, l.actions),
             (l.actions + s * l.action_step, l.proprio),
-            (l.proprio + s * l.proprio_step, l.meta_len),
+            (l.proprio + s * l.proprio_step, l.payloads),
         ] {
-            if !all_zero(&self.buf[self.base + de as usize..self.base + ate as usize]) {
+            if !all_zero(&self.head.bytes[BLOCK_HEADER_LEN..][de as usize..ate as usize]) {
                 return Err(corrupt("enchimento da parte fixa", "devia ser zero"));
             }
         }
-        for (i, e) in self.index.entries.iter().enumerate() {
+        for (i, e) in self.head.entries.iter().enumerate() {
             for (b, t, tem, what) in [
                 (self.summary_raw(i), h.dtype, e.has_summary(), "resumo"),
                 (self.action_raw(i), Dtype::F32, e.has_action(), "ação"),
@@ -343,7 +372,7 @@ impl Block {
     }
 
     fn verify_step(&self, i: usize) -> Result<()> {
-        let (h, e, s) = (&self.index.header, &self.index.entries[i], self.step(i)?);
+        let (h, e, s) = (&self.head.header, &self.head.entries[i], self.step(i)?);
         check_finite(s.vectors, h.dtype, "patch")?;
         if !e.summary_from_source() {
             if e.has_summary() == e.is_gap() || e.has_summary() && h.scene_count != 1 {
@@ -364,13 +393,11 @@ impl Block {
                 }
             }
         }
-        // Entre este payload e o próximo.
-        if i + 1 < self.loaded.end {
-            let de = self.payload_at(e) + e.payload_len as usize;
-            let ate = self.payload_at(&self.index.entries[i + 1]);
-            if !all_zero(&self.buf[de..ate]) {
-                return Err(corrupt("enchimento entre passos", "devia ser zero"));
-            }
+        // O que há entre este payload e o próximo.
+        let de = self.payload_at(e);
+        let ate = (de + h.part_len(e.payload_len as u64) as usize).min(self.buf.len());
+        if !all_zero(&self.buf[de + e.payload_len as usize..ate]) {
+            return Err(corrupt("enchimento entre passos", "devia ser zero"));
         }
         Ok(())
     }

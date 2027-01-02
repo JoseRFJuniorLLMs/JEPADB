@@ -3,9 +3,10 @@
 mod comum;
 
 use comum::*;
-use jepa_format::{Block, BlockBuilder, BlockIndex, PatchOrder, BLOCK_HEADER_LEN};
-use jepa_types::{Dtype, NonFinite, StepData, StepInput, Want};
+use jepa_format::{Block, BlockBuilder, BlockHead, BlockHeader, PatchOrder, BLOCK_HEADER_LEN};
+use jepa_types::{BlockCipher, Dtype, NonFinite, Result, StepData, StepInput, Want};
 use proptest::prelude::*;
+use std::collections::BTreeSet;
 
 /// O que o banco tem de devolver para `p`, dito sem olhar o formato.
 fn esperado(s: &jepa_format::BlockSpec, i: usize, p: &StepInput) -> StepData {
@@ -67,10 +68,9 @@ proptest! {
         b.verify().unwrap();
         prop_assert_eq!(b.header(), claro.header());
 
-        let mut c = BlockBuilder::new(s).unwrap();
-        passos.iter().for_each(|p| c.push(p).unwrap());
-        let cifrado = c.finish_sealed(&Cifra([9; 32]), &Fixo(5)).unwrap();
-        let aberto = Block::open(cifrado.bytes().to_vec(), Some(&Cifra([9; 32]))).unwrap();
+        let chave = Cifra([9; 32]);
+        let cifrado = bloco_cifrado(s, &passos, &chave, 5);
+        let aberto = Block::open(cifrado.bytes().to_vec(), Some(&chave)).unwrap();
         aberto.verify().unwrap();
 
         let order = PatchOrder::morton(grid.0, grid.1).unwrap();
@@ -105,31 +105,34 @@ proptest! {
             }
         }
 
-        // Um trecho, lendo só os bytes dele.
+        // Um trecho, lendo só os bytes dele, em claro e cifrado.
         let a = rng.below(n_passos);
         let z = a + 1 + rng.below(n_passos - a);
-        let cabeca = claro.bytes()[..claro.header().head_len().unwrap() as usize].to_vec();
-        let faixa = BlockIndex::parse(&cabeca).unwrap().payload_range(a..z).unwrap();
-        let lidos = &claro.bytes()[faixa.start as usize..faixa.end as usize];
-        let t = Block::from_parts(cabeca.clone(), a..z, lidos).unwrap();
-        t.verify().unwrap();
-        for i in 0..n_passos {
-            if (a..z).contains(&i) {
-                prop_assert_eq!(t.step_data(i, Want::ALL).unwrap(), b.step_data(i, Want::ALL).unwrap());
-            } else {
-                prop_assert_eq!(t.step(i).unwrap_err().code(), "JEPA_E_INVALID");
+        for (e, chave) in [(&claro, None), (&cifrado, Some(&chave))] {
+            let t = por_trecho(e.bytes(), a..z, chave).unwrap();
+            t.verify().unwrap();
+            for i in 0..n_passos {
+                if (a..z).contains(&i) {
+                    prop_assert_eq!(t.step_data(i, Want::ALL).unwrap(), b.step_data(i, Want::ALL).unwrap());
+                } else {
+                    prop_assert_eq!(t.step(i).unwrap_err().code(), "JEPA_E_INVALID");
+                }
             }
-        }
-        // Sem nenhum patch: tempo, resumo, ação e corpo.
-        let so_colunas = Block::from_parts(cabeca, 0..0, &[]).unwrap();
-        so_colunas.verify().unwrap();
-        for i in 0..n_passos {
-            let e = &so_colunas.entries()[i];
-            let sem_patches = Want { patches: false, ..Want::ALL };
-            if !Block::needs_payload(e, sem_patches) {
-                let mut inteiro = b.step_data(i, Want::ALL).unwrap();
-                inteiro.patches.clear();
-                prop_assert_eq!(so_colunas.step_data(i, sem_patches).unwrap(), inteiro);
+            // Sem nenhum patch: tempo, resumo, ação e corpo.
+            let n = e.header().head_len().unwrap() as usize;
+            let chave = chave.map(|c| c as _);
+            let so_colunas = BlockHead::open(e.bytes()[..n].to_vec(), chave)
+                .and_then(|h| h.load(0..0, vec![], None))
+                .unwrap();
+            so_colunas.verify().unwrap();
+            for i in 0..n_passos {
+                let e = &so_colunas.entries()[i];
+                let sem_patches = Want { patches: false, ..Want::ALL };
+                if !Block::needs_payload(e, sem_patches) {
+                    let mut inteiro = b.step_data(i, Want::ALL).unwrap();
+                    inteiro.patches.clear();
+                    prop_assert_eq!(so_colunas.step_data(i, sem_patches).unwrap(), inteiro);
+                }
             }
         }
     }
@@ -306,23 +309,89 @@ fn buracos_saem_com_o_bloco() {
 }
 
 #[test]
-fn cifrado_nao_abre_com_outra_chave_nem_revela_soma() {
+fn cifrado_nao_abre_sem_a_chave_nem_revela_nada() {
     let (s, passos) = variado(Dtype::F16);
-    let mut b = BlockBuilder::new(s).unwrap();
-    passos.iter().for_each(|p| b.push(p).unwrap());
-    let b = b.finish_sealed(&Cifra([1; 32]), &Fixo(8)).unwrap();
-    let bytes = b.bytes().to_vec();
-    assert_eq!(b.header().meta_crc32c, 0);
+    let bytes = bloco_cifrado(s, &passos, &Cifra([1; 32]), 8)
+        .bytes()
+        .to_vec();
     assert_eq!(
         Block::open(bytes.clone(), None).unwrap_err().code(),
         "JEPA_E_KEY_MISSING"
     );
-    assert!(Block::open(bytes.clone(), Some(&Cifra([2; 32]))).is_err());
-    assert!(
-        BlockIndex::parse(&bytes).is_err(),
-        "cifrado só se abre inteiro"
+    assert_eq!(
+        BlockHead::open(bytes.clone(), None).unwrap_err().code(),
+        "JEPA_E_KEY_MISSING"
     );
+    let outra = Cifra([2; 32]);
+    assert!(Block::open(bytes.clone(), Some(&outra)).is_err());
+    assert!(BlockHead::open(bytes.clone(), Some(&outra)).is_err());
+    // A chave que abriu a cabeça não dispensa a dos passos.
+    let head = BlockHead::open(bytes.clone(), Some(&Cifra([1; 32]))).unwrap();
+    let f = head.payload_range(0..1).unwrap();
+    let lidos = bytes[f.start as usize..f.end as usize].to_vec();
+    let e = head.clone().load(0..1, lidos.clone(), None).unwrap_err();
+    assert_eq!(e.code(), "JEPA_E_KEY_MISSING");
+    assert!(head.load(0..1, lidos, Some(&outra)).is_err());
+
+    // Nem a soma da parte fixa, nem nenhum pedaço do corpo em claro.
+    assert_eq!(BlockHeader::decode(&bytes).unwrap().meta_crc32c, 0);
     let claro = bloco(s, &passos);
     let corpo = &claro.bytes()[BLOCK_HEADER_LEN..];
-    assert!(!bytes.windows(16).any(|w| w == &corpo[..16]));
+    let zeros = [0u8; 16];
+    for janela in corpo.chunks_exact(16).filter(|w| **w != zeros) {
+        assert!(!bytes.windows(16).any(|w| w == janela));
+    }
+}
+
+/// Anota o que o formato entrega à cifra em cada parte.
+struct Anota(Cifra, std::sync::Mutex<Vec<([u8; 12], Vec<u8>)>>);
+
+impl Anota {
+    fn nota(&self, nonce: &[u8; 12], aad: &[u8]) {
+        self.1.lock().unwrap().push((*nonce, aad.to_vec()));
+    }
+}
+
+impl BlockCipher for Anota {
+    fn overhead(&self) -> usize {
+        self.0.overhead()
+    }
+
+    fn seal(&self, nonce: &[u8; 12], aad: &[u8], part: &mut [u8]) -> Result<()> {
+        self.nota(nonce, aad);
+        self.0.seal(nonce, aad, part)
+    }
+
+    fn open(&self, nonce: &[u8; 12], aad: &[u8], part: &mut [u8]) -> Result<()> {
+        self.nota(nonce, aad);
+        self.0.open(nonce, aad, part)
+    }
+}
+
+/// O maior bloco, com 257 partes: o número da parte não cabe em um byte, e a última
+/// não pode cair no *nonce* da primeira.
+#[test]
+fn jepa_0003_r12_cada_parte_tem_o_seu_nonce() {
+    let mut rng = Rng(3);
+    let s = spec(Dtype::F32, (1, 1), 8);
+    let mut b = BlockBuilder::new(s).unwrap();
+    for _ in 0..256 {
+        b.push(&passo(&mut rng, &s, 7, 0)).unwrap();
+    }
+    let chave = Anota(Cifra([4; 32]), Default::default());
+    let b = b.finish_sealed(&chave, &Fixo(0xff)).unwrap();
+    let fechou = std::mem::take(&mut *chave.1.lock().unwrap());
+    Block::open(b.bytes().to_vec(), Some(&chave)).unwrap();
+    assert_eq!(*chave.1.lock().unwrap(), fechou);
+
+    assert_eq!(fechou.len(), 257);
+    let nonces: BTreeSet<_> = fechou.iter().map(|(n, _)| *n).collect();
+    let juntos: BTreeSet<_> = fechou.iter().map(|(_, a)| a.clone()).collect();
+    assert_eq!((nonces.len(), juntos.len()), (257, 257));
+    // Só os dois últimos bytes mudam, e o que vai junto é o cabeçalho com o número.
+    assert!(fechou.iter().enumerate().all(|(i, (n, a))| {
+        n[..10] == [0xff; 10]
+            && a[..124] == b.bytes()[..124]
+            && a[124..] == (i as u32).to_le_bytes()
+    }));
 }

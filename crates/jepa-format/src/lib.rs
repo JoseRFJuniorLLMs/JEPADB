@@ -14,13 +14,14 @@
 pub mod block;
 pub mod builder;
 mod bytes;
+mod cipher;
 pub mod header;
 pub mod levels;
 pub mod num;
 pub mod order;
 pub mod shard;
 
-pub use block::{Block, BlockIndex, Step};
+pub use block::{Block, BlockHead, Step};
 pub use builder::{BlockBuilder, BlockSpec, EncodedBlock};
 pub use header::{BlockHeader, StepEntry, BLOCK_HEADER_LEN};
 pub use order::PatchOrder;

@@ -120,6 +120,9 @@ Rebello e outros, 2020. [USENIX ATC](https://www.usenix.org/conference/atc20/pre
 ### Reconstrução de imagem a partir de representações
 2025. [arXiv:2506.07803](https://arxiv.org/abs/2506.07803v1). Uma rede treinada reconstrói imagens reconhecíveis a partir de *encoders* congelados, entre eles o DINOv2. Os modelos JEPA **não** aparecem na lista; tratar o latente como possível dado pessoal é precaução nossa.
 
+### *Nonce* por registro
+TLS 1.3, [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446), seção 5.3, e ChaCha20-Poly1305, [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439). Usamos: o número da parte entra por XOR no *nonce*, e com a mesma chave um *nonce* nunca se repete. A cifra é conferida pelo vetor da seção 2.8.2 da RFC 8439. Não foi possível reabrir as duas páginas ao escrever: falta conferir a citação na fonte.
+
 ### LGPD
 [Lei 13.709/2018](https://planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709compilado.htm), arts. 5, 11, 12, 16, 18 e 46.
 

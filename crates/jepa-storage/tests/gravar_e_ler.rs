@@ -7,7 +7,7 @@ use jepa_format::{Block, BlockSpec};
 use jepa_storage::{Options, Storage};
 use jepa_testkit::{Crash, Machine};
 use jepa_types::io::{DirEntry, File, Fs, OpenMode};
-use jepa_types::{BlockRef, Env, ShardId, StepInput, Want};
+use jepa_types::{BlockCipher, BlockRef, Env, ShardId, StepInput, Want};
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -148,51 +148,57 @@ fn jepa_0003_r10_trecho_le_so_os_bytes_do_trecho() {
     let s = abre(env).unwrap();
     let mut w = s.writer().unwrap();
 
-    // O bloco de referência: 16 passos de 512 KiB.
-    let epoca = jepa_testkit_epoca();
-    let mut b = jepa_format::BlockBuilder::new(epoca).unwrap();
-    for t in 0..16u32 {
-        let patches: Vec<u8> = (0..256 * 1024u32)
-            .flat_map(|i| ((i * 31 + t) as u16 & 0x3fff).to_le_bytes())
-            .collect();
-        b.push(&StepInput {
-            ts_capture_us: t as i64,
-            patches,
-            ..StepInput::default()
-        })
-        .unwrap();
-    }
-    let b = b.finish().unwrap();
-    w.append(&b).unwrap();
-    let a = w.sync().unwrap()[0];
-
-    let inteiro = s.read_block(&a, None).unwrap();
-    for (faixa, want, teto) in [
-        (3..4, Want::ALL, 600_000),
-        (0..16, Want::ALL, 8_600_000),
-        (
-            5..7,
-            Want {
-                patches: true,
-                ..Want::default()
-            },
-            1_200_000,
-        ),
-        (0..16, Want::SUMMARY, 70_000),
-    ] {
-        lidos.store(0, SeqCst);
-        let t = s.read_steps(&a, faixa.clone(), want, None).unwrap();
-        let n = lidos.load(SeqCst);
-        assert!(n <= teto, "leu {n} bytes para {faixa:?}, {want:?}");
-        for i in faixa {
-            assert!(t.step_data(i, want).unwrap() == inteiro.step_data(i, want).unwrap());
+    for cifrar in [false, true] {
+        // O bloco de referência: 16 passos de 512 KiB.
+        let epoca = jepa_testkit_epoca();
+        let mut b = jepa_format::BlockBuilder::new(epoca).unwrap();
+        for t in 0..16u32 {
+            let patches: Vec<u8> = (0..256 * 1024u32)
+                .flat_map(|i| ((i * 31 + t) as u16 & 0x3fff).to_le_bytes())
+                .collect();
+            b.push(&StepInput {
+                ts_capture_us: t as i64,
+                patches,
+                ..StepInput::default()
+            })
+            .unwrap();
         }
-    }
-    for ruim in [0..0, 15..17, 16..17] {
-        assert_eq!(
-            s.read_steps(&a, ruim, Want::ALL, None).unwrap_err().code(),
-            "JEPA_E_INVALID"
-        );
+        let b = match cifrar {
+            true => cifra(b, 3),
+            false => b.finish().unwrap(),
+        };
+        w.append(&b).unwrap();
+        let a = w.sync().unwrap()[0];
+
+        let cifra = Some(chave(epoca.trajectory) as &dyn BlockCipher);
+        let inteiro = s.read_block(&a, cifra).unwrap();
+        for (faixa, want, teto) in [
+            (3..4, Want::ALL, 600_000),
+            (0..16, Want::ALL, 8_600_000),
+            (
+                5..7,
+                Want {
+                    patches: true,
+                    ..Want::default()
+                },
+                1_200_000,
+            ),
+            (0..16, Want::SUMMARY, 70_000),
+        ] {
+            lidos.store(0, SeqCst);
+            let t = s.read_steps(&a, faixa.clone(), want, cifra).unwrap();
+            let n = lidos.load(SeqCst);
+            assert!(n <= teto, "leu {n} bytes para {faixa:?}, {want:?}");
+            for i in faixa {
+                assert!(t.step_data(i, want).unwrap() == inteiro.step_data(i, want).unwrap());
+            }
+        }
+        for ruim in [0..0, 15..17, 16..17] {
+            assert_eq!(
+                s.read_steps(&a, ruim, Want::ALL, cifra).unwrap_err().code(),
+                "JEPA_E_INVALID"
+            );
+        }
     }
 }
 
@@ -223,7 +229,8 @@ fn jepa_0003_r10_todo_trecho_de_todo_bloco_e_igual_ao_inteiro() {
     let mut w = s.writer().unwrap();
     let log = grupo(&mut w, 0..40).unwrap();
     for r in &log {
-        let inteiro = Block::open(bloco(numero(r)).bytes().to_vec(), None).unwrap();
+        let cifra = Some(chave(r.trajectory) as &dyn BlockCipher);
+        let inteiro = Block::open(bloco(numero(r)).bytes().to_vec(), cifra).unwrap();
         let n = r.step_count as usize;
         for a in 0..n {
             for z in a + 1..=n {
@@ -234,7 +241,7 @@ fn jepa_0003_r10_todo_trecho_de_todo_bloco_e_igual_ao_inteiro() {
                         action: k & 4 != 0,
                         proprio: k & 8 != 0,
                     };
-                    let t = s.read_steps(&r.addr, a..z, want, None).unwrap();
+                    let t = s.read_steps(&r.addr, a..z, want, cifra).unwrap();
                     for i in a..z {
                         assert_eq!(
                             t.step_data(i, want).unwrap(),

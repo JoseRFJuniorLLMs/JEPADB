@@ -3,7 +3,7 @@
 use crate::writer::Writer;
 use crate::Options;
 use jepa_format::shard::{Footer, ShardHeader, Trailer, SHARD_HEADER_LEN, TRAILER_LEN};
-use jepa_format::{Block, BlockHeader, BlockIndex};
+use jepa_format::{Block, BlockHead, BlockHeader};
 use jepa_types::error::IoContext;
 use jepa_types::io::{File, OpenMode};
 use jepa_types::limits::MAX_BLOCK_BYTES;
@@ -125,10 +125,9 @@ impl Storage {
     }
 
     /// Só os passos `steps`, contados do começo do bloco, lendo só os bytes deles.
-    /// Cada parte lida é conferida pela própria soma. Sem `want.patches` os vetores
-    /// não são lidos, a não ser que o passo tenha só parte dos *patches*.
-    ///
-    /// Bloco cifrado é lido e aberto inteiro.
+    /// Cada parte lida é conferida pela própria soma, ou pela etiqueta se cifrada.
+    /// Sem `want.patches` os vetores não são lidos, a não ser que o passo tenha só
+    /// parte dos *patches*.
     pub fn read_steps(
         &self,
         addr: &BlockAddr,
@@ -145,22 +144,23 @@ impl Storage {
                 h.step_count
             )));
         }
-        if h.encrypted {
-            return self.read_block(addr, cipher);
-        }
         let head_len = h.head_len()?;
         if head_len > head.len() as u64 {
             head.extend(self.0.read(addr, head.len() as u64..head_len)?);
         }
-        let index = BlockIndex::parse(&head).map_err(|e| in_block(addr, e))?;
-        let precisa = index.entries()[steps.clone()]
+        let head = BlockHead::open(head, cipher).map_err(|e| in_block(addr, e))?;
+        let precisa = head.entries()[steps.clone()]
             .iter()
             .any(|e| Block::needs_payload(e, want));
-        if !precisa {
-            return Block::from_parts(head, 0..0, &[]);
-        }
-        let payloads = self.0.read(addr, index.payload_range(steps.clone())?)?;
-        Block::from_parts(head, steps, &payloads)
+        let (steps, payloads) = match precisa {
+            true => {
+                let faixa = head.payload_range(steps.clone())?;
+                (steps, self.0.read(addr, faixa)?)
+            }
+            false => (0..0, Vec::new()),
+        };
+        head.load(steps, payloads, cipher)
+            .map_err(|e| in_block(addr, e))
     }
 
     /// A lista de blocos de um shard selado, lida do próprio arquivo. `None` se

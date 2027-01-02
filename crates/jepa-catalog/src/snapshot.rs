@@ -1372,13 +1372,23 @@ impl Snapshot {
     /// Vale também para o que já saiu do catálogo, apagado ou recodificado. Por isso
     /// olha todas: o trecho de hoje pode ter entrado depois da entrega.
     pub fn deliveries_using(&self, log: &dyn EventLog, r: &StepRange) -> Result<Vec<DeliveryInfo>> {
+        self.deliveries_where(log, |x| {
+            x.track == r.track && x.first < r.end && r.first < x.end
+        })
+    }
+
+    /// As entregas com algum trecho que `uses` aceita.
+    pub fn deliveries_where(
+        &self,
+        log: &dyn EventLog,
+        uses: impl Fn(&StepRange) -> bool,
+    ) -> Result<Vec<DeliveryInfo>> {
         let mut out = Vec::new();
         for info in self.deliveries(Lsn::ZERO) {
             let Event::ReplayDelivered(d) = read_event(log, info.at)? else {
                 return Err(Error::Corrupt(format!("{:?} não é uma entrega", info.at)));
             };
-            let uses = |x: &StepRange| x.track == r.track && x.first < r.end && r.first < x.end;
-            if d.ranges.iter().any(uses) {
+            if d.ranges.iter().any(&uses) {
                 out.push(info.clone());
             }
         }

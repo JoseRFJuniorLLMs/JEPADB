@@ -167,7 +167,7 @@ O servidor compacta sozinho: a cada 60 s, copia o que há de vivo nos arquivos c
 - O vídeo de origem. O banco só guarda o endereço dele.
 - O que foi **imaginado** a partir dela. A resposta lista, e `with_imagined` apaga junto.
 - Cópias da pasta feitas antes, **com** a pasta `chaves`. Cópia sem ela, com as chaves de hoje, não abre a trajetória.
-- O que um modelo aprendeu com ela. O banco diz em que lotes ela foi entregue.
+- O que um modelo aprendeu com ela. A ordem `trained_on` diz que treinos a levaram e em que lotes, também depois de apagada.
 
 ## Cópia de segurança
 

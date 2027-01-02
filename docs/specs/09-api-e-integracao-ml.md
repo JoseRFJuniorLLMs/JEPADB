@@ -36,7 +36,7 @@ O servidor é um processo só, com uma porta [Arrow Flight](../REFERENCIAS.md#ar
 
 | Chamada Flight | Para quê |
 |---|---|
-| `DoAction` | Ordens curtas: registrar época e modelo, abrir e fechar trajetória, situação, conferir, copiar, apagar, mudar saúde |
+| `DoAction` | Ordens curtas: registrar época e modelo, abrir e fechar trajetória, situação, conferir, copiar, apagar, dizer quem treinou com um dado, mudar saúde |
 | `DoPut` | Gravar passos; gravar anotações |
 | `DoGet` | Ler passos, receber lotes de replay e buscar estados parecidos |
 
@@ -55,6 +55,7 @@ No `DoAction`, o nome da ordem é o tipo da ação, e o corpo é o JSON. No `DoP
 | `close_trajectory` | `trajectory`, `writer_token` | |
 | `set_health` | `epoch`, `role?`, `trajectory`, `from`, `to`, `health`, `person`, `why` | |
 | `erase_trajectory` | `trajectory`, ou `source` e `key`; `person`, `with_imagined?` | `erased`, `imagined_left`, `clear_bytes_left`. Não há volta: ver [SPEC-008](08-durabilidade-e-recuperacao.md#apagar-uma-trajetória) |
+| `trained_on` | `trajectory`, ou `source` e `key`; `from?`, `to?` | `runs [{run, batches [[primeiro, depois do último], ...]}]`: os treinos que levaram a trajetória, e em que lotes. Vale pelo número também depois de apagada |
 | `status`, `verify` | | Situação, e conferência completa |
 | `backup` | `to`: o caminho inteiro de uma pasta nova, **na máquina do servidor** | `lsn`, `shards`, `blocks`, `bytes`, `damaged`. Volta quando a cópia está no disco: ver [SPEC-008](08-durabilidade-e-recuperacao.md#cópia-de-segurança) |
 

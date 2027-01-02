@@ -525,6 +525,18 @@ class Database:
         who = {"trajectory": int(trajectory)} if trajectory is not None else {"source": source, "key": key}
         return self._act("erase_trajectory", {**who, "person": person, "with_imagined": with_imagined})
 
+    def trained_on(self, trajectory=None, *, source=None, key=None, start=0, stop=None):
+        """Que treinos levaram esta trajetória, ou só os passos de `start` até antes de `stop`.
+
+        Devolve `{run: [(primeiro, depois do último), ...]}`, com os números dos lotes; `run` é o
+        que vem em `lote.meta["run"]`. O servidor anota até 64 lotes seguidos de uma vez: a
+        trajetória está em algum lote de cada trecho, e em nenhum fora deles. Pelo número, vale
+        também depois de apagada.
+        """
+        who = {"trajectory": int(trajectory)} if trajectory is not None else {"source": source, "key": key}
+        body = {**who, "from": start, **({} if stop is None else {"to": stop})}
+        return {r["run"]: [tuple(b) for b in r["batches"]] for r in self._act("trained_on", body)["runs"]}
+
     def search(self, epoch, vector, *, k=10, horizon=16, role=None, patches=False, sources=None,
                except_trajectories=None, bundle=None, signal_horizon=1, mask_policy="none", **more):
         """Os `k` estados mais parecidos com `vector`, e os `horizon` passos que vieram depois.

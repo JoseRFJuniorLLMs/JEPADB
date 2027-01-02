@@ -160,7 +160,7 @@ Estes valores, que são os da tabela de cima, são hipóteses, a ajustar com um 
 - **JEPA-0006-R6** O vigia NÃO DEVE atrasar a confirmação da escrita, nem apagar dado.
 - **JEPA-0006-R7** Mudança manual DEVE registrar quem e por quê, sem apagar a decisão anterior.
 - **JEPA-0006-R8** Com menos de `watchdog.min_samples` (inicial: 4 × d) vetores, o resultado DEVE ser `unknown`.
-- **JEPA-0006-R9** Mudança de saúde depois de um sorteio DEVE valer para os próximos lotes; os lotes já entregues DEVEM ser localizáveis.
+- **JEPA-0006-R9** Mudança de saúde depois de um sorteio DEVE valer para os próximos lotes; os lotes já entregues DEVEM ser localizáveis, também se o trecho saiu do banco depois.
 - **JEPA-0006-R10** O vigia NÃO DEVE mudar o que uma pessoa decidiu, a menos que ela devolva o trecho a ele.
 
 ## Falhas e recuperação

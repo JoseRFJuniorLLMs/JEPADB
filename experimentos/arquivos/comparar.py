@@ -492,7 +492,7 @@ def rodar(op):
             dados = list(ruido(c))
         else:
             dados = gerar(op, c, nova, anota)
-        for nome in ARQUIVOS:
+        for nome in op.caminhos:
             pasta = nova(f"{c['nome']} {nome}")
             tempos = []
             for _ in range(op.vezes):
@@ -593,6 +593,7 @@ if __name__ == "__main__":
     a.add_argument("--saida", required=True)
     a.add_argument("--vezes", type=int, default=3)
     a.add_argument("--partes", nargs="+", default=["queda", "grande", "pequeno"])
+    a.add_argument("--caminhos", nargs="+", default=list(ARQUIVOS), choices=list(ARQUIVOS))
     a.add_argument("--ensaio", action="store_true", help="poucos dados, só para ver se roda; os números não valem")
     a = s.add_parser("relatar")
     a.add_argument("arquivo")

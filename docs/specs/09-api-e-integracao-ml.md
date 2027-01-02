@@ -268,6 +268,8 @@ Os da busca estão na [SPEC-012](12-indices.md).
 | Falha | Resposta |
 |---|---|
 | Conexão cai no meio da gravação | O que foi confirmado fica. O cliente pergunta até onde foi e reenvia o resto |
+| Rede some sem avisar, ou o servidor congela | O cliente percebe em até 20 s, porque pergunta se o servidor está lá, e tenta de novo até o prazo de `record` |
+| Gravação recusada com o cliente calado, à espera | O erro chega na hora, e não só quando vier outro passo |
 | Servidor reinicia no meio do replay | O cliente pede de novo a partir do número do lote, com a mesma semente e o mesmo LSN |
 | Cliente some sem fechar a trajetória | Ela continua aberta. Quem assumir recebe um número de escritor maior, e o antigo passa a ser recusado |
 | Dois servidores na mesma pasta | O segundo não sobe: `JEPA_E_LOCKED` |

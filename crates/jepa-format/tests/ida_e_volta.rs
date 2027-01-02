@@ -4,8 +4,9 @@ mod comum;
 
 use comum::*;
 use jepa_format::{Block, BlockBuilder, BlockHead, BlockHeader, PatchOrder, BLOCK_HEADER_LEN};
-use jepa_types::{Dtype, NonFinite, StepData, StepInput, Want};
+use jepa_types::{BlockCipher, Dtype, NonFinite, Result, StepData, StepInput, Want};
 use proptest::prelude::*;
+use std::collections::BTreeSet;
 
 /// O que o banco tem de devolver para `p`, dito sem olhar o formato.
 fn esperado(s: &jepa_format::BlockSpec, i: usize, p: &StepInput) -> StepData {
@@ -342,24 +343,55 @@ fn cifrado_nao_abre_sem_a_chave_nem_revela_nada() {
     }
 }
 
-/// Passos iguais, um atrás do outro: se duas partes usassem o mesmo *nonce*, os
-/// bytes cifrados sairiam iguais, e o XOR deles diria a diferença do conteúdo.
-#[test]
-fn cada_parte_tem_o_seu_nonce() {
-    let mut rng = Rng(3);
-    let s = spec(Dtype::F32, (2, 2), 32);
-    let p = passo(&mut rng, &s, 7, 0);
-    let passos = vec![p; 256];
-    let chave = Cifra([4; 32]);
-    let b = bloco_cifrado(s, &passos, &chave, 0xff);
-    let head = BlockHead::open(b.bytes().to_vec(), Some(&chave)).unwrap();
-    let mut vistos = std::collections::HashSet::new();
-    for i in 0..passos.len() {
-        let f = head.payload_range(i..i + 1).unwrap();
-        for w in b.bytes()[f.start as usize..f.end as usize].chunks_exact(64) {
-            assert!(vistos.insert(w.to_vec()), "passo {i} repete bytes cifrados");
-        }
+/// Anota o que o formato entrega à cifra em cada parte.
+struct Anota(Cifra, std::sync::Mutex<Vec<([u8; 12], Vec<u8>)>>);
+
+impl Anota {
+    fn nota(&self, nonce: &[u8; 12], aad: &[u8]) {
+        self.1.lock().unwrap().push((*nonce, aad.to_vec()));
     }
-    let tudo = Block::open(b.bytes().to_vec(), Some(&chave)).unwrap();
-    tudo.verify().unwrap();
+}
+
+impl BlockCipher for Anota {
+    fn overhead(&self) -> usize {
+        self.0.overhead()
+    }
+
+    fn seal(&self, nonce: &[u8; 12], aad: &[u8], part: &mut [u8]) -> Result<()> {
+        self.nota(nonce, aad);
+        self.0.seal(nonce, aad, part)
+    }
+
+    fn open(&self, nonce: &[u8; 12], aad: &[u8], part: &mut [u8]) -> Result<()> {
+        self.nota(nonce, aad);
+        self.0.open(nonce, aad, part)
+    }
+}
+
+/// O maior bloco, com 257 partes: o número da parte não cabe em um byte, e a última
+/// não pode cair no *nonce* da primeira.
+#[test]
+fn jepa_0003_r12_cada_parte_tem_o_seu_nonce() {
+    let mut rng = Rng(3);
+    let s = spec(Dtype::F32, (1, 1), 8);
+    let mut b = BlockBuilder::new(s).unwrap();
+    for _ in 0..256 {
+        b.push(&passo(&mut rng, &s, 7, 0)).unwrap();
+    }
+    let chave = Anota(Cifra([4; 32]), Default::default());
+    let b = b.finish_sealed(&chave, &Fixo(0xff)).unwrap();
+    let fechou = std::mem::take(&mut *chave.1.lock().unwrap());
+    Block::open(b.bytes().to_vec(), Some(&chave)).unwrap();
+    assert_eq!(*chave.1.lock().unwrap(), fechou);
+
+    assert_eq!(fechou.len(), 257);
+    let nonces: BTreeSet<_> = fechou.iter().map(|(n, _)| *n).collect();
+    let juntos: BTreeSet<_> = fechou.iter().map(|(_, a)| a.clone()).collect();
+    assert_eq!((nonces.len(), juntos.len()), (257, 257));
+    // Só os dois últimos bytes mudam, e o que vai junto é o cabeçalho com o número.
+    assert!(fechou.iter().enumerate().all(|(i, (n, a))| {
+        n[..10] == [0xff; 10]
+            && a[..124] == b.bytes()[..124]
+            && a[124..] == (i as u32).to_le_bytes()
+    }));
 }

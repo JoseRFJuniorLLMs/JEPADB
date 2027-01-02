@@ -183,7 +183,7 @@ def read_block(b, key):
     (version, header_len, trajectory, first, count, patches, dim, epoch, bundle, codec_bundle,
      role, codec, dtype, flags, action, proprio, block_id, body_len, tmin, tmax, nonce,
      scenes, rows, meta_crc) = struct.unpack_from("<HHQIHHIIIIBBBBHH16sQqq12sHHI", b, 4)
-    check((version, header_len, codec, codec_bundle) == (1, 128, 0, 0), "versão ou codec")
+    check((version, header_len, codec, codec_bundle) == (2, 128, 0, 0), "versão ou codec")
     check(flags in (0, 1) and not any(b[108:124]), "reservado")
     sealed = flags == 1
     check(not sealed or key is not None and len(key) == 32, "bloco cifrado: falta a chave")

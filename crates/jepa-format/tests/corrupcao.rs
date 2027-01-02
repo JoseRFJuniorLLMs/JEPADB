@@ -4,7 +4,7 @@ mod comum;
 
 use comum::*;
 use jepa_format::shard::{Footer, ShardHeader, Trailer, SHARD_HEADER_LEN, TRAILER_LEN};
-use jepa_format::{Block, BlockHead};
+use jepa_format::{Block, BlockHead, BlockHeader};
 use jepa_types::{BlockAddr, BlockRef, Dtype, EpochId, Role, ShardId, Want};
 
 fn abre_e_confere(bytes: &[u8], cifra: Option<&Cifra>) -> jepa_types::Result<Block> {
@@ -128,6 +128,52 @@ fn jepa_0003_r12_parte_trocada_nao_abre() {
     }
 }
 
+/// Quem não tem a chave refaz a soma do cabeçalho, mas não a etiqueta: nem para
+/// dizer que o bloco tem um passo a menos, nem para mudar um campo dele.
+#[test]
+fn jepa_0003_r12_cabecalho_reescrito_nao_abre() {
+    let mut rng = Rng(9);
+    let s = spec(Dtype::F32, (2, 2), 8);
+    let passos: Vec<_> = (0..4).map(|i| passo(&mut rng, &s, i, 0)).collect();
+    let chave = Cifra([5; 32]);
+    let bom = bloco_cifrado(s, &passos, &chave, 1);
+    let recusa = |mut b: Vec<u8>, caso: &str| {
+        let crc = crc32c::crc32c(&b[..124]);
+        b[124..128].copy_from_slice(&crc.to_le_bytes());
+        // A mudança passa pela conferência do cabeçalho, e é a etiqueta que pega.
+        BlockHeader::decode(&b).expect(caso);
+        for e in [
+            BlockHead::open(b.clone(), Some(&chave)).expect_err(caso),
+            Block::open(b, Some(&chave)).expect_err(caso),
+        ] {
+            assert_eq!(e.code(), "JEPA_E_CORRUPT", "{caso}");
+        }
+    };
+
+    let head = BlockHead::open(bom.bytes().to_vec(), Some(&chave)).unwrap();
+    let ultimo = head.payload_range(3..4).unwrap();
+    let mut sem_o_ultimo = bom.bytes()[..ultimo.start as usize].to_vec();
+    sem_o_ultimo[64..72].copy_from_slice(&(ultimo.start - 128).to_le_bytes());
+    recusa(sem_o_ultimo.clone(), "o arquivo sem o último passo");
+    sem_o_ultimo[20] = 3;
+    recusa(sem_o_ultimo, "três passos no cabeçalho também");
+
+    for (at, caso) in [
+        (8, "trajetória"),
+        (16, "primeiro passo"),
+        (28, "época"),
+        (40, "papel"),
+        (48, "block_id"),
+        (72, "tempo"),
+        (88, "nonce"),
+        (99, "nonce, o byte do número da parte"),
+    ] {
+        let mut b = bom.bytes().to_vec();
+        b[at] ^= 1;
+        recusa(b, caso);
+    }
+}
+
 #[test]
 fn todo_corte_e_toda_sobra_sao_detectados() {
     let (s, passos) = variado(Dtype::Bf16);
@@ -156,7 +202,8 @@ fn jepa_0003_r3_versao_e_codec_desconhecidos_sao_erro_de_formato() {
     let (s, passos) = variado(Dtype::F16);
     let bom = bloco(s, &passos);
     for (at, v, caso) in [
-        (4, 2, "versão"),
+        (4, 1, "a versão que cifrava o corpo inteiro"),
+        (4, 3, "versão que ainda não existe"),
         (6, 64, "tamanho do cabeçalho"),
         (36, 1, "pacote do codec"),
         (40, 9, "papel"),

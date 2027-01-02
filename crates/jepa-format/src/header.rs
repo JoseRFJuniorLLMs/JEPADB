@@ -1,5 +1,5 @@
 //! O cabeçalho do bloco (128 bytes, sempre em claro), a tabela de passos e a
-//! conta de onde fica cada parte do corpo. SPEC-003, "Bloco latente (formato 1)".
+//! conta de onde fica cada parte do corpo. SPEC-003, "Bloco latente (formato 2)".
 
 use crate::bytes::*;
 use crate::levels::{levels_len, ref_mode_len};
@@ -9,7 +9,8 @@ use jepa_types::limits::{MAX_BLOCK_BYTES, MAX_LATENT_DIM, MAX_STEPS_PER_BLOCK};
 use jepa_types::{BlockId, BundleId, Dtype, EpochId, Error, Result, Role, TrajectoryId};
 
 pub const BLOCK_MAGIC: [u8; 4] = *b"JPB1";
-pub const BLOCK_VERSION: u16 = 1;
+/// A 1 cifrava o corpo com uma etiqueta só. Nunca saiu em versão do banco, e não se lê.
+pub const BLOCK_VERSION: u16 = 2;
 pub const BLOCK_HEADER_LEN: usize = 128;
 pub const STEP_ENTRY_LEN: usize = 64;
 /// Bytes da etiqueta do Poly1305, no fim de cada parte cifrada.

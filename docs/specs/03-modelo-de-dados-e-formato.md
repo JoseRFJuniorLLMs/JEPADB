@@ -70,7 +70,7 @@ Com valores próximos de N(0,1), a simulação dá erro relativo de 1,7e-3 em BF
 
 Na entrega por Arrow, `f16` usa `HalfFloat`; `bf16` usa `UInt16` com a extensão `jepadb.bf16`. Nunca `HalfFloat` para BF16.
 
-## Bloco latente (formato 1)
+## Bloco latente (formato 2)
 
 Passos seguidos de uma trajetória, em little-endian. Os campos são lidos e escritos pelos deslocamentos abaixo, nunca por cópia de struct.
 
@@ -79,7 +79,7 @@ Passos seguidos de uma trajetória, em little-endian. Os campos são lidos e esc
 | Desl. | Tipo | Campo | Nota |
 |---|---|---|---|
 | 0 | `[u8;4]` | magic | `JPB1` |
-| 4 | `u16` | format_version | 1 |
+| 4 | `u16` | format_version | 2. A 1 cifrava o corpo com uma etiqueta só; nunca saiu em versão do banco, e dá `JEPA_E_FORMAT` |
 | 6 | `u16` | header_len | 128 |
 | 8 | `u64` | trajectory_id | |
 | 16 | `u32` | first_step | |
@@ -174,13 +174,15 @@ Com `flags` bit 0, o corpo é cifrado **em partes**, com ChaCha20-Poly1305 e a c
 
 Exemplo: em um bloco de 16 passos e 8,4 MB, quem quer o resumo lê e abre 34 kB, e quem quer o passo 5 abre isso e mais 512 KiB. Com uma etiqueta só para o corpo, os dois abriam os 8,4 MB. [Medido](contas/resultado-cifra.txt) no banco inteiro, antes e depois: 26 ms contra 0,23 ms para resumo e ação de 16 passos, e 15 ms contra 3 ms para um passo com os *patches*.
 
-**No arquivo**, a parte começa em múltiplo de 64, vai até 16 bytes antes da parte seguinte, e acaba nesses 16 bytes, que são a etiqueta. O enchimento de zeros fica antes da etiqueta, e cifrado: no corpo não há byte sem conferência. A parte fixa acaba então em `align64(fim do proprio + 16)`, e cada *payload* ocupa `align64(payload_len + 16)`, também o último. `payload_len` continua sem contar o enchimento nem a etiqueta. Em claro nada muda.
+**No arquivo**, cada parte começa em múltiplo de 64 e ocupa `align64(tamanho + 16)`: o conteúdo, zeros de enchimento, e a etiqueta nos últimos 16 bytes. O enchimento é cifrado junto: no corpo não há byte sem conferência. Isso vale também para o último *payload*. `payload_len` não conta o enchimento nem a etiqueta.
 
-**O autenticado junto com cada parte** são 128 bytes: os bytes 0 a 123 do cabeçalho, e o número da parte em `u32`. O cabeçalho tem o `block_id`, a trajetória, o sorteio do *nonce* e o tamanho. Uma parte não abre no lugar de outra, nem do mesmo bloco, nem de outro com a mesma chave.
+**O autenticado junto com cada parte** são 128 bytes: os bytes 0 a 123 do cabeçalho, e o número da parte em `u32` *little-endian*. O cabeçalho tem o `block_id`, a trajetória, o sorteio do *nonce* e o tamanho. Uma parte não abre no lugar de outra, nem do mesmo bloco, nem de outro com a mesma chave.
 
-**O *nonce* de cada parte** é o do cabeçalho, com o número da parte em `u16` e XOR nos dois últimos bytes. É o que o [TLS 1.3](../REFERENCIAS.md#nonce-por-registro) faz com o número do registro. Dentro de um bloco nunca se repete. Entre blocos da mesma chave, a chance de repetir **uma vez**, em uma trajetória cheia (2³² passos em uma época e papel), é perto de 2⁻³⁶ com blocos de 16 passos, e 2⁻³² no pior caso, que são blocos de um passo só.
+**O *nonce* de cada parte** é o do cabeçalho, com o número da parte, em `u16` *little-endian*, em XOR com os dois últimos bytes. São no máximo 257 partes, porque um bloco de mais de 256 passos é recusado ao gravar e ao ler. É o que o [TLS 1.3](../REFERENCIAS.md#nonce-por-registro) faz com o número do registro. Dentro de um bloco nunca se repete. Entre blocos da mesma chave, a chance de repetir **uma vez**, em uma trajetória cheia (2³² passos em uma época e papel), é perto de 2⁻³⁶ com blocos de 16 passos, e 2⁻³² no pior caso, que são blocos de um passo só.
 
-`meta_crc32c` fica zero: a etiqueta já cobre a parte fixa, e a soma em claro revelaria algo dela. O que o cabeçalho diz fica à vista: trajetória, época, tempos, tamanho. Destruir a chave continua apagando tudo.
+**Quem reescreve** um bloco (recodificação) sorteia outro *nonce*. Quem só muda o bloco de arquivo (compactação) copia os bytes como estão.
+
+As posições dos *payloads* só são usadas depois que a parte 0 abriu. `meta_crc32c` fica zero: a etiqueta já cobre a parte fixa, e a soma em claro revelaria algo dela. O que o cabeçalho diz fica à vista: trajetória, época, tempos, tamanho. Destruir a chave continua apagando tudo.
 
 ## Shard (formato 1)
 
@@ -314,7 +316,7 @@ Medido uma vez, em uma máquina virtual de 4 núcleos: 722 MB/s gravando com um 
 - NaN na entrada e trajetória imaginada seguem a regra (cobre JEPA-0003-R7 e JEPA-0003-R8).
 - Todo trecho de todo bloco é igual ao do bloco inteiro, e os bytes lidos do disco são contados (cobre JEPA-0003-R10).
 - Compactar e coletar com um retrato antigo ainda em uso: ele lê os mesmos bytes (cobre JEPA-0003-R11).
-- Cada parte no lugar de cada outra, também entre blocos de mesmo sorteio, e 256 passos iguais sem nenhum trecho cifrado repetido (cobre JEPA-0003-R12).
+- Cada parte no lugar de cada outra, também entre blocos de mesmo sorteio, e o maior bloco com 257 *nonces* diferentes (cobre JEPA-0003-R12).
 
 ## Questões em aberto
 

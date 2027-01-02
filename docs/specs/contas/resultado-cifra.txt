@@ -23,4 +23,6 @@ refazer o índice, por bloco          0,10 (0,12 0,09 0,10)   0,09 (0,18 0,08 0,
 16 passos, com os patches            9,86 (10,2 9,86 9,57)   9,35 (10,2 9,35 8,67)
 o passo seguinte, com os patches     1,69 (2,00 1,63 1,69)   1,75 (2,03 1,75 1,66)
 
+A medida é de antes de o número da versão do bloco passar de 1 para 2, que não muda mais nada.
+
 Espaço: o bloco cifrado de 8,4 MB fica 1.088 bytes maior que em claro, 0,013 %.

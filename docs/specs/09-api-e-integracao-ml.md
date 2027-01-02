@@ -54,6 +54,7 @@ No `DoAction`, o nome da ordem é o tipo da ação, e o corpo é o JSON. No `DoP
 | `open_trajectory` | `source`, `key`, `domain?`, `without_people?`, `origin?`, `imagined_from?`, `media?`, `media_sha256?` | `trajectory`, `writer_token`, `next_step`, `tracks` |
 | `close_trajectory` | `trajectory`, `writer_token` | |
 | `set_health` | `epoch`, `role?`, `trajectory`, `from`, `to`, `health`, `person`, `why` | |
+| `erase_trajectory` | `trajectory`, ou `source` e `key`; `person`, `with_imagined?` | `erased`, `imagined_left`, `clear_bytes_left`. Não há volta: ver [SPEC-008](08-durabilidade-e-recuperacao.md#apagar-uma-trajetória) |
 | `status`, `verify` | | Situação, e conferência completa |
 
 | `DoPut`, `op` | Campos | Colunas do lote | Resposta (`app_metadata`) |

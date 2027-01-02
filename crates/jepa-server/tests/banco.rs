@@ -254,6 +254,204 @@ fn jepa_0009_r6_a_mesma_semente_repete_os_lotes() {
     assert_eq!(of_run.map(|d| d.batches).sum::<u32>(), 4);
 }
 
+/// No meio de um treino, um trecho vai para a quarentena e uma trajetória é
+/// apagada: a partir daí nada deles sai, e os lotes continuam inteiros e seguidos.
+/// Quem retoma o treino em outro processo recebe os mesmos.
+#[test]
+fn jepa_0006_r9_o_treino_em_andamento_larga_o_que_saiu() {
+    for media_only in [false, true] {
+        let (m, db) = machine(40);
+        let (e, ids) = filled(&db);
+        let lsn = db.engine().snapshot().lsn().0;
+        let order = |more: serde_json::Value| {
+            let mut o = json!({"lsn": lsn, "batches": 30, "media_only": media_only});
+            for (k, v) in more.as_object().unwrap() {
+                o[k] = v.clone();
+            }
+            replay_order(e, o)
+        };
+        let mut r = db.replay(&order(json!({}))).unwrap();
+        let mut got: Vec<Vec<WindowRow>> = Vec::new();
+        let more = |db: &Database, r: &mut _, got: &mut Vec<_>, n: usize| {
+            got.extend((0..n).map(|_| db.next_batch(r).unwrap().unwrap()));
+        };
+        // Quatro não é múltiplo de três: há lotes sorteados e ainda não entregues.
+        more(&db, &mut r, &mut got, 4);
+        let first_table = r.table().id();
+        set(&db, e, ids[1], 10..30, "quarantined");
+        more(&db, &mut r, &mut got, 7);
+        erase(&db, json!({"trajectory": ids[2]})).unwrap();
+        more(&db, &mut r, &mut got, 9);
+        assert_ne!(r.table().id(), first_table);
+
+        for (i, b) in got.iter().enumerate() {
+            assert_eq!(b.len(), 6, "lote {i}");
+            for w in b {
+                assert_eq!(w.batch, i as u64);
+                let bad = w.trajectory == ids[1] && w.first_step < 30 && w.first_step + 4 > 10;
+                assert!(i < 4 || !bad, "lote {i}: {w:?}");
+                assert!(i < 11 || w.trajectory != ids[2], "lote {i}: {w:?}");
+            }
+        }
+        let used = |t: u64, all: &[Vec<WindowRow>]| all.iter().flatten().any(|w| w.trajectory == t);
+        assert!(
+            used(ids[1], &got[..4]) && used(ids[2], &got[..11]),
+            "a semente não serve"
+        );
+
+        // Outro processo, do mesmo lsn: os lotes de depois da última mudança.
+        drop(r);
+        db.close().unwrap();
+        let db = open(m.env(), Path::new(DIR)).unwrap();
+        let again = batches(&db, &order(json!({"first_batch": 11, "batches": 9}))).unwrap();
+        assert_eq!(again, got[11..]);
+
+        // O trecho volta a servir, e volta a sair.
+        set(&db, e, ids[1], 10..30, "recovering");
+        set(&db, e, ids[1], 10..30, "healthy");
+        let back = batches(&db, &order(json!({"first_batch": 50}))).unwrap();
+        assert!(used(ids[1], &back) && !used(ids[2], &back));
+
+        // Sem sobrar nada, o treino para e diz por quê.
+        let mut r = db.replay(&order(json!({}))).unwrap();
+        db.next_batch(&mut r).unwrap().unwrap();
+        for t in [0, 1, 3] {
+            erase(&db, json!({"trajectory": ids[t]})).unwrap();
+        }
+        let e = db.next_batch(&mut r).unwrap_err();
+        assert_eq!(e.code(), "JEPA_E_NOT_FOUND");
+        assert!(e.to_string().contains("apagado"), "{e}");
+    }
+}
+
+fn erase(db: &Database, more: serde_json::Value) -> Result<serde_json::Value> {
+    let mut o = more;
+    o["person"] = json!("Ana");
+    db.erase_trajectory(&order(o))
+}
+
+fn set(db: &Database, epoch: u32, trajectory: u64, steps: std::ops::Range<u32>, health: &str) {
+    db.set_health(&order(json!({
+        "epoch": epoch, "trajectory": trajectory, "from": steps.start, "to": steps.end,
+        "health": health, "person": "teste", "why": "teste",
+    })))
+    .unwrap();
+}
+
+/// A ordem de apagar: por nome ou por número, com ou sem o que foi imaginado a
+/// partir dela, repetida, e com alguém ainda gravando.
+#[test]
+fn apagar_uma_trajetoria() {
+    let (m, db) = machine(41);
+    let (e, ids) = filled(&db);
+    let imagined = |db: &Database, key: &str, from: u64| {
+        let o = json!({
+            "source": "camera-1", "key": key, "origin": "imagined", "imagined_from": [from, 3],
+        });
+        let t = db.open_trajectory(&order(o)).unwrap();
+        let [id, token] = ["trajectory", "writer_token"].map(|k| t[k].as_u64().unwrap());
+        append(db, e, (id, token), &inputs(&world(4), 2, Dtype::F16)).unwrap();
+        id
+    };
+    let child = imagined(&db, "sonho", ids[1]);
+    let grandchild = imagined(&db, "sonho do sonho", child);
+    let other = imagined(&db, "outro", ids[3]);
+
+    for (bad, code) in [
+        (json!({}), "JEPA_E_INVALID"),
+        (json!({"source": "camera-1"}), "JEPA_E_INVALID"),
+        (
+            json!({"trajectory": ids[1], "source": "camera-1", "key": "t1"}),
+            "JEPA_E_INVALID",
+        ),
+        (json!({"trajectory": 999}), "JEPA_E_NOT_FOUND"),
+        (
+            json!({"source": "camera-1", "key": "t0"}),
+            "JEPA_E_NOT_FOUND",
+        ),
+    ] {
+        assert_eq!(erase(&db, bad.clone()).unwrap_err().code(), code, "{bad}");
+    }
+    let nobody = order(json!({"trajectory": ids[1], "person": " "}));
+    assert_eq!(
+        db.erase_trajectory(&nobody).unwrap_err().code(),
+        "JEPA_E_INVALID"
+    );
+    assert!(read(&db, e, ids[1]).is_ok(), "nenhuma ordem errada apagou");
+
+    // Ainda há quem grave, com a trilha aberta.
+    let late = trajectory(&db, 1).unwrap();
+    assert_eq!(late.0, ids[1]);
+    let o = append_order(&db, e, late, json!({}));
+    let shape = db.shape(e, jepa_testkit::ACTION_DIM, 0).unwrap();
+    let track = db.open_track(&o, &shape, STEPS).unwrap();
+
+    // `camera-1` tem pessoas: cifrada, não sobra byte que se leia.
+    let v = erase(&db, json!({"source": "camera-1", "key": "t1"})).unwrap();
+    assert_eq!(v["trajectory"], ids[1]);
+    assert_eq!(v["erased"], json!([ids[1]]));
+    assert_eq!(v["imagined_left"], json!([child, grandchild]));
+    assert_eq!(v["clear_bytes_left"], 0);
+    let steps = inputs(&world(4), 1, Dtype::F16);
+    let more = vec![(STEPS, steps[0].1.clone())];
+    assert_eq!(
+        db.submit(&track, more).unwrap_err().code(),
+        "JEPA_E_SHREDDED"
+    );
+    assert_eq!(read(&db, e, ids[1]).unwrap_err().code(), "JEPA_E_SHREDDED");
+
+    drop(track);
+
+    // Repetir termina o serviço. Agora só pelo número: o nome sumiu com ela.
+    let v = erase(&db, json!({"trajectory": ids[1], "with_imagined": true})).unwrap();
+    assert_eq!(v["erased"], json!([child, grandchild, ids[1]]));
+    assert_eq!(v["imagined_left"], json!([]));
+    let gone = erase(&db, json!({"source": "camera-1", "key": "t1"}));
+    assert_eq!(gone.unwrap_err().code(), "JEPA_E_NOT_FOUND");
+    assert!(db
+        .engine()
+        .snapshot()
+        .trajectory_or(jepa_types::TrajectoryId(other))
+        .is_ok());
+
+    // `camera-0` é declarada sem pessoas: em claro, num arquivo que outra usa.
+    let v = erase(&db, json!({"trajectory": ids[0]})).unwrap();
+    assert!(v["clear_bytes_left"].as_u64().unwrap() > 0, "{v}");
+
+    // A mesma chave agora é outra trajetória, vazia.
+    let new = trajectory(&db, 1).unwrap().0;
+    assert!(!ids.contains(&new));
+    assert_eq!(db.status()["trajectories"], 4);
+
+    db.close().unwrap();
+    let db = open(m.env(), Path::new(DIR)).unwrap();
+    for t in [ids[0], ids[1], child, grandchild] {
+        assert_eq!(read(&db, e, t).unwrap_err().code(), "JEPA_E_SHREDDED");
+    }
+    assert!(read(&db, e, ids[2]).is_ok() && read(&db, e, ids[3]).is_ok());
+    assert!(db.verify().unwrap().is_ok());
+
+    // Com todas as que usavam os arquivos apagadas, os arquivos somem, e o que
+    // estava em claro também.
+    erase(&db, json!({"trajectory": ids[2]})).unwrap();
+    m.clock.advance_us(3_600_000_000);
+    let v = erase(&db, json!({"trajectory": ids[3], "with_imagined": true})).unwrap();
+    assert_eq!(v["erased"], json!([other, ids[3]]));
+    assert_eq!(v["clear_bytes_left"], 0);
+    let v = erase(&db, json!({"trajectory": ids[2]})).unwrap();
+    assert_eq!(v["clear_bytes_left"], json!(null), "não há mais como saber");
+    assert_eq!(db.status()["block_bytes"], 0);
+    let shards = Path::new(DIR).join("shards");
+    let mut shards = m.env().fs.read_dir(&shards).unwrap();
+    shards.retain(|f| f.len > 0);
+    assert!(shards.is_empty(), "{shards:?}");
+}
+
+fn read(db: &Database, epoch: u32, trajectory: u64) -> Result<Vec<jepa_types::StepData>> {
+    let r = db.read(&read_order(epoch, trajectory, json!({})))?;
+    db.read_part(&r, r.steps.clone())
+}
+
 #[test]
 fn jepa_0009_r7_modo_de_so_midia_nao_entrega_latente() {
     let (_m, db) = machine(5);

@@ -291,6 +291,24 @@ pub struct CloseTrajectory {
     pub writer_token: u64,
 }
 
+/// Apaga uma trajetória para sempre. Ela se diz pelo número, ou pela fonte e pela
+/// chave. Não há volta.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EraseTrajectory {
+    #[serde(default)]
+    pub trajectory: Option<u64>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Quem mandou. Fica no log, com a hora.
+    pub person: String,
+    /// Apaga também o que foi imaginado a partir dela.
+    #[serde(default)]
+    pub with_imagined: bool,
+}
+
 /// Muda a saúde de um trecho à mão. Fica registrado quem foi e por quê.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

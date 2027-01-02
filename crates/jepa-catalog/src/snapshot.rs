@@ -1158,6 +1158,11 @@ impl Snapshot {
     pub fn trajectory(&self, id: TrajectoryId) -> Option<&Trajectory> {
         self.trajectories.get(&id).map(|t| &**t)
     }
+    /// A trajetória que a fonte chama de `key`. O nome de uma apagada sumiu com ela.
+    pub fn trajectory_named(&self, source: SourceId, key: &str) -> Option<&Trajectory> {
+        let id = self.trajectory_by_key.get(&(source, key.to_owned()))?;
+        self.trajectories.get(id).map(|t| &**t)
+    }
     pub fn trajectories(&self) -> impl Iterator<Item = &Trajectory> {
         self.trajectories.values().map(|t| &**t)
     }

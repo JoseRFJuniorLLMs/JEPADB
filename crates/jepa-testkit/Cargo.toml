@@ -20,6 +20,7 @@ jepa-format.workspace = true
 jepa-index-vector.workspace = true
 jepa-ingest.workspace = true
 jepa-replay.workspace = true
+jepa-storage.workspace = true
 jepa-wal.workspace = true
 
 [lints]

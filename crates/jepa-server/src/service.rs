@@ -180,6 +180,10 @@ impl JepaFlight {
                 let o = order(body)?;
                 self.run(move |db| db.close_trajectory(o)).await
             }
+            "erase_trajectory" => {
+                let o = order(body)?;
+                self.run(move |db| db.erase_trajectory(&o)).await
+            }
             "set_health" => {
                 let o = order(body)?;
                 self.run(move |db| db.set_health(&o)).await
@@ -416,7 +420,7 @@ impl JepaFlight {
 }
 
 /// As ordens do `DoAction`, e o que cada uma faz.
-const ACTIONS: [(&str, &str); 8] = [
+const ACTIONS: [(&str, &str); 9] = [
     (
         "register_epoch",
         "Registra a época pelo hash dos pesos, ou acha a que já existe",
@@ -436,6 +440,10 @@ const ACTIONS: [(&str, &str); 8] = [
     (
         "close_trajectory",
         "Fecha a trajetória: não entram mais passos",
+    ),
+    (
+        "erase_trajectory",
+        "Apaga uma trajetória para sempre, com a chave dela",
     ),
     ("set_health", "Muda a saúde de um trecho à mão"),
     (

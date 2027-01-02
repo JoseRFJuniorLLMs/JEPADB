@@ -993,6 +993,7 @@ dependencies = [
  "jepa-format",
  "jepa-ingest",
  "jepa-replay",
+ "jepa-storage",
  "jepa-testkit",
  "jepa-types",
  "jepa-wal",
@@ -1026,6 +1027,7 @@ dependencies = [
  "jepa-index-vector",
  "jepa-ingest",
  "jepa-replay",
+ "jepa-storage",
  "jepa-types",
  "jepa-wal",
 ]

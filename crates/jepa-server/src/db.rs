@@ -2,6 +2,7 @@
 
 use crate::api::{self, Append, Hash, OpenTrajectory, RegisterBundle, RegisterEpoch, Replay};
 use crate::arrow::Shape;
+use crate::erase::Collector;
 use crate::windows::{Content, WindowRow, WindowSchema};
 use jepa_catalog::{
     Actor, Annotation, EpochCheck, EpochState, Event, Health, Metrics, Reason, Reasons, Signal,
@@ -42,7 +43,9 @@ pub struct DbOptions {
     pub watchdog: WatchdogConfig,
     /// Descanso do vigia entre duas rondas.
     pub watchdog_pause: Duration,
-    /// Entrada e vigia em linhas próprias. Sem isto, quem chama confirma a própria
+    /// De quanto em quanto tempo apagar os arquivos que ninguém cita mais.
+    pub collect_pause: Duration,
+    /// Entrada, vigia e coleta em linhas próprias. Sem isto, quem chama confirma a própria
     /// gravação e faz as rondas: serve para os testes, que precisam da mesma ordem
     /// de operações toda vez.
     pub background: bool,
@@ -59,6 +62,7 @@ impl Default for DbOptions {
             tables_kept: 4,
             watchdog: WatchdogConfig::default(),
             watchdog_pause: Duration::from_millis(500),
+            collect_pause: Duration::from_secs(60),
             background: true,
         }
     }
@@ -77,10 +81,11 @@ struct TableKey {
 #[derive(Debug)]
 pub struct Database {
     engine: Arc<Engine>,
-    ingest: Arc<Ingest>,
+    pub(crate) ingest: Arc<Ingest>,
     ingest_worker: Option<IngestWorker>,
+    pub(crate) collector: Collector,
     /// Quem grava cada trajetória agora.
-    writers: Mutex<BTreeMap<TrajectoryId, Writer>>,
+    pub(crate) writers: Mutex<BTreeMap<TrajectoryId, Writer>>,
     env: Env,
     watchdog: Arc<Watchdog>,
     worker: Option<WatchdogWorker>,
@@ -102,15 +107,18 @@ impl Database {
         let ingest = Ingest::new(engine.clone(), env.clone(), options.ingest.clone())?;
         let watchdog = Arc::new(Watchdog::new(options.watchdog.clone(), env.clock.clone()));
         let (mut worker, mut ingest_worker) = (None, None);
+        let started = |what: &str, e| Error::io(format!("ligar {what}"), &e);
         if options.background {
-            let started = |what: &str, e| Error::io(format!("ligar {what}"), &e);
             let w = WatchdogWorker::start(watchdog.clone(), engine.clone(), options.watchdog_pause)
                 .map_err(|e| started("o vigia", e))?;
             worker = Some(w);
             let i = IngestWorker::start(ingest.clone()).map_err(|e| started("a entrada", e))?;
             ingest_worker = Some(i);
         }
+        let pause = options.background.then_some(options.collect_pause);
+        let collector = Collector::start(&engine, pause).map_err(|e| started("a coleta", e))?;
         let db = Self {
+            collector,
             engine,
             ingest,
             ingest_worker,
@@ -148,8 +156,10 @@ impl Database {
             engine,
             ingest,
             writers,
+            collector,
             ..
         } = self;
+        collector.join();
         drop((writers, ingest));
         match Arc::try_unwrap(engine) {
             Ok(e) => e.close(),
@@ -646,7 +656,9 @@ impl Database {
             ));
         }
         let signals = o.signals.as_ref().map(SignalKey::from);
-        let table = self.table(space, o.lsn.map(Lsn), policy, signals)?;
+        let base = self.table(space, o.lsn.map(Lsn), policy, signals)?;
+        let gone = base.revoked(&self.engine().snapshot());
+        let table = without(&base, &gone)?;
         let run = match o.run()? {
             Some(r) => r,
             None => self
@@ -684,6 +696,8 @@ impl Database {
         Ok(Replaying {
             schema,
             space,
+            base,
+            gone,
             table,
             run,
             seed: Seed::from(o.seed),
@@ -704,7 +718,16 @@ impl Database {
     /// Sorteia os próximos lotes e os anota no log **antes** de entregar: se um
     /// trecho for para a quarentena, dá para saber quem treinou com ele. Um cliente
     /// que some no meio deixa anotado um lote que não recebeu, e nunca o contrário.
+    ///
+    /// Antes, tira da tabela o que foi apagado ou foi para a quarentena desde que o
+    /// treino começou (JEPA-0006-R9). Quem retoma o treino com o mesmo `lsn` chega à
+    /// mesma tabela, e aos mesmos lotes, enquanto a saúde não mudar outra vez.
     fn draw(&self, r: &mut Replaying) -> Result<()> {
+        let gone = r.base.revoked(&self.engine().snapshot());
+        if gone != r.gone {
+            r.table = without(&r.base, &gone)?;
+            r.gone = gone;
+        }
         let n = (self.options.deliveries_per_record.max(1) as u64).min(r.left);
         let mut batches = Vec::with_capacity(n as usize);
         for _ in 0..n {
@@ -734,20 +757,32 @@ impl Database {
 
     /// O próximo lote, já lido. `None`: acabou.
     pub fn next_batch(&self, r: &mut Replaying) -> Result<Option<Vec<WindowRow>>> {
-        if r.drawn.is_empty() {
-            if r.left == 0 {
-                return Ok(None);
+        let (batch, contents) = loop {
+            if r.drawn.is_empty() {
+                if r.left == 0 {
+                    return Ok(None);
+                }
+                self.draw(r)?;
             }
-            self.draw(r)?;
-        }
-        let Some(batch) = r.drawn.pop_front() else {
-            return Ok(None);
+            let Some(batch) = r.drawn.pop_front() else {
+                return Ok(None);
+            };
+            // Os blocos se acham pelo retrato de agora: a compactação pode ter mudado
+            // o lugar deles, e nunca o conteúdo.
+            let s = self.engine().snapshot();
+            if r.table.is_current(&s, &batch) {
+                let windows: Vec<WindowRef> = batch.draws.iter().map(|d| d.window).collect();
+                match self.contents(&s, r, &windows) {
+                    Ok(contents) => break (batch, contents),
+                    // Apagada durante a leitura: sorteia de novo.
+                    Err(_) if !r.table.is_current(&self.engine().snapshot(), &batch) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            r.left += 1 + r.drawn.len() as u64;
+            r.next = batch.index;
+            r.drawn.clear();
         };
-        // Os blocos se acham pelo retrato de agora: a compactação pode ter mudado o
-        // lugar deles, e nunca o conteúdo.
-        let s = self.engine().snapshot();
-        let windows: Vec<WindowRef> = batch.draws.iter().map(|d| d.window).collect();
-        let contents = self.contents(&s, r, &windows)?;
         let rows = batch.draws.iter().zip(contents);
         Ok(Some(
             rows.map(|(d, content)| WindowRow {
@@ -845,7 +880,12 @@ impl Database {
                 "error": error.map(|e| e.to_string()),
             })
         });
+        let collected = self.collector.status();
         json!({
+            "collect": {
+                "freed_bytes": collected.freed_bytes,
+                "error": collected.error.map(|e| e.to_string()),
+            },
             "api": api::API_VERSION,
             "version": env!("CARGO_PKG_VERSION"),
             "database": hex(&self.engine().id()),
@@ -907,6 +947,10 @@ impl Reading {
 pub struct Replaying {
     pub schema: WindowSchema,
     space: SpaceKey,
+    /// A tabela do `lsn` pedido, e os passos dela que já não servem.
+    base: Arc<ReplayTable>,
+    gone: Vec<(TrajectoryId, Range<u32>)>,
+    /// A de agora: `base` sem eles.
     table: Arc<ReplayTable>,
     run: [u8; 16],
     seed: Seed,
@@ -924,6 +968,16 @@ impl Replaying {
     pub fn table(&self) -> &ReplayTable {
         &self.table
     }
+}
+
+fn without(
+    base: &Arc<ReplayTable>,
+    gone: &[(TrajectoryId, Range<u32>)],
+) -> Result<Arc<ReplayTable>> {
+    if gone.is_empty() {
+        return Ok(base.clone());
+    }
+    base.without(gone).map(Arc::new)
 }
 
 /// O log até um registro, e mais nada.
@@ -982,7 +1036,7 @@ fn small(what: &str, n: usize) -> Result<u16> {
     u16::try_from(n).map_err(|_| Error::too_large(what, n as u64, u16::MAX as u64))
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

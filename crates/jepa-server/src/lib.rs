@@ -6,5 +6,6 @@ pub mod auth;
 pub mod cli;
 pub mod db;
 pub mod dry;
+mod erase;
 pub mod service;
 pub mod windows;

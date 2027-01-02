@@ -133,7 +133,7 @@ O `search` recebe um vetor de resumo e devolve **uma linha por achado**, do mais
 | `trajectory`, `first_step` | `UInt64`, `UInt32`. O estado achado |
 | `distance` | `Float64`. `1 - cosseno`, ou L2 ao quadrado, conforme `jepadb.metric` |
 | `steps` | `UInt32`. Quantos passos da linha valem, a começar do achado |
-| `stop` | Texto. Por que acabou: `horizon` (veio inteiro), `end` (não há mais passo bom), `gap` (buraco de captura), `unreadable` (o bloco não se leu, e `steps` é 0) |
+| `stop` | Texto. Por que acabou: `horizon` (veio inteiro), `end` (não há mais passo bom), `gap` (buraco de captura), `unreadable` (o bloco não se leu, ou a trajetória foi apagada no meio da resposta, e `steps` é 0) |
 | As de tensor do `replay` | Janela de `horizon + 1` passos: o achado e os seguintes. Depois de `steps` é enchimento, com `absent` todo verdadeiro |
 | `surprise`, `uncertainty`, `gain`, `cost` | Lista fixa de `horizon + 1` `Float32`, só com `signals`. NaN: ninguém mediu. O custo de um crítico se anota com `horizon` 0 |
 
@@ -228,6 +228,12 @@ O simples funciona sozinho, e o perigoso não abre sem querer.
 | `server.max_calls` | 64 | Chamadas ao mesmo tempo; acima disso, `JEPA_E_BUSY` |
 | `server.busy_wait_ms` | 1.000 | Com a fila cheia, quanto segurar quem grava antes de responder `JEPA_E_BUSY` |
 | `server.stream_buffer` | 2 lotes | Quanto o servidor prepara antes de o cliente ler |
+| `server.read_threads` | núcleos da máquina, até 16 | Linhas de execução que leem um lote de treino |
+| `server.deliveries_per_record` | 64 | Lotes de treino sorteados e anotados no log de uma vez |
+| `server.tables_kept` | 4 | Tabelas de sorteio guardadas entre um pedido e outro |
+| `server.watchdog_pause_ms` | 500 | Descanso do vigia entre duas rondas |
+| `server.compact_pause_s` | 60 | De quanto em quanto tempo devolver ao disco o que foi apagado |
+| `server.compact_min_dead` | 0,5 | Parte morta a partir da qual um arquivo é copiado para poder sair |
 
 Os da busca estão na [SPEC-012](12-indices.md).
 

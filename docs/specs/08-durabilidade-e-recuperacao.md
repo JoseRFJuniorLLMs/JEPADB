@@ -206,6 +206,7 @@ O servidor compacta sozinho: a cada 60 s, copia o que há de vivo nos arquivos c
 - Duas aberturas ao mesmo tempo (cobre JEPA-0008-R11).
 - `crates/jepa-testkit/tests/exclusao.rs`: a trajetória sai por todo lado antes de apagar, e por nenhum depois: leitura, busca, replay, compactação, bytes no disco, banco reaberto com e sem *checkpoint*, e uma cópia antiga com as chaves de hoje. Com queda, erro e disco cheio em cada operação, ela está inteira ou não está (cobre JEPA-0008-R8 e JEPA-0008-R12).
 - A ordem pelo servidor e pela linha de comando, com alguém ainda gravando (cobre JEPA-0008-R13).
+- Leitura e busca que já tinham começado param na trajetória apagada, em claro ou cifrada, e os vetores dela saem da memória na hora (cobre JEPA-0008-R12).
 
 ## Fora do MVP
 

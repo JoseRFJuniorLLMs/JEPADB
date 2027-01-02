@@ -9,13 +9,24 @@ import pusht as p
 import pusht_falso as f
 
 
-def main():
+def test_jepa_0010_r5_conjunto_so_entra_com_licenca_e_versao():
+    with tempfile.TemporaryDirectory() as tmp:
+        for licenca, versao in (("", "abc"), ("mit", " ")):
+            try:
+                p.preparar(tmp, Path(tmp) / "q.npz", licenca, versao)
+            except SystemExit as e:
+                assert "licença" in str(e)
+            else:
+                raise AssertionError("aceitou sem licença ou sem versão")
+
+
+def test_programa_com_conjunto_de_mentira():
     # o bloco se mexeu? Contra a verdade, que o gerador sabe e o programa não vê.
     desenhar, verdade = f.desenhar, []
     f.desenhar = lambda ag, centro, ang, alvo: (verdade.append((*centro, ang)), desenhar(ag, centro, ang, alvo))[1]
     with tempfile.TemporaryDirectory() as tmp:
         f.gerar(tmp, 12)
-        p.preparar(tmp, Path(tmp) / "q.npz")
+        p.preparar(tmp, Path(tmp) / "q.npz", "nossa", "falso")
         q = {k: v for k, v in np.load(Path(tmp) / "q.npz").items()}
     f.desenhar, v, ep = desenhar, np.array(verdade), q["ep"]
     junto = ep[1:] == ep[:-1]
@@ -34,8 +45,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         n = len(ep)
         np.savez(Path(tmp) / "p.npz", z=np.zeros((n, 36, 32), np.float32), a=q["acao"], ep=ep, parte=parte,
-                 teste=parte == 0, mexeu=np.r_[disse, False], estado=q["estado"])
+                 teste=parte == 0, mexeu=np.r_[disse, False], estado=q["estado"], licenca=q["licenca"], versao=q["versao"])
         d, pil = p.DadosPushT(Path(tmp) / "p.npz"), p.DadosPushT(Path(tmp) / "p.npz", True)
+    assert d.fonte == {"licenca": "nossa", "versao": "falso"}
     assert len(d.treino) + len(d.teste) == n - 12
     assert (ep[d.treino] == ep[d.treino + 1]).all() and (ep[d.teste] == ep[d.teste + 1]).all()
     assert not set(ep[d.treino]) & set(ep[d.teste]) and (ep[d.fim] == ep).all()
@@ -52,4 +64,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    test_jepa_0010_r5_conjunto_so_entra_com_licenca_e_versao()
+    test_programa_com_conjunto_de_mentira()

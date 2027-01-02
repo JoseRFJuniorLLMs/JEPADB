@@ -7,7 +7,7 @@
 mod comum;
 
 use comum::*;
-use jepa_format::{Block, BlockIndex, BLOCK_HEADER_LEN};
+use jepa_format::{Block, BlockIndex};
 use jepa_types::Dtype;
 
 /// O máximo de memória virtual que o processo já teve. Uma alocação grande conta
@@ -16,24 +16,6 @@ fn pico_virtual() -> u64 {
     let s = std::fs::read_to_string("/proc/self/status").unwrap();
     let l = s.lines().find(|l| l.starts_with("VmPeak:")).unwrap();
     l.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() * 1024
-}
-
-fn conserta_somas(b: &mut [u8], cabeca: usize, tabela: usize) {
-    // Payload de cada passo, parte fixa e cabeçalho, nesta ordem.
-    for t in 0..tabela {
-        let e = BLOCK_HEADER_LEN + t * 64;
-        let at = u64::from_le_bytes(b[e + 16..e + 24].try_into().unwrap()) as usize;
-        let len = u32::from_le_bytes(b[e + 24..e + 28].try_into().unwrap()) as usize;
-        let de = BLOCK_HEADER_LEN.saturating_add(at);
-        if let Some(p) = b.get(de..de.saturating_add(len)) {
-            let crc = crc32c::crc32c(p);
-            b[e + 60..e + 64].copy_from_slice(&crc.to_le_bytes());
-        }
-    }
-    let crc = crc32c::crc32c(&b[BLOCK_HEADER_LEN..cabeca]);
-    b[104..108].copy_from_slice(&crc.to_le_bytes());
-    let crc = crc32c::crc32c(&b[..124]);
-    b[124..128].copy_from_slice(&crc.to_le_bytes());
 }
 
 /// JEPA-0003-R2 e R3.

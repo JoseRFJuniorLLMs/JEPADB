@@ -4,12 +4,13 @@ mod comum;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, Float64Type, UInt32Type, UInt64Type};
-use arrow_array::RecordBatch;
+use arrow_array::{Array, RecordBatch};
 use comum::*;
+use jepa_catalog::{Event, TrackKey};
 use jepa_server::db::Database;
 use jepa_server::search::{FoundRow, Search};
 use jepa_testkit::{Machine, ACTION_DIM};
-use jepa_types::{Dtype, Env, Result, StepData};
+use jepa_types::{Dtype, Env, EpochId, Result, Role, StepData, TrajectoryId};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -36,6 +37,14 @@ fn run(db: &Database, o: &Search) -> Result<(Vec<FoundRow>, RecordBatch)> {
     let batch = f.schema.batch(&rows)?;
     assert_eq!(f.result.hits.len(), rows.len());
     assert_eq!(batch.schema_ref(), f.schema.schema());
+    // É por esta conta que o servidor corta as mensagens.
+    let bytes: usize = batch
+        .columns()
+        .iter()
+        .map(|c| c.to_data().get_slice_memory_size().unwrap())
+        .sum();
+    let most = f.schema.row_bytes() * rows.len();
+    assert!(rows.is_empty() || bytes <= most, "{bytes} > {most}");
     Ok((rows, batch))
 }
 
@@ -216,7 +225,13 @@ fn jepa_0009_r14_filtros_e_o_que_se_recusa() {
         code(&q, json!({"sources": ["ninguém"]})),
         "JEPA_E_NOT_FOUND"
     );
-    for big in [json!({"k": 4_000_000_000u32}), json!({"horizon": u32::MAX})] {
+    // O teto é de 65.536 passos, contados pelo pedido e não pelo que se acha.
+    run(&db, &order_of(e, &q, json!({"k": 1000, "horizon": 64}))).unwrap();
+    for big in [
+        json!({"k": 1000, "horizon": 65}),
+        json!({"k": u32::MAX}),
+        json!({"horizon": u32::MAX}),
+    ] {
         assert_eq!(code(&q, big), "JEPA_E_TOO_LARGE");
     }
 }
@@ -316,6 +331,7 @@ fn jepa_0012_r10_bloco_estragado_nao_para_a_busca_nem_some_calado() {
             damage(&db, dir.path(), e, ids[0], 8);
             let f = db.search(&o).unwrap();
             assert!(!f.result.complete);
+            assert_eq!(f.schema.schema().metadata()["jepadb.complete"], "false");
             let (rows, _) = run(&db, &o).unwrap();
             assert!(!places(&rows).contains(&(ids[0], 8)));
             assert!(places(&rows).contains(&(ids[0], 30)) && rows.len() > 40);
@@ -334,5 +350,114 @@ fn jepa_0012_r10_bloco_estragado_nao_para_a_busca_nem_some_calado() {
             let bad = rows.iter().filter(|r| r.stop == "unreadable").count();
             assert!((1..8).contains(&bad), "{bad}");
         }
+    }
+}
+
+/// Com dois *encoders*, cada papel tem os seus pesos e os seus vetores.
+#[test]
+fn jepa_0009_r14_cada_papel_tem_os_seus_pesos() {
+    let m = Machine::new(3);
+    let db = open(m.env(), Path::new(DIR)).unwrap();
+    let e = db.register_epoch(order(json!({
+        "name": "dois papéis",
+        "context_encoder": {"weights_sha256": "a".repeat(64), "license": "MIT"},
+        "target_encoder": {"weights_sha256": "b".repeat(64), "license": "MIT"},
+        "preprocess_sha256": "0".repeat(64),
+        "dim": DIM, "grid": [2, 2], "dtype": "f32",
+    })));
+    let e = e.unwrap()["epoch"].as_u64().unwrap() as u32;
+    db.approve_epoch(&order(
+        json!({"epoch": e, "person": "teste", "why": "época de teste"}),
+    ))
+    .unwrap();
+    let t = trajectory(&db, 0).unwrap();
+    // O contexto viu um mundo, e o alvo, outro: os vetores não se confundem.
+    for (role, weights, seen) in [("context", "a", 0), ("target", "b", 1)] {
+        let more = json!({"role": role, "weights_sha256": weights.repeat(64)});
+        let steps = inputs(&world(2), seen, Dtype::F32);
+        append_with(&db, &append_order(&db, e, t, more), &steps).unwrap();
+        db.set_health(&order(json!({
+            "epoch": e, "role": role, "trajectory": t.0, "from": 0, "to": STEPS,
+            "health": "healthy", "person": "teste", "why": "dado de teste",
+        })))
+        .unwrap();
+    }
+    for (role, weights, other) in [("context", "a", "b"), ("target", "b", "a")] {
+        let r = db.read(&read_order(e, t.0, json!({"role": role}))).unwrap();
+        let steps = db.read_part(&r, r.steps.clone()).unwrap();
+        let ask = |w: &str| {
+            let more = json!({
+            "role": role, "weights_sha256": w.repeat(64), "k": 1, "patches": true,
+            });
+            order_of(e, &floats(&steps[20]), more)
+        };
+        let (rows, _) = run(&db, &ask(weights)).unwrap();
+        assert_eq!(places(&rows), [(t.0, 20)], "{role}");
+        assert_eq!(rows[0].steps, steps[20..26], "{role}");
+        let e = run(&db, &ask(other)).unwrap_err();
+        assert!(matches!(e, jepa_types::Error::SpaceMismatch(_)), "{e}");
+    }
+
+    // Outra época cobre os mesmos passos, o contexto se aposenta, e os vetores dele
+    // não ficam na memória.
+    let new = epoch(&db, "c", "f32").unwrap();
+    append(&db, new, t, &inputs(&world(1), 0, Dtype::F32)).unwrap();
+    let track = TrackKey {
+        epoch: EpochId(e),
+        role: Role::Context,
+        trajectory: TrajectoryId(t.0),
+    };
+    let covered_by = (EpochId(new), Role::Shared);
+    db.engine()
+        .update(|d| d.push(Event::TrackRetired { track, covered_by }))
+        .unwrap();
+    let vectors = || db.status()["search"]["vectors"].clone();
+    assert_eq!(vectors(), 40);
+    db.refresh_index().unwrap();
+    // Saem os 20 do contexto, e entram os 20 da época nova.
+    assert_eq!(vectors(), 40);
+    let bytes = db.status()["search"]["vector_bytes"].as_u64().unwrap();
+    assert_eq!(bytes, 40 * 4 * DIM as u64);
+}
+
+/// Apagar vale também para o que já tinha começado, e solta a memória do índice.
+#[test]
+fn jepa_0008_r12_apagar_para_a_leitura_e_a_busca_em_andamento() {
+    let m = Machine::new(3);
+    let db = open(m.env(), Path::new(DIR)).unwrap();
+    let (e, ids) = filled(&db);
+    // A 0 está em claro, e a 1, cifrada.
+    for (gone, left) in [(ids[0], 80), (ids[1], 60)] {
+        let q = floats(&all_steps(&db, e, gone)[8]);
+        let o = order_of(e, &q, json!({"k": 200, "min_gap": 0, "horizon": 2}));
+        let mut found = db.search(&o).unwrap();
+        let reading = db.read(&read_order(e, gone, json!({}))).unwrap();
+        let before = db.status()["search"]["vector_bytes"].as_u64().unwrap();
+        let erase = json!({"trajectory": gone, "person": "teste"});
+        db.erase_trajectory(&order(erase)).unwrap();
+
+        // Sem nenhuma busca no meio, os vetores já saíram.
+        let st = db.status();
+        let after = st["search"]["vector_bytes"].as_u64().unwrap();
+        assert!(after < before, "{before} {after}");
+        assert_eq!(st["search"]["vectors"], left, "{st}");
+
+        let r = db.read_part(&reading, reading.steps.clone());
+        assert!(matches!(r, Err(jepa_types::Error::Shredded(_))), "{r:?}");
+        let mut seen = 0;
+        while let Some(rows) = db.next_found(&mut found, 7).unwrap() {
+            for r in rows {
+                let ours = r.hit.at.trajectory.0 == gone;
+                seen += usize::from(ours);
+                assert_eq!(r.steps.is_empty(), ours, "{:?}", r.hit);
+                assert_eq!(r.stop == "unreadable", ours, "{:?}", r.hit);
+            }
+        }
+        assert!(seen > 10, "{seen}");
+        assert!(run(&db, &o)
+            .unwrap()
+            .0
+            .iter()
+            .all(|r| r.hit.at.trajectory.0 != gone));
     }
 }

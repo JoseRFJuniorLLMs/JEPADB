@@ -108,7 +108,7 @@ O MVP são as fases 0 a 3.
 - **JEPA-0010-R3** Meta DEVE ser escrita como meta, e medida como medida.
 - **JEPA-0010-R4** Comparação com outro sistema DEVE usar os mesmos dados, precisão e máquina, e a configuração recomendada pelo outro sistema.
 - **JEPA-0010-R5** Conjunto de dados e modelo DEVEM ter licença conferida na fonte e anotada antes do uso.
-- **JEPA-0010-R6** Cada requisito DEVE ter ao menos um teste que o cite pelo ID.
+- **JEPA-0010-R6** Cada requisito DEVE ter ao menos um teste que o cite pelo ID. O que não tem DEVE estar em `scripts/regras.py` com o motivo: é conferido ali mesmo, é regra de trabalho, ou espera uma fase que não começou. O CI recusa o que não estiver em lugar nenhum.
 
 ## Metas a medir
 
@@ -163,9 +163,9 @@ V1 depende de *encoder* e vídeo com licença conferida ([JEPA-0010-R5](#requisi
 
 ## Critérios de aceitação
 
-- O CI confere que todo ID de requisito aparece em algum teste (cobre JEPA-0010-R6).
-- O gerador de relatório falha sem os campos obrigatórios (cobre JEPA-0010-R2, JEPA-0010-R3 e JEPA-0010-R4).
-- A decisão da fase 0 e as licenças estão escritas antes do código da fase 4 (cobre JEPA-0010-R1 e JEPA-0010-R5).
+- O CI confere que todo ID de requisito aparece em algum teste, ou tem escrito por que não (cobre JEPA-0010-R6).
+- O relatório do experimento falha sem máquina, versão, dados, semente e comando (cobre JEPA-0010-R2). Meta como meta e comparação justa com outro sistema, quem revisa o texto confere (JEPA-0010-R3 e JEPA-0010-R4).
+- A decisão da fase 0 está escrita antes do código da fase 4 (cobre JEPA-0010-R1). Conjunto de dados não entra no experimento sem a licença e a versão anotadas (cobre JEPA-0010-R5).
 
 ## Questões em aberto
 

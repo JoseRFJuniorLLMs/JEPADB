@@ -129,8 +129,32 @@ fn jepa_0001_r1_a_resposta_so_vem_depois_do_disco() {
     assert_eq!((s.queued_bytes, s.committed_steps, s.commits), (0, 20, 2));
 }
 
+/// O que a entrada grava é o que recebeu, sem nenhuma perda.
 #[test]
-fn muitas_cameras_em_um_registro_so() {
+fn jepa_0004_r9_a_entrada_grava_sem_perda() {
+    let b = Bank::new(IngestConfig::default());
+    let (c, t) = b.track("a");
+    let sent = steps(0..40);
+    drop(t.submit(0, &sent).unwrap());
+    b.ingest.flush();
+    let snap = b.store.snapshot();
+    let mut at = 0;
+    for e in snap.blocks_in(c.track(b.epoch), 0..40) {
+        let block = b.store.open(&e.block);
+        for (i, e) in block.entries().iter().enumerate() {
+            // Todo vetor inteiro, em todo passo: nada previsto, nada omitido.
+            assert_eq!(e.keyframe_step, e.step_index);
+            assert_eq!((e.n_residual, e.n_elided, e.err_rel_max), (0, 0, 0.0));
+            let got = block.step_data(i, Want::ALL).unwrap();
+            assert_eq!(got.patches, sent[at].patches);
+            at += 1;
+        }
+    }
+    assert_eq!(at, 40);
+}
+
+#[test]
+fn jepa_0011_r4_muitas_cameras_em_um_registro_so() {
     let b = Bank::new(IngestConfig::default());
     let all: Vec<_> = (0..30).map(|i| b.track(&format!("c{i}"))).collect();
     let before = b.store.log_len();

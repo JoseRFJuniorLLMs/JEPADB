@@ -115,6 +115,14 @@ python python/examples/video_to_training.py
 
 It invents a small video world, trains and freezes a tiny encoder, records what it saw, kills the server halfway through, goes on, checks that every step reads back the same, and trains a predictor with the batches the database delivers. **To use it with your own encoder, start with the [user guide](docs/guide.md)**: recording, training, searching, erasing, backups and errors, with every command tested.
 
+Three smaller ones need no PyTorch and take a few seconds each. Their data is made up, and each one checks its own answer:
+
+| Example | The question it answers |
+|---|---|
+| [`car.py`](python/examples/car.py) | Have I seen a scene like this, and what did the driver do next? |
+| [`farm.py`](python/examples/farm.py) | Which parts of my fields left the expected pattern in the last 3 weeks? |
+| [`factory.py`](python/examples/factory.py) | Out of everything the camera saw on this shift, what should I look at? |
+
 ```bash
 cargo test --workspace            # tests, with the simulated machine that fails on purpose
 python3 -I scripts/regras.py      # dependencies, licenses and requirements without a test

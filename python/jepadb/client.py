@@ -7,11 +7,13 @@ import shutil
 import subprocess
 import time
 import uuid
+import warnings
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
 from pyarrow import flight
 
 from . import wire
@@ -107,6 +109,42 @@ class Steps:
 
     def __len__(self):
         return len(self.index)
+
+
+@dataclass(frozen=True, eq=False)
+class Hits:
+    """Os estados mais parecidos, do mais perto para o mais longe, e o que veio depois de cada um.
+
+    O passo 0 de cada linha é o achado. Só os `steps[i]` primeiros valem: `stop[i]` diz
+    por que o trecho acabou (`horizon`, `end`, `gap` ou `unreadable`).
+    """
+
+    trajectory: np.ndarray
+    first_step: np.ndarray
+    distance: np.ndarray
+    steps: np.ndarray
+    ts: np.ndarray
+    patches: np.ndarray | None
+    absent: np.ndarray
+    summary: np.ndarray
+    actions: np.ndarray | None
+    has_action: np.ndarray | None
+    proprio: np.ndarray | None
+    has_proprio: np.ndarray | None
+    surprise: np.ndarray | None
+    uncertainty: np.ndarray | None
+    gain: np.ndarray | None
+    cost: np.ndarray | None
+    stop: list
+    meta: dict = field(repr=False)
+
+    def __len__(self):
+        return len(self.trajectory)
+
+    @property
+    def complete(self):
+        """Falso se algum bloco não se deixou ler, e pode faltar achado."""
+        return self.meta["complete"] == "true"
 
 
 @dataclass(frozen=True, eq=False)
@@ -292,8 +330,12 @@ class Database:
             reader = self._flight().do_get(flight.Ticket(wire.order(body)), self._options())
             meta = wire.metadata(reader.schema)
             try:
+                none = True
                 for chunk in reader:
+                    none = False
                     yield chunk.data, meta
+                if none:  # o esquema e os metadados dizem alguma coisa mesmo sem linhas
+                    yield pa.RecordBatch.from_pylist([], reader.schema), meta
             finally:
                 reader.cancel()
         except WIRE as e:
@@ -433,9 +475,37 @@ class Database:
         for data, meta in self._get(body):
             got.append((data, [wire.column(data, "step_index"), wire.column(data, "ts_capture_us"),
                                *(wire.column(data, n, *s) for n, s in shapes.items())]))
-        if not got:
+        if not got[0][0].num_rows:
             raise JepaError("JEPA_E_NOT_FOUND", f"nenhum passo de {start} a {stop} na trajetória {trajectory}")
         return Steps(trajectory, *_join([c for _, c in got]), meta)
+
+    def search(self, epoch, vector, *, k=10, horizon=16, role=None, patches=False, sources=None,
+               except_trajectories=None, bundle=None, signal_horizon=1, mask_policy="none", **more):
+        """Os `k` estados mais parecidos com `vector`, e os `horizon` passos que vieram depois.
+
+        `vector` é um resumo de cena, `(dim,)`, do mesmo *encoder* da época. Com `bundle`,
+        vêm ao lado as medidas dele: surpresa, incerteza, ganho e custo por passo, NaN onde
+        ninguém mediu (o custo de um crítico se guarda com `signal_horizon=0`).
+        """
+        role = epoch.role(role)
+        vector = wire.to_numpy(vector).astype(np.float64).reshape(epoch.dim)
+        body = {"op": "search", "epoch": epoch.id, "role": role, "weights_sha256": epoch.weights[role],
+                "vector": vector.tolist(), "k": k, "horizon": horizon, "patches": patches, **more}
+        if sources is not None:
+            body["sources"] = list(sources)
+        if except_trajectories is not None:
+            body["except_trajectories"] = [int(t) for t in except_trajectories]
+        if bundle is not None:
+            body["signals"] = {"bundle": bundle.id, "horizon": signal_horizon, "mask_policy": mask_policy}
+        w = horizon + 1
+        shapes = {"trajectory": (), "first_step": (), "distance": (), "steps": (), **_window_shapes(epoch, w),
+                  "surprise": (w,), "uncertainty": (w,), "gain": (w,), "cost": (w,)}
+        parts = list(self._get(body))
+        cols = _join([[wire.column(p, n, *s) for n, s in shapes.items()] for p, _ in parts])
+        hits = Hits(*cols, sum((p.column("stop").to_pylist() for p, _ in parts), []), parts[0][1])
+        if not hits.complete:
+            warnings.warn("a busca não conseguiu ler todos os blocos, e pode faltar achado: rode verify", stacklevel=2)
+        return hits
 
     # ------------------------------------------------------------------ replay
 
@@ -578,14 +648,20 @@ def _join(parts):
     return out
 
 
+def _window_shapes(epoch, w):
+    """As colunas de tensor de uma janela de `w` passos, na ordem dos campos de `Batch` e `Hits`."""
+    return {"ts_capture_us": (w,), "patches": (w, epoch.patches, epoch.dim), "absent": (w, epoch.patches),
+            "summary": (w, epoch.dim), "action_in": (w, -1), "has_action": (w,), "proprio": (w, -1),
+            "has_proprio": (w,)}
+
+
 def _batch(epoch, asked, index, parts, meta):
     got = {int(n) for p in parts for n in (p.column("batch")[0].as_py(), p.column("batch")[-1].as_py())}
     size, w = asked["batch_size"], asked["window"]
     if got != {index} or sum(p.num_rows for p in parts) != size:
         raise JepaError("JEPA_E_CORRUPT", f"esperava o lote {index} com {size} janelas, e vieram os {sorted(got)}")
-    shapes = {"trajectory": (), "first_step": (), "probability": (), "weight": (), "ts_capture_us": (w,),
-              "patches": (w, epoch.patches, epoch.dim), "absent": (w, epoch.patches), "summary": (w, epoch.dim),
-              "action_in": (w, -1), "has_action": (w,), "proprio": (w, -1), "has_proprio": (w,), "err_rel_max": ()}
+    shapes = {"trajectory": (), "first_step": (), "probability": (), "weight": (), **_window_shapes(epoch, w),
+              "err_rel_max": ()}
     cols = _join([[wire.column(p, n, *s) for n, s in shapes.items()] for p in parts])
     media = [sum((p.column(n).to_pylist() for p in parts), []) if n in parts[0].schema.names else None
              for n in ("media", "media_sha256")]
